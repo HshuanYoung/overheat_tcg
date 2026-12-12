@@ -3,7 +3,7 @@ extends Control
 const UI := preload("res://duel_theme.gd")
 const Piece := preload("res://duel_piece.gd")
 const PAGE := 7
-const ZONES := {"hand": "手牌", "unit": "单位区", "erosion": "正面侵蚀", "grave": "墓地", "stack": "对抗中"}
+const ZONES := {"hand": "手牌", "unit": "单位区", "erosion": "正面侵蚀", "grave": "墓地", "exile": "放逐区", "stack": "对抗中"}
 const COLORS := {"GREEN":"绿", "BLUE":"蓝", "YELLOW":"黄", "WHITE":"白", "RED":"红"}
 
 signal command(ids: Array)
@@ -20,6 +20,7 @@ var row: Control
 var detail: Control
 var row_cards: Array
 var row_caption: String
+var deck_title: String
 var page := 0
 var quiet := false
 var primary: Button
@@ -39,7 +40,7 @@ func present(data: Dictionary, previous: Dictionary, reduced: bool) -> void:
 	primary = null
 	UI.clear(self)
 	for card in state.options:
-		legal[int(card.id)] = true
+		legal[int(card.id)] = card.zone
 	if state.pending is Dictionary:
 		focus = state.pending
 	elif state.attackers.size():
@@ -66,7 +67,8 @@ func _header() -> void:
 	if not state.turn:
 		side = "我方先手" if mine else "电脑先手"
 	UI.text(self, side, Rect2(333,10,131,63), 24, UI.GREEN if mine else UI.RED, true)
-	UI.text(self, " /   " + str(state.phase), Rect2(465,10,453,63), 25, UI.PALE)
+	UI.text(self, " /   " + str(state.phase), Rect2(465,10,265,63), 25, UI.PALE)
+	UI.button(self, deck_title + "牌表", Rect2(780,12,195,58), page_requested.emit.bind("catalog"), Color.TRANSPARENT, 21)
 	UI.button(self, "代打一步", Rect2(995,12,177,58), page_requested.emit.bind("auto"))
 	UI.button(self, "行动记录", Rect2(1192,12,181,58), page_requested.emit.bind("history"))
 	UI.button(self, "玩法说明", Rect2(1393,12,181,58), page_requested.emit.bind("rules"))
@@ -96,7 +98,9 @@ func _summary(owner: int) -> void:
 		elif i < back + front.size():
 			tint = UI.GOLD
 		UI.panel(self, Rect2(36 + 16 * i, y + 176, 13, 9), tint, Color.TRANSPARENT, 3)
-	UI.button(self, "墓地  %d" % int(player.grave_count), Rect2(34, y + 193, 164, 48), pile.emit.bind(name_tag + "墓地", player.grave), Color.TRANSPARENT, 20)
+	var exiled: Array = player.get("exile", [])
+	UI.button(self, "墓地 %d" % int(player.grave_count), Rect2(29, y + 193, 84, 48), pile.emit.bind(name_tag + "墓地", player.grave), Color.TRANSPARENT, 18)
+	UI.button(self, "放逐 %d" % exiled.size(), Rect2(118, y + 193, 84, 48), pile.emit.bind(name_tag + "放逐区", exiled), Color.TRANSPARENT, 18)
 
 func _units(owner: int, previous: Dictionary) -> void:
 	var units: Array = state.players[owner].units
@@ -166,7 +170,7 @@ func _hand() -> void:
 	for choice in state.options:
 		if choice.zone != "hand" and choice.zone != "unit":
 			row_cards = state.options
-			row_caption = "可选对象"
+			row_caption = "墓地目标" if choice.zone == "grave" else "可选对象"
 			break
 	page = 0
 	row = UI.layer(self)
@@ -224,6 +228,8 @@ func _refresh() -> void:
 		_preview(focus)
 	else:
 		var desc := "亮框表示可选择的牌。\n点击卡牌查看详情，再确认操作。"
+		if state.step == "main" and legal.values().has("unit"):
+			desc = "选场上亮框单位发动能力，或选手牌打出新单位。"
 		if legal.is_empty():
 			desc = "暂无可选的牌。\n请选择下方行动。"
 		UI.picture(actions, preload("res://mark.svg"), Rect2(1349,253,123,123))
@@ -237,8 +243,12 @@ func _refresh() -> void:
 		hint += "  ·  可跳过"
 	elif state.step == "attack" and int(state.max) == 2:
 		hint += "  ·  可联合攻击"
+	elif state.step == "main" and selected:
+		hint = "已选场上单位" if legal[selected[0]] == "unit" else "已选手牌"
+	elif state.step == "effect" and selected:
+		hint = "已选墓地目标"
 	if int(state.max) == 0:
-		hint = ""
+		hint = "无需选择目标" if state.step == "effect" else ""
 	if state.error:
 		hint = str(state.error)
 	message = UI.text(actions, hint, Rect2(1259,524,302,63), 20, UI.RED if state.error else UI.GREEN, true, true)
@@ -247,6 +257,8 @@ func _refresh() -> void:
 		var title := str(state.action)
 		if state.step == "defense" and selected.is_empty():
 			title = "不防守"
+		elif state.step == "main" and selected:
+			title = "发动能力" if legal[selected[0]] == "unit" else "打出单位"
 		primary = UI.button(actions, title, Rect2(1260,785,300,76), _confirm, UI.GOLD, 26)
 		primary.disabled = selected.size() < int(state.min) or selected.size() > int(state.max)
 	var buttons: Array = state.buttons

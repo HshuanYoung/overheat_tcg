@@ -3,7 +3,11 @@ extends Control
 const UI := preload("res://duel_theme.gd")
 const Board := preload("res://duel_board.gd")
 const Piece := preload("res://duel_piece.gd")
-const RULES := """胜负
+const CATALOG_PAGE := 6
+const RULES := """初次对战
+可先用黄蓝绿预组。换牌后选择带亮框的手牌，确认出牌并支付费用。若没有合适的行动，可以结束回合。在菜单里查看本局牌表，或点「代打一步」让电脑执行当前选择。
+
+胜负
 背面侵蚀达到 10 张，或抽牌、承伤时牌库不足，即告败北。正面与背面侵蚀合计达到 10 张时女神化，受到的战斗伤害翻倍。
 
 起手与侵蚀
@@ -13,12 +17,17 @@ const RULES := """胜负
 点亮框手牌后确认出牌。同色菲晶可弃置抵 3 费，竖置单位可横置抵 1 费，余下费用以牌顶正面侵蚀支付。负费用则需要将正面侵蚀送墓。
 
 进攻与防守
-新登场与横置单位不能攻击。选 1 名单位或 2 名联军进攻。防守时可横置 1 名竖置单位挡下攻击，或直接承受伤害。参战时可以打出故事「逃脱」中止战斗。
+普通单位登场当回合不能攻击，速攻单位可以。选 1 名竖置单位或 2 名竖置单位组成联军进攻。防守时可横置 1 名竖置单位挡下攻击，或直接承受伤害。己方单位参战时，可以打出故事「逃脱」中止战斗。
+
+五色集结与银乐共鸣
+五色集结中部分单位有额外的场上颜色要求。银乐共鸣预组中，主要阶段点带「能力」标记的场上单位可发动能力。若需要墓地目标，从底部候选区选取。点双方的墓地与放逐按钮可查对应区域。
 
 查看与操作
 牌面下方数字依次是力量与伤害。点卡牌后，再点右侧预览可查看完整牌面。点已选卡牌可取消。点侵蚀或墓地可查看对应卡牌。代打一步会直接执行当前一步，动作无法撤回。"""
 signal request(page: String)
 var on_back: Callable
+var share_code := ""
+var write_clipboard: Callable = _write_share
 
 func _ready() -> void:
 	size = UI.SCREEN.size
@@ -49,13 +58,13 @@ func _open(box: Rect2, title: String, previous := Callable()) -> void:
 		UI.button(self, "返回" if previous.is_valid() else "关闭", Rect2(box.end.x-162,box.position.y+28,124,60), back)
 
 func menu(reduced: bool) -> void:
-	_open(Rect2(487,101,626,698), "对局菜单")
+	_open(Rect2(487,78,626,744), "对局菜单")
 	var animation := "开启动态效果" if reduced else "减少动态效果"
-	var labels := ["继续对局", "战术演练", animation, "保存并返回首页", "认输"]
-	var handlers := [dismiss, request.emit.bind("practice"), request.emit.bind("motion"), request.emit.bind("home"), request.emit.bind("surrender")]
+	var labels := ["继续对局", "本局牌表", "战术演练", animation, "保存并返回首页", "认输"]
+	var handlers := [dismiss, request.emit.bind("catalog"), request.emit.bind("practice"), request.emit.bind("motion"), request.emit.bind("home"), request.emit.bind("surrender")]
 	for i in range(labels.size()):
-		var tint := UI.GREEN if i == 0 else (UI.RED if i == 4 else Color.TRANSPARENT)
-		UI.button(self, labels[i], Rect2(540,242+103*i,520,78), handlers[i], tint, 26)
+		var tint := UI.GREEN if i == 0 else (UI.RED if i == 5 else Color.TRANSPARENT)
+		UI.button(self, labels[i], Rect2(540,208+98*i,520,76), handlers[i], tint, 26)
 
 func confirm() -> void:
 	_open(Rect2(470,280,660,340), "确认认输", request.emit.bind("menu"))
@@ -77,26 +86,34 @@ func outcome(state: Dictionary) -> void:
 	UI.button(self, "行动记录", Rect2(482,619,301,74), history.bind(state.events, outcome.bind(state)), Color.TRANSPARENT, 25)
 	UI.button(self, "返回首页", Rect2(817,619,301,74), request.emit.bind("home"), Color.TRANSPARENT, 25)
 
-func _copy(words: String, rect: Rect2, points: int) -> void:
+func _copy(words: String, rect: Rect2, points: int, paging := false) -> void:
 	var copy := RichTextLabel.new()
 	copy.text = words
 	copy.add_theme_font_override("normal_font", UI.body)
 	copy.add_theme_font_size_override("normal_font_size", points)
 	copy.add_theme_color_override("default_color", UI.ICE)
 	copy.add_theme_constant_override("line_separation", 8)
-	copy.autowrap_mode = TextServer.AUTOWRAP_ARBITRARY
+	copy.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	if paging:
+		rect.size.x -= 144
+		UI.button(self, "上翻", Rect2(1220,383,118,77), _scroll.bind(copy, -1), Color.TRANSPARENT, 22)
+		UI.button(self, "下翻", Rect2(1220,483,118,77), _scroll.bind(copy, 1), Color.TRANSPARENT, 22)
 	UI.place(self, copy, rect)
+
+func _scroll(copy: RichTextLabel, direction: int) -> void:
+	var bar := copy.get_v_scroll_bar()
+	bar.value += direction * maxf(1.0, bar.page - 48.0)
 
 func rules() -> void:
 	_open(Rect2(209,60,1182,780), "玩法说明")
-	_copy(RULES, Rect2(259,185,1082,601), 25)
+	_copy(RULES, Rect2(259,185,1082,601), 25, true)
 
 func history(events: Array, previous := Callable()) -> void:
 	_open(Rect2(209,60,1182,780), "行动记录    /    最近 %d 条" % events.size(), previous)
 	var lines := PackedStringArray()
 	for i in range(events.size()-1,-1,-1):
 		lines.append("%03d     %s" % [i+1,events[i]])
-	_copy("\n".join(lines), Rect2(259,185,1082,601), 25)
+	_copy("\n".join(lines), Rect2(259,185,1082,601), 25, true)
 
 func notices() -> void:
 	_open(Rect2(124,60,1352,780), "第三方许可")
@@ -126,9 +143,74 @@ func pile(title: String, cards: Array, page := 0) -> void:
 	UI.text(self, "%d / %d" % [page+1, ceili(cards.size()/5.0)], Rect2(620,665,360,68), 24, UI.GOLD, true, true)
 	UI.button(self, "下一页", Rect2(998,665,216,68), pile.bind(title, cards, page+1)).disabled = start+count >= cards.size()
 
+func catalog(title: String, cards: Array, previous := Callable(), index := 0) -> void:
+	var total := 0
+	var units := 0
+	for card in cards:
+		total += int(card.copies)
+		if card.type == "UNIT":
+			units += int(card.copies)
+	_open(Rect2(60,27,1480,846), title + "    /    预组一览", previous)
+	var detail := "%d 种     ·     单位 %d     ·     故事 %d     ·     共 %d 张" % [cards.size(), units, total-units, total]
+	UI.text(self, detail, Rect2(693,54,650,62), 23, UI.PALE, false, true)
+	var start := index * CATALOG_PAGE
+	for n in range(mini(CATALOG_PAGE, cards.size()-start)):
+		var card: Dictionary = cards[start+n]
+		var box := Rect2(98 + 711 * (n % 2), 144 + 202 * floori(n / 2.0), 692, 187)
+		var previous_page := catalog.bind(title, cards, previous, index)
+		var entry := UI.button(self, "", box, inspect.bind(card, previous_page))
+		entry.set_meta("face", card.ref)
+		var face := UI.art(card.ref)
+		var color: Color = Piece.TONES.get(card.color, UI.ICE)
+		if face:
+			UI.picture(entry, face, Rect2(14,10,121,167))
+		UI.panel(entry, Rect2(146,20,5,145), Color(color,.7), Color.TRANSPARENT, 3)
+		UI.text(entry, card.name, Rect2(169,8,403,52), 26, UI.ICE, true)
+		UI.text(entry, "× %d" % int(card.copies), Rect2(581,9,94,47), 25, UI.GOLD, true, true)
+		var line := "%s色     %d 费" % [Board.COLORS.get(card.color, "无"), int(card.cost)]
+		if card.type == "UNIT":
+			line += "     力量 %d     伤害 %d" % [int(card.power), int(card.damage)]
+		else:
+			line += "     故事"
+		UI.text(entry, line, Rect2(169,60,497,38), 21, color, true)
+		var words := str(card.desc)
+		if words.length() > 48:
+			words = words.left(46) + "…"
+		UI.text(entry, words, Rect2(169,99,493,76), 21, UI.PALE)
+	var pages := ceili(cards.size()/float(CATALOG_PAGE))
+	UI.button(self, "上一页", Rect2(99,770,234,70), catalog.bind(title, cards, previous, index-1)).disabled = index == 0
+	UI.text(self, "%d  /  %d" % [index+1, pages], Rect2(357,770,155,70), 26, UI.GOLD, true, true)
+	UI.button(self, "下一页", Rect2(535,770,234,70), catalog.bind(title, cards, previous, index+1)).disabled = index+1 >= pages
+	var status := UI.text(self, "点卡牌看详情    ·    网页分享码", Rect2(813,766,465,34), 19, UI.PALE)
+	var code := share_code if share_code else "此预组暂无分享码"
+	var points := 21
+	while points > 15 and UI.bold.get_string_size(code, HORIZONTAL_ALIGNMENT_LEFT, -1, points).x > 460:
+		points -= 1
+	UI.text(self, code, Rect2(813,799,465,43), points, UI.ICE, true)
+	UI.button(self, "复制分享码", Rect2(1291,770,207,70), _copy_share.bind(share_code, status), UI.GREEN, 23).disabled = share_code.is_empty()
+
+func _write_share(code: String) -> bool:
+	if not DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD):
+		return false
+	DisplayServer.clipboard_set(code)
+	return true
+
+func _copy_share(code: String, status: Label) -> void:
+	if code.is_empty():
+		return
+	var copied := bool(write_clipboard.call(code))
+	status.text = "已复制，在网页组卡页选择「导入」" if copied else "无法复制，请手动输入下方分享码"
+	status.add_theme_color_override("font_color", UI.GREEN if copied else UI.RED)
+
 func inspect(card: Dictionary, previous := Callable()) -> void:
-	var heading := "我方" if int(card.owner) == 0 else "对方"
-	heading += "    /    %s    #%d" % [Board.ZONES.get(card.zone, "卡牌"), int(card.id)]
+	var heading := ""
+	if card.has("copies"):
+		heading = "预组牌面    /    收录 %d 张" % int(card.copies)
+	else:
+		heading = "我方" if int(card.owner) == 0 else "对方"
+		heading += "    /    %s    #%d" % [Board.ZONES.get(card.zone, "卡牌"), int(card.id)]
+		if card.zone == "exile" and card.get("exiled_by", 0):
+			heading += "    /    放逐来源 #%d" % int(card.exiled_by)
 	_open(Rect2(202,38,1196,824), heading, previous)
 	var face := UI.art(card.ref)
 	if face:
@@ -140,10 +222,12 @@ func inspect(card: Dictionary, previous := Callable()) -> void:
 	var info := "%s  /  %s色  /  费用 %d" % [kind, Board.COLORS.get(card.color, "无"), int(card.cost)]
 	if card.feijing:
 		info += "  /  菲晶"
+	if card.get("rush", false):
+		info += "  /  速攻"
 	UI.text(self, info, Rect2(780,318,550,67), 25, UI.GREEN)
 	if card.type == "UNIT":
 		var stats := "力量 %d     伤害 %d" % [int(card.power), int(card.damage)]
-		if card.zone == "unit":
+		if card.get("zone") == "unit":
 			stats += "     横置" if card.exhausted else "     竖置"
 		UI.text(self, stats, Rect2(780,384,550,51), 25, UI.GOLD)
 	_copy(card.desc if card.desc else "无额外效果", Rect2(780,485,552,258), 24)

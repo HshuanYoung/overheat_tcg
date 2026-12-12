@@ -6,6 +6,7 @@ var surface := ShaderMaterial.new()
 var showcase := Node3D.new()
 var reduced := false
 var clock := 0.0
+var shown: Array
 
 func _ready() -> void:
 	camera.projection = Camera3D.PROJECTION_ORTHOGONAL
@@ -23,8 +24,17 @@ func _ready() -> void:
 	add_child(board)
 	add_child(showcase)
 	showcase.position = Vector3(3.80, 0.1, 0.6)
-	for n in range(3):
-		var face := UI.art(["103090076", "105120265", "104010219"][n])
+	set_lobby(true)
+
+func show_cards(refs: Array) -> void:
+	if refs == shown:
+		return
+	shown = refs
+	for node in showcase.get_children():
+		node.hide()
+		node.queue_free()
+	for n in range(mini(3, refs.size())):
+		var face := UI.art(refs[n])
 		if not face:
 			continue
 		var card := Sprite3D.new()
@@ -36,7 +46,10 @@ func _ready() -> void:
 		card.rotation = Vector3(-1.13, 0, [0.36, -0.36, 0.0][n])
 		card.modulate = Color.WHITE if n == 2 else Color("d5d2c9")
 		showcase.add_child(card)
-	set_lobby(true)
+		if not reduced:
+			var end := card.position
+			card.position.y -= 1.2
+			card.create_tween().tween_property(card, "position", end, .26).set_delay(.045 * n).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
 
 func set_lobby(value: bool) -> void:
 	showcase.visible = value

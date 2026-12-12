@@ -75,14 +75,16 @@ func _draw() -> void:
 	if card.exhausted:
 		draw_rect(Rect2(5, 5, 134, 123), Color("030a16a8"))
 	var status := role
+	if status.is_empty() and card.get("usable", false) and legal:
+		status = "能力"
 	if status.is_empty() and card.exhausted:
 		status = "横置"
 	if status.is_empty() and card.fresh and card.zone == "unit":
-		status = "入场"
+		status = "速攻" if card.get("rush", false) else "入场"
 	if not status.is_empty():
-		var back := UI.RED if role else Color("132538f5")
+		var back := UI.RED if role else (UI.GREEN if status == "能力" else Color("132538f5"))
 		draw_style_box(UI.style(back, Color.TRANSPARENT, 5), Rect2(6, 95, 60, 31))
-		draw_string(UI.bold, Vector2(6, 117), status, HORIZONTAL_ALIGNMENT_CENTER, 60, 17, UI.DEEP if role else UI.ICE)
+		draw_string(UI.bold, Vector2(6, 117), status, HORIZONTAL_ALIGNMENT_CENTER, 60, 17, UI.DEEP if role or status == "能力" else UI.ICE)
 	if card.zone == "hand":
 		draw_circle(Vector2(22, 22), 21, UI.DEEP)
 		draw_circle(Vector2(22, 22), 18, tone)
@@ -90,6 +92,9 @@ func _draw() -> void:
 	if card.feijing:
 		draw_style_box(UI.style(UI.DEEP), Rect2(79, 96, 57, 30))
 		draw_string(UI.bold, Vector2(79, 118), "菲晶", HORIZONTAL_ALIGNMENT_CENTER, 57, 17, tone)
+	elif card.get("rush", false) and status != "速攻":
+		draw_style_box(UI.style(UI.DEEP), Rect2(79, 96, 57, 30))
+		draw_string(UI.bold, Vector2(79, 118), "速攻", HORIZONTAL_ALIGNMENT_CENTER, 57, 17, tone)
 	var font_size := 19
 	while font_size > 14 and UI.bold.get_string_size(shown_name, HORIZONTAL_ALIGNMENT_LEFT,-1,font_size).x > 136:
 		font_size -= 1

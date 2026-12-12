@@ -1,4 +1,4 @@
-# Copy the P1 exercises and P2 starter faces from the original project asset pack.
+# Copy the P1 exercises, P2 starter, P3 plain and resonance fixtures from the original pack.
 param(
     [string]$Archive = (Join-Path $PSScriptRoot '../pics.tar.gz'),
     [string]$Assets = (Join-Path $PSScriptRoot '../assets.tar.gz')
@@ -11,7 +11,11 @@ $ids = @(
     '304020009','304030075','105000116',
     # P2 also reuses 103090076 and 103090253 above.
     '105110348','105110224','105110226','105120264','105120265','205110041',
-    '104020067','104010219','104020250','104020251','103000215'
+    '104020067','104010219','104020250','104020251','103000215',
+    # Remaining P3 A units.
+    '101130231','101130233','102000245','102050240','102050356','104000263',
+    # Resonance reuses 103000081 above. Pursuit uses the original U face.
+    '103090422','103090327','104000175','102000092','102050144','102050085','103000493'
 )
 $destination = Join-Path $PSScriptRoot '../client/godot/art'
 $files = $ids | ForEach-Object { "pics/$_.jpg" }
@@ -28,7 +32,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Could not unpack card faces' }
 foreach ($id in $ids) {
     $file = Get-Item -LiteralPath (Join-Path $destination "$id.jpg")
     if (!$file.Length) { throw "Empty image $id" }
-    # Four original files use a JPG extension on PNG bytes. Preserve the content.
+    # Some original files use a JPG extension on PNG bytes. Preserve the content.
     $magic = [BitConverter]::ToString([IO.File]::ReadAllBytes($file.FullName),0,4)
     if ($magic -eq '89-50-4E-47') {
         Move-Item -LiteralPath $file.FullName -Destination (Join-Path $destination "$id.png") -Force
@@ -36,4 +40,4 @@ foreach ($id in $ids) {
         throw "Unexpected image format $id"
     }
 }
-Write-Output "Verified $($ids.Count) P1/P2 card faces."
+Write-Output "Verified $($ids.Count) P1/P2/P3 card faces."

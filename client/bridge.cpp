@@ -25,6 +25,8 @@ protected:
         ClassDB::bind_method(D_METHOD("start", "scenario", "seed"), &OverheatSession::start);
         ClassDB::bind_method(D_METHOD("apply", "revision", "ids"), &OverheatSession::apply);
         ClassDB::bind_method(D_METHOD("view"), &OverheatSession::view);
+        ClassDB::bind_method(D_METHOD("catalog", "scenario"), &OverheatSession::catalog);
+        ClassDB::bind_method(D_METHOD("share_code", "scenario"), &OverheatSession::share_code);
         ClassDB::bind_method(D_METHOD("save"), &OverheatSession::save);
         ClassDB::bind_method(D_METHOD("restore", "snapshot"), &OverheatSession::restore);
     }
@@ -42,6 +44,8 @@ public:
         return text(session.apply(static_cast<uint32_t>(revision), choices));
     }
     String view() const { return text(session.view()); }
+    String catalog(const String &scenario) const { return text(session.catalog(scenario.utf8().get_data())); }
+    String share_code(const String &scenario) const { return text(session.share_code(scenario.utf8().get_data())); }
     String save() const { return text(session.save()); }
     bool restore(const String &snapshot) {
         const CharString bytes = snapshot.utf8();

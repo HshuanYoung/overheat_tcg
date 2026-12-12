@@ -4,7 +4,15 @@ const UI := preload("res://duel_theme.gd")
 const Board := preload("res://duel_board.gd")
 const Panels := preload("res://duel_panels.gd")
 const Training := preload("res://table.tscn")
-var slot := "user://offline-p2.save"
+const DECKS := {
+	"offline": {"title":"黄蓝绿", "hint":"熟悉出牌、菲晶支付与联军进攻", "cover":["103090076","105120265","104010219"]},
+	"offline-plain": {"title":"五色集结", "hint":"搭配五种颜色，部署各色单位", "cover":["101130233","102050240","104000263"]},
+	"offline-resonance": {"title":"银乐共鸣", "hint":"发动单位能力，利用墓地触发共鸣", "cover":["103090327","103000081","103090422"]}
+}
+var slot := "user://offline-p3"
+var deck := "offline"
+var orders := {}
+var catalog: Array = []
 var session: Object
 var state: Dictionary
 var order := "first"
@@ -31,30 +39,75 @@ func _ready() -> void:
 		push_error("Missing OverheatSession extension")
 		return
 	session = ClassDB.instantiate("OverheatSession")
-	if FileAccess.file_exists(slot):
-		if session.restore(FileAccess.get_file_as_string(slot)):
+	if not session.has_method("catalog"):
+		UI.text(home, "当前内核版本不支持预组，请重新安装完整客户端。", UI.SCREEN, 32, UI.RED, true, true)
+		push_error("Missing OverheatSession.catalog")
+		return
+	if FileAccess.file_exists(slot + ".json"):
+		var settings: Variant = JSON.parse_string(FileAccess.get_file_as_string(slot + ".json"))
+		if settings is Dictionary and DECKS.has(settings.get("deck", "")):
+			deck = settings.deck
+			if settings.get("orders") is Dictionary:
+				orders = settings.orders
+	_load_deck(deck)
+
+func checkpoint(key: String) -> String:
+	return slot + "-" + key + ".save"
+
+func _preferences() -> void:
+	orders[deck] = order
+	var file := FileAccess.open(slot + ".json", FileAccess.WRITE)
+	if file:
+		file.store_string(JSON.stringify({"deck": deck, "orders": orders}))
+		file.close()
+
+func _switch(key: String) -> void:
+	if key == deck:
+		return
+	if state and not state.done and save_error:
+		_save()
+		if save_error:
+			panels.problem("当前对局无法保存，请留在此预组并检查存储空间。")
+			return
+	_load_deck(key)
+	_preferences()
+
+func _load_deck(key: String) -> void:
+	deck = key
+	order = "second" if orders.get(deck) == "second" else "first"
+	state = {}
+	save_error = ""
+	var path := checkpoint(deck)
+	if FileAccess.file_exists(path):
+		if session.restore(FileAccess.get_file_as_string(path)):
 			var data: Dictionary = JSON.parse_string(session.view())
-			if data.scenario == "offline" and not data.done:
+			if data.scenario == deck and not data.done:
 				state = data
-		else:
+		if state.is_empty():
 			save_error = "上次的存档无法读取。新对局将覆盖旧档。"
+	var content: Variant = JSON.parse_string(session.catalog(deck))
+	catalog = content if content is Array else []
+	panels.share_code = session.share_code(deck) if session.has_method("share_code") else ""
+	$Arena.show_cards(DECKS[deck].cover)
+	board.deck_title = DECKS[deck].title
 	_home()
 
 func _save() -> void:
 	save_error = ""
+	var path := checkpoint(deck)
 	if state.done:
-		if FileAccess.file_exists(slot) and DirAccess.remove_absolute(slot) != OK:
+		if FileAccess.file_exists(path) and DirAccess.remove_absolute(path) != OK:
 			save_error = "旧存档清理失败。请检查应用存储空间。"
 		return
 	# Only persist the core's confirmed actions, never a partially selected hand.
-	var temp := slot + ".tmp"
+	var temp := path + ".tmp"
 	var file := FileAccess.open(temp, FileAccess.WRITE)
 	if file:
 		var written := file.store_string(session.save())
 		file.flush()
 		var ok := written and file.get_error() == OK
 		file.close()
-		if ok and DirAccess.rename_absolute(temp, slot) == OK:
+		if ok and DirAccess.rename_absolute(temp, path) == OK:
 			return
 	save_error = "未能保存进度，请检查应用存储空间。"
 
@@ -64,37 +117,49 @@ func _home() -> void:
 	home.show()
 	$Arena.set_lobby(true)
 	UI.clear(home)
-	UI.picture(home, preload("res://mark.svg"), Rect2(102,79,67,67))
-	UI.text(home, "OVERHEAT", Rect2(184,71,470,82), 46, UI.GOLD, true).add_theme_font_override("font", UI.crest)
-	UI.text(home, "离线对战", Rect2(103,216,670,130), 84, UI.ICE, true)
-	UI.text(home, "人机对局     /     黄蓝绿预组     /     50 张", Rect2(108,356,641,55), 26, UI.GREEN)
+	UI.picture(home, preload("res://mark.svg"), Rect2(92,44,60,60))
+	UI.text(home, "OVERHEAT", Rect2(163,36,470,75), 42, UI.GOLD, true).add_theme_font_override("font", UI.crest)
+	UI.text(home, "离线对战", Rect2(92,121,520,108), 70, UI.ICE, true)
+	UI.text(home, "人机对局     /     双方使用同一预组", Rect2(99,226,566,45), 23, UI.GREEN)
+	var i := 0
+	for key in DECKS:
+		var tint := UI.GOLD if key == deck else Color.TRANSPARENT
+		var box := Rect2(99 + i * 194,291,182,71)
+		UI.button(home, DECKS[key].title, box, _switch.bind(key), tint, 23)
+		if key != deck and FileAccess.file_exists(checkpoint(key)):
+			UI.panel(home, Rect2(box.end.x-22,box.position.y+10,12,12), UI.GREEN, Color.TRANSPARENT, 6)
+		i += 1
+	UI.text(home, DECKS[deck].hint, Rect2(101,374,607,51), 22, UI.PALE)
+	UI.button(home, "查看牌表   /   50 张", Rect2(961,739,366,74), _page.bind("catalog"), Color.TRANSPARENT, 24)
 	if state and not state.done:
-		var progress := "第 %d 回合     ·     %s" % [int(state.turn), state.phase]
-		UI.text(home, progress, Rect2(108,446,562,81), 30, UI.PALE)
-		UI.button(home, "继续对局", Rect2(108,566,537,90), _resume, UI.GOLD, 32)
+		var progress := "第 %d 回合     ·     %s" % [int(state.turn), state.phase] if state.turn else "对局准备     ·     起手换牌"
+		var prefix := "尚未保存" if save_error else "已保存"
+		UI.text(home, prefix + "     /     " + progress, Rect2(99,439,570,90), 26, UI.GREEN, true)
+		UI.button(home, "继续对局", Rect2(99,558,570,90), _resume, UI.GOLD, 32)
 	else:
-		for i in range(2):
-			var choice := "first" if i == 0 else "second"
+		for n in range(2):
+			var choice := "first" if n == 0 else "second"
 			var fill := UI.GREEN if order == choice else Color.TRANSPARENT
-			UI.button(home, "我方先手" if i == 0 else "我方后手", Rect2(108+i*277,450,260,68), _choose.bind(choice), fill, 25)
-		UI.text(home, "先手首回合不抽牌，也不能攻击。", Rect2(109,517,547,42), 20, UI.PALE)
-		UI.button(home, "开始对局", Rect2(108,566,537,90), _new_game, UI.GOLD, 32)
-	UI.button(home, "战术演练", Rect2(108,677,260,70), _practice, Color.TRANSPARENT, 25)
-	UI.button(home, "玩法说明", Rect2(385,677,260,70), _page.bind("rules"), Color.TRANSPARENT, 25)
-	var note := save_error if save_error else "每步自动保存到本机"
-	UI.text(home, note, Rect2(109,786,640,46), 20, UI.RED if save_error else UI.PALE)
+			UI.button(home, "我方先手" if n == 0 else "我方后手", Rect2(99+n*292,438,278,67), _choose.bind(choice), fill, 25)
+		UI.text(home, "先手首回合不抽牌，也不能攻击。", Rect2(101,508,568,42), 20, UI.PALE)
+		UI.button(home, "开始对局", Rect2(99,558,570,90), _new_game, UI.GOLD, 32)
+	UI.button(home, "战术演练", Rect2(99,670,278,70), _practice, Color.TRANSPARENT, 25)
+	UI.button(home, "玩法说明", Rect2(391,670,278,70), _page.bind("rules"), Color.TRANSPARENT, 25)
+	var note := save_error if save_error else "各预组独立存档，绿点表示可继续对局"
+	UI.text(home, note, Rect2(101,766,626,54), 20, UI.RED if save_error else UI.PALE)
 	if FileAccess.file_exists("res://NOTICES.txt"):
-		UI.button(home, "第三方许可", Rect2(1374,788,163,61), panels.notices, Color.TRANSPARENT, 19)
+		UI.button(home, "第三方许可", Rect2(1374,794,163,61), panels.notices, Color.TRANSPARENT, 19)
 
 func _choose(value: String) -> void:
 	order = value
+	_preferences()
 	_home()
 
 func _new_game(seed_value := 0) -> void:
 	if not seed_value:
 		seed_value = randi_range(1, 2147483647)
-	var data: Variant = JSON.parse_string(session.start("offline", seed_value))
-	if not data is Dictionary or data.get("step") != "order":
+	var data: Variant = JSON.parse_string(session.start(deck, seed_value))
+	if not data is Dictionary or data.get("step") != "order" or data.get("scenario") != deck:
 		panels.problem("无法创建离线对局，请检查对战内核版本。")
 		return
 	state = data
@@ -136,6 +201,12 @@ func _page(page: String) -> void:
 				_submit(state.suggested)
 		"rules": panels.rules()
 		"history": panels.history(state.events)
+		"catalog":
+			if catalog.is_empty():
+				panels.problem("牌表未能读取，请检查对战内核版本。")
+			else:
+				var previous := _page.bind("menu") if panels.visible else Callable()
+				panels.catalog(DECKS[deck].title, catalog, previous)
 		"menu": panels.menu(quiet)
 		"practice": _practice()
 		"motion":

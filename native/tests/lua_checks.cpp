@@ -35,6 +35,25 @@ int main() {
     rejects([&]{ pack.next(Effect::Apprentice,2,4); });
     rejects([&]{ pack.next(static_cast<Effect>(42),0); });
     const auto source=std::string(Rules::embeddedSource());
+    const auto units=std::string(ability_source());
+    check(compile_abilities(units).size()==8);
+    check(ability_for("SINGER").action==Action::Exile && !ability_for("SINGER").echo);
+    check(ability_for("ORGAN").echo && ability_for("PURSUIT").rush);
+    rejects([]{ability_for("unknown");});
+    for(const auto* wrong:{"return 'resonance.1',{}", "return 'resonance.1',{{'bad'}}","while true do end",
+                           "io.open('x')", "return 'resonance.1',false", "return 'resonance.2',{}"})
+        rejects([&]{compile_abilities(wrong);});
+    auto reject_change=[&](const std::string& from,const std::string& to) {
+        auto bad=units;
+        bad.replace(bad.find(from),from.size(),to);
+        rejects([&]{compile_abilities(bad);});
+    };
+    reject_change("SINGER","ORGAN");
+    reject_change("Exile","Unknown");
+    reject_change("DrawBoth","DrawDeck");
+    reject_change("5, 7","8, 7");
+    reject_change("false","0");
+    reject_change("2000,","-1,");
     rejects([&]{ Rules x(source,"other"); });
     std::string updated=source;
     updated.replace(updated.find(Rules::version),Rules::version.size(),"test");

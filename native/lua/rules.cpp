@@ -116,6 +116,71 @@ void compile_route(lua_State* vm, int index, Effect effect, Route& route) {
 
 } // namespace
 
+std::string_view ability_source() noexcept { return resonance_rules; }
+
+AbilityTable compile_abilities(std::string_view source) {
+    if(source.empty() || source.size()>source_limit) throw std::invalid_argument("Invalid unit pack size");
+    std::size_t used=0;
+    std::unique_ptr<lua_State,decltype(&lua_close)> state(lua_newstate(allocate,&used),lua_close);
+    auto* vm=state.get();
+    if(!vm) throw std::bad_alloc();
+    lua_sethook(vm,stop_loop,LUA_MASKCOUNT,instruction_limit);
+    if(lua_load(vm,read_source,&source,"units","t")!=LUA_OK ||
+       lua_pcall(vm,0,LUA_MULTRET,0)!=LUA_OK || lua_gettop(vm)!=2 ||
+       text_at(vm,1)!="resonance.1" || !lua_istable(vm,2) || lua_rawlen(vm,2)>96)
+        throw std::invalid_argument("Invalid unit rules");
+    AbilityTable table;
+    for(std::size_t i=1;i<=lua_rawlen(vm,2);++i) {
+        lua_rawgeti(vm,2,i);
+        if(!lua_istable(vm,3) || lua_rawlen(vm,3)!=12) throw std::invalid_argument("Invalid unit row");
+        for(int j=1;j<=12;++j) lua_rawgeti(vm,3,j);
+        auto number=[&](int index,int limit) {
+            const auto value=lua_tointeger(vm,index);
+            if(!lua_isinteger(vm,index) || value<0 || value>limit) throw std::invalid_argument("Invalid unit parameter");
+            return static_cast<int>(value);
+        };
+        auto flag=[&](int index) {
+            if(!lua_isboolean(vm,index)) throw std::invalid_argument("Invalid unit flag");
+            return lua_toboolean(vm,index)!=0;
+        };
+        const auto key=text_at(vm,4), action=text_at(vm,5), entry=text_at(vm,7);
+        Ability rule;
+        if(action=="Exile") rule.action=Action::Exile;
+        else if(action=="MillBoth") rule.action=Action::MillBoth;
+        else if(action=="HitBoth") rule.action=Action::HitBoth;
+        else if(action!="None") throw std::invalid_argument("Unknown unit action");
+        if(entry=="DrawBoth") rule.entry=OnEntry::DrawBoth;
+        else if(entry=="HitSelf") rule.entry=OnEntry::HitSelf;
+        else if(entry=="HitOther") rule.entry=OnEntry::HitOther;
+        else if(entry!="None") throw std::invalid_argument("Unknown entry action");
+        rule.allies=number(6,6);
+        rule.low=number(8,10);
+        rule.high=number(9,10);
+        rule.rush=flag(10);
+        rule.echo=flag(11);
+        rule.alliance=number(12,5);
+        rule.other_cost=number(13,10);
+        rule.bonus=number(14,10000);
+        rule.description=text_at(vm,15);
+        if(key.empty() || key.size()>64 || key=="NONE" || key=="ESCAPE" || rule.low>rule.high ||
+           (rule.echo && rule.action!=Action::Exile) || (!rule.other_cost != !rule.bonus) ||
+           rule.description.empty() || !table.emplace(key,rule).second)
+            throw std::invalid_argument("Inconsistent unit rule");
+        lua_settop(vm,2);
+    }
+    if(table.empty()) throw std::invalid_argument("Empty unit rules");
+    return table;
+}
+
+const Ability& ability_for(std::string_view key) {
+    static const Ability empty;
+    if(key=="NONE" || key=="ESCAPE") return empty;
+    static const auto table=compile_abilities(ability_source());
+    const auto it=table.find(key);
+    if(it==table.end()) throw std::invalid_argument("Unknown unit effect");
+    return it->second;
+}
+
 std::string_view Rules::embeddedSource() noexcept { return embedded_rules; }
 
 Rules::Rules() : Rules(embeddedSource(), version) {}

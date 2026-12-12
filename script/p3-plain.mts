@@ -48,9 +48,9 @@ const lines = catalog.map((card, index) => {
   deck.push(...Array<Card>(count).fill(card));
   const fields = [card.id, card.fullName, card.color, card.faction, card.type, story ? 'ESCAPE' : 'NONE',
     card.acValue, card.id === panda ? -1 : card.colorReq[card.color] ?? 0,
-    card.power ?? 0, card.damage ?? 0, count, card.feijingMark];
+    card.power ?? 0, card.damage ?? 0, count, card.feijingMark, card.uniqueId];
   assert.ok(fields.every(field => field != null));
-  return '    {' + fields.map(x => JSON.stringify(x)).join(', ') + '}, // ' + card.uniqueId;
+  return '    {' + fields.map(x => JSON.stringify(x)).join(', ') + '},';
 });
 assert.equal(deck.length, 50);
 const valid = web.validateDeck(deck);

@@ -1,7 +1,9 @@
 #include <overheat/session.hpp>
+#include <overheat/share.hpp>
 #include "battle.hpp"
 #include "duel.hpp"
 #include "plain.hpp"
+#include "resonance.hpp"
 #include <optional>
 #include <locale>
 #include <sstream>
@@ -34,7 +36,7 @@ std::string core::quote_json(std::string_view raw) {
 namespace {
 std::string quote(std::string_view raw) {return quote_json(raw);}
 template<std::size_t N>
-std::string deck_id(const StarterCard (&cards)[N]) {
+std::string deck_id(const StarterCard (&cards)[N],std::string_view extra={}) {
     // Bump when an engine or AI change would alter an accepted replay.
     std::string contents="offline-core-1/local-ai-1|";
     for(const auto& c:cards) {
@@ -44,11 +46,19 @@ std::string deck_id(const StarterCard (&cards)[N]) {
         for(int n:{c.cost,c.color_req,c.power,c.damage,c.count,int(c.feijing)})
             contents+=std::to_string(n)+" ";
     }
+    contents+=extra;
     return std::to_string(fingerprint(contents));
 }
 const std::string& deck_key(Preset preset) {
     static const auto original=deck_id(starter), extended=deck_id(plain);
+    static const auto with_effects=deck_id(resonance,ability_source());
+    if(preset==Preset::Resonance) return with_effects;
     return preset==Preset::Plain?extended:original;
+}
+std::optional<Preset> preset_for(std::string_view name) {
+    for(std::size_t i=0;i<scenarios.size();++i)
+        if(scenarios[i]==name) return static_cast<Preset>(i);
+    return std::nullopt;
 }
 std::string cards(const Zone& zone, const Battle& b) {
     std::string out="[";
@@ -123,8 +133,8 @@ Session& Session::operator=(Session&&) noexcept = default;
 
 std::string Session::start(const std::string& scenario,std::uint32_t seed) {
     try {
-        if(scenario=="offline" || scenario=="offline-plain") {
-            Duel next(seed,scenario=="offline"?Preset::Starter:Preset::Plain);
+        if(auto preset=preset_for(scenario)) {
+            Duel next(seed,*preset);
             auto snapshot=next.view(state_->rules);
             state_->duel=std::move(next);
             return snapshot;
@@ -139,6 +149,19 @@ std::string Session::start(const std::string& scenario,std::uint32_t seed) {
     }
 }
 std::string Session::view() const { return state_->view(); }
+std::string Session::catalog(const std::string& scenario) const {
+    if(auto preset=preset_for(scenario)) return Duel(1,*preset).catalog();
+    return "[]";
+}
+std::string Session::share_code(const std::string& scenario) const {
+    const auto preset=preset_for(scenario);
+    if(!preset) return {};
+    const Duel deck(1,*preset);
+    DeckRefs cards;
+    for(Id id=1;id<=50;++id) cards.emplace_back(deck.face(id).printing);
+    if(validate_deck(cards)!=DeckIssue::None) return {};
+    return encode_deck(cards);
+}
 std::string Session::apply(std::uint32_t revision,const std::vector<std::uint32_t>& ids) {
     if (revision!=(state_->duel?state_->duel->revision:state_->battle.revision))
         return state_->view("这次选择已失效");
@@ -173,7 +196,8 @@ bool Session::restore(const std::string& snapshot) {
         if (!(in>>format>>pack>>scenario>>seed>>count) || pack!=state_->pack) return false;
         if(format=="OH2") {
             std::uint32_t revision;
-            const auto preset=scenario==deck_key(Preset::Plain)?Preset::Plain:Preset::Starter;
+            const auto preset=scenario==deck_key(Preset::Resonance)?Preset::Resonance:
+                              scenario==deck_key(Preset::Plain)?Preset::Plain:Preset::Starter;
             if(count>4096 || scenario!=deck_key(preset) ||
                !(in>>revision) || revision<=count || revision==UINT32_MAX) return false;
             Duel next(seed,preset);

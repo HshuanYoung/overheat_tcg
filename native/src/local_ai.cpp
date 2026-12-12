@@ -20,8 +20,8 @@ Selection Duel::suggest(const Offer& q) const {
     };
     const auto& s=sides[actor];
     const auto& opponent=sides[1-actor];
-    int power=0, damage=0;
-    for(auto id:attackers) { power+=face(id).power; damage+=face(id).damage; }
+    int attacking=0, damage=0;
+    for(auto id:attackers) { attacking+=power(id); damage+=face(id).damage; }
     switch(phase) {
     case Phase::Order: return {First};
     case Phase::Swap: {
@@ -35,7 +35,16 @@ Selection Duel::suggest(const Offer& q) const {
         return {best(q.options,value)};
     case Phase::Main: {
         const bool attack=q.allows(Fight) && !ready(actor,true).empty();
-        const Id unit=best(q.options,[&](Id id) {
+        Selection plays,actions;
+        for(auto id:q.options) {
+            if(has(s.hand,id)) plays.push_back(id);
+            else if(ability(id).action==Action::Exile || s.deck.size()>2) actions.push_back(id);
+        }
+        if(!actions.empty()) return {best(actions,[&](Id id) {
+            const auto& a=ability(id);
+            return a.action==Action::MillBoth?3:a.echo?2:a.action==Action::HitBoth?1:0;
+        })};
+        const Id unit=best(plays,[&](Id id) {
             return value(id)+(face(id).cost>=3 && !crystals(id).empty()?750:0);
         });
         if (attack && (!unit || s.units.size()>=2 || s.capacity()<face(unit).cost)) return {Fight};
@@ -44,9 +53,14 @@ Selection Duel::suggest(const Offer& q) const {
             return {unit};
         return {attack?Fight:End};
     }
+    case Phase::Effect:
+        if(q.options.empty()) return {};
+        return {best(q.options,[&](Id id) {return ability(pending).echo && echo_target(id)?1:0;})};
+    case Phase::Echo: return {s.deck.size()>4?Accept:Pass};
     case Phase::Crystal:
         if(!q.min && (remaining()<3 || (s.units.empty() && s.hand.size()<=2 && s.deck.size()>10))) return {};
         return {best(q.options,[&](Id id){return -value(id);})};
+    case Phase::EchoDiscard:
     case Phase::Tap:
     case Phase::Discard: {
         auto chosen=q.options;
@@ -68,6 +82,11 @@ Selection Duel::suggest(const Offer& q) const {
     }
     case Phase::Attack: {
         if(q.options.empty()) return {End};
+        if(q.max>1 && s.alliance_turn!=turn) {
+            for(auto id:q.options) if(ability(id).alliance) {
+                return {id,best(q.options,[&](Id partner){return id==partner?-1:power(partner);})};
+            }
+        }
         int guard=0;
         for(Id id:opponent.units) if(!status[id].exhausted) guard=std::max(guard,face(id).power);
         const auto a=best(q.options,[&](Id id){return face(id).power+(guard?100:3000)*face(id).damage;});
@@ -79,21 +98,21 @@ Selection Duel::suggest(const Offer& q) const {
     }
     case Phase::Defense: {
         const Id guard=best(q.options,[&](Id id){
-            const int p=face(id).power;
-            return p>power?20000-p:p==power?10000:p;
+            const int p=power(id);
+            return p>attacking?20000-p:p==attacking?10000:p;
         });
         if(!guard) return {};
         bool escape=false;
         for(Id id:s.hand)
             if(std::string_view(face(id).effect)=="ESCAPE" && colored(actor,id)) escape=true;
-        if(face(guard).power>=power || escape || static_cast<int>(s.deck.size())<=damage*2 ||
+        if(power(guard)>=attacking || escape || static_cast<int>(s.deck.size())<=damage*2 ||
            attackers.size()==2 || s.erosion()+damage>=10) return {guard};
         return {};
     }
     case Phase::Counter:
         if(chain.empty() && defender && !q.options.empty()) {
-            const int defending=face(defender).power;
-            if((actor==active && power<defending) || (actor!=active && power>defending))
+            const int defending=power(defender);
+            if((actor==active && attacking<defending) || (actor!=active && attacking>defending))
                 return {q.options.front()};
         }
         return {Pass};

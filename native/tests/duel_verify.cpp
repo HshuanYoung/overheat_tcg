@@ -29,10 +29,10 @@ void trace(const Rules& rules,std::uint32_t seed,Id first,Preset preset) {
     throw std::runtime_error("trace did not terminate");
 }
 
-void check_recovery(const Rules& rules,Id first) {
-    Duel oracle(1729);
+void check_recovery(const Rules& rules,Id first,Preset preset=Preset::Starter) {
+    Duel oracle(1729,preset);
     Session session;
-    check(session.start("offline",1729)==oracle.view(rules),"start");
+    check(session.start(std::string(scenarios[static_cast<int>(preset)]),1729)==oracle.view(rules),"start");
     int count=0;
     while(!oracle.done()) {
         check(++count<1000,"end of game");
@@ -84,12 +84,12 @@ void check_cancel_loops() {
     check(restored.save()==snapshot,"stale input after recovery");
 }
 
-void simulation(const Rules& rules,int pairs) {
+void simulation(const Rules& rules,int pairs,Preset preset=Preset::Starter) {
     int actions=0, longest=0, wins=0;
-    std::array<int,12> seen{};
+    std::array<int,static_cast<int>(Phase::EchoDiscard)+1> seen{};
     std::uint64_t digest=14695981039346656037ull;
     for(int i=0;i<pairs*2;++i) {
-        Duel game(static_cast<std::uint32_t>(i/2)*2654435761u);
+        Duel game(static_cast<std::uint32_t>(i/2)*2654435761u,preset);
         try {
             int n=0;
             while(!game.done()) {
@@ -124,9 +124,17 @@ void simulation(const Rules& rules,int pairs) {
 int main(int argc,char** argv) {
     try {
         const Rules rules;
-        if(argc==4 && (std::string(argv[1])=="--trace" || std::string(argv[1])=="--trace-plain")) {
+        if(argc==4 && (std::string(argv[1])=="--trace" || std::string(argv[1])=="--trace-plain" ||
+                        std::string(argv[1])=="--trace-resonance")) {
             trace(rules,static_cast<std::uint32_t>(std::stoul(argv[2])),std::string(argv[3])=="second"?Second:First,
+                std::string(argv[1])=="--trace-resonance"?Preset::Resonance:
                 std::string(argv[1])=="--trace-plain"?Preset::Plain:Preset::Starter);
+            return 0;
+        }
+        if(argc>=2 && std::string(argv[1])=="--resonance") {
+            check_recovery(rules,First,Preset::Resonance);
+            check_recovery(rules,Second,Preset::Resonance);
+            simulation(rules,argc==3 && std::string(argv[2])=="--full"?500:32,Preset::Resonance);
             return 0;
         }
         check_duel_cases();

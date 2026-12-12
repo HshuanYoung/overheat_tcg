@@ -93,13 +93,14 @@ function readShop() {
 function p2Copies() {
   const copies = new Map<string, number>();
   const deck: Card[] = [];
-  for (const [, fields, ref] of read('native/src/starter.hpp').matchAll(/^\s*\{(.*)\}, \/\/ (\d+:[A-Z]+)$/gm)) {
-    const c = SERVER_CARD_LIBRARY[ref];
+  for (const [, fields] of read('native/src/starter.hpp').matchAll(/^\s*\{(.*)\},$/gm)) {
     const data = JSON.parse('[' + fields + ']');
+    const ref = data[12];
+    const c = SERVER_CARD_LIBRARY[ref];
     const n = data[10];
     assert.ok(c && !copies.has(ref) && Number.isInteger(n) && n > 0);
     assert.deepEqual(data, [c.id, c.fullName, c.color, c.faction, c.type, c.id === '205110041' ? 'ESCAPE' : 'NONE',
-      c.acValue, c.colorReq[c.color] ?? 0, c.power ?? 0, c.damage ?? 0, n, c.feijingMark]);
+      c.acValue, c.colorReq[c.color] ?? 0, c.power ?? 0, c.damage ?? 0, n, c.feijingMark, c.uniqueId]);
     copies.set(ref, n);
     deck.push(...Array<Card>(n).fill(c));
   }

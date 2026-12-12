@@ -19,6 +19,8 @@ public:
     std::string start(const std::string& scenario, std::uint32_t seed = 7);
     std::string apply(std::uint32_t revision, const std::vector<std::uint32_t>& ids);
     std::string view() const;
+    std::string catalog(const std::string& scenario) const;
+    std::string share_code(const std::string& scenario) const;
     std::string save() const;
     bool restore(const std::string& snapshot);
     // A pack can be activated only before a session begins.

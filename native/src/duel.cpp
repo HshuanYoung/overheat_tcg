@@ -1,6 +1,7 @@
 #include "duel.hpp"
 #include "opening.hpp"
 #include "plain.hpp"
+#include "resonance.hpp"
 #include <algorithm>
 #include <stdexcept>
 #include <utility>
@@ -21,7 +22,8 @@ constexpr auto index_faces(const StarterCard (&cards)[N]) {
 }
 constexpr auto faces=index_faces(starter);
 constexpr auto plain_faces=index_faces(plain);
-static_assert(faces.back()!=nullptr && plain_faces.back()!=nullptr, "Each preset must have 50 cards");
+constexpr auto resonance_faces=index_faces(resonance);
+static_assert(faces.back() && plain_faces.back() && resonance_faces.back(), "Each preset must have 50 cards");
 
 void transfer(Selection& from, Selection& to, Id id) {
     auto it=std::find(from.begin(),from.end(),id);
@@ -48,7 +50,8 @@ string Duel::names(const Selection& ids) const {
 }
 const StarterCard& Duel::face(Id id) const {
     if(!id || id>100) throw std::out_of_range("无效的卡牌实例");
-    return *(preset_==Preset::Plain?plain_faces:faces)[(id-1)%50+1];
+    const auto& table=preset_==Preset::Resonance?resonance_faces:preset_==Preset::Plain?plain_faces:faces;
+    return *table[(id-1)%50+1];
 }
 bool has(const Selection& zone, Id id) {
     return std::find(zone.begin(),zone.end(),id)!=zone.end();
@@ -84,6 +87,7 @@ void Duel::record(string message) {
     if(events.size()>80) events.erase(events.begin());
 }
 void Duel::finish(int loser, string why) {
+    if(done()) return;
     reason=who(loser)+why;
     winner=1-loser;
     phase=Phase::Done;
@@ -100,6 +104,7 @@ void Duel::start_turn() {
     auto& s=sides[active];
     actor=active;
     ++turn;
+    for(const auto& side:sides) for(Id id:side.units) status[id].bonus=0;
     for (Id id:s.units) status[id].exhausted=false;
     record("第 "+to_string(turn)+" 回合 · "+who(active)+(turn==1?"先手，不抽牌、不能攻击。":"重置并进入抽牌阶段。"));
     if(turn>1) {
@@ -117,7 +122,7 @@ void Duel::end_turn() {
 Selection Duel::ready(int player, bool attack) const {
     Selection ids;
     for(auto id:sides[player].units)
-        if(!status[id].exhausted && !(attack && fresh(id))) ids.push_back(id);
+        if(!status[id].exhausted && !(attack && fresh(id) && !ability(id).rush)) ids.push_back(id);
     return ids;
 }
 Selection Duel::crystals(Id card) const {
@@ -179,14 +184,34 @@ Offer Duel::offer(const Rules& rules) const {
     case Phase::Main: {
         Selection options;
         for(Id id:s.hand) if(can_play(id)) options.push_back(id);
+        const auto plays=options.size();
+        for(Id id:s.units) if(can_activate(id)) options.push_back(id);
+        const bool abilities=options.size()!=plays;
         stage("main","主要阶段",s.units.size()>=6?"单位区已满。":
             options.empty()?"当前没有能打出的单位。":"选择手牌中的单位，确认后支付费用。");
-        if(!options.empty()) choose(std::move(options),1,1,"打出单位");
+        if(abilities) q.prompt=plays?"选择手牌打出，或选择己方场上的单位发动能力。":"选择己方场上的单位发动能力。";
+        if(!options.empty()) choose(std::move(options),1,1,abilities?"确认操作":"打出单位");
         if(turn>1) button(Fight,"battle","进入战斗");
         else q.prompt+=" 先手首回合不能攻击。";
         button(End,"end","结束回合");
         break;
     }
+    case Phase::Effect: {
+        const bool exile=ability(pending).action==Action::Exile;
+        stage("effect",exile?"共鸣":"发动能力",exile?"选择己方墓地中的 1 张牌放逐。":ability(pending).description);
+        if(exile) choose(s.grave,1,1,"确认放逐");
+        else choose({},0,0,"确认发动");
+        button(Cancel,"cancel","取消发动");
+        break;
+    }
+    case Phase::Echo:
+        stage("echo","银乐风琴师","是否抽 1 张牌，然后舍弃 1 张手牌？同名每回合限 1 次。");
+        button(Accept,"accept","抽 1 弃 1"); button(Pass,"pass","放弃抽牌");
+        break;
+    case Phase::EchoDiscard:
+        stage("echo-discard","共鸣弃牌","选择 1 张手牌弃置。可以选择刚抽到的牌。");
+        choose(s.hand,1,1,"确认弃牌");
+        break;
     case Phase::Crystal: {
         const bool mandatory=remaining()>s.capacity()+static_cast<int>(ready(active).size());
         stage("payment","菲晶支付","费用 "+to_string(remaining())+"。弃 1 张同色菲晶抵 3 费。"+
@@ -217,7 +242,7 @@ Offer Duel::offer(const Rules& rules) const {
     }
     case Phase::Attack: {
         auto opts=ready(active,true);
-        stage("attack","攻击宣言",opts.empty()?"没有可攻击的单位。新登场和横置单位无法攻击。":"选择 1 个单位进攻，或选择 2 个单位组成联军。");
+        stage("attack","攻击宣言",opts.empty()?"没有可攻击的单位。仅速攻单位能在登场回合攻击。":"选择 1 个单位进攻，或选择 2 个单位组成联军。");
         const int count=std::min(2,static_cast<int>(opts.size()));
         if(count) choose(std::move(opts),1,count,"宣言攻击");
         button(Return,"main","返回主要阶段"); button(End,"end","结束回合");
@@ -273,8 +298,10 @@ void Duel::play(const Selection& taps) {
     if (!taps.empty()) paid+=(c.cost<0?" · 送墓 ":" · 横置 ")+names(taps);
     if (n>0) paid+=" · 侵蚀 "+to_string(n);
     record(who(active)+"打出 "+c.name+paid+"。");
+    const Id entered=pending;
     pending=crystal=0;
     phase=Phase::Main;
+    on_entry(entered);
 }
 void Duel::step(const Rules& rules,const Selection& ids) {
     const auto q=offer(rules);
@@ -306,8 +333,17 @@ void Duel::step(const Rules& rules,const Selection& ids) {
     case Phase::Main:
         if (id==Fight) { phase=Phase::Attack; break; }
         pending=id;
-        if(face(id).cost==0) play({});
+        if(has(s.units,id)) phase=Phase::Effect;
+        else if(face(id).cost==0) play({});
         else phase=face(id).cost>0 && !crystals(id).empty()?Phase::Crystal:Phase::Tap;
+        break;
+    case Phase::Effect: activate(id); break;
+    case Phase::Echo: echo(id==Accept); break;
+    case Phase::EchoDiscard:
+        transfer(s.hand,s.grave,id);
+        record(who(actor)+"以「银乐风琴师」弃置 "+names(ids)+"。");
+        pending=0;
+        phase=Phase::Main;
         break;
     case Phase::Crystal:
         crystal=id;
@@ -378,15 +414,18 @@ void Duel::verify() const {
     for(int i=0;i<2;++i) {
         const auto& s=sides[i];
         require(s.units.size()<=6 && s.erosion()<=10 && s.rng!=0);
-        for (auto z:{&s.deck,&s.hand,&s.units,&s.front,&s.back,&s.grave})
+        for (auto z:{&s.deck,&s.hand,&s.units,&s.front,&s.back,&s.grave,&s.exile})
             for(Id id:*z) note(id,i);
+        for(Id id:s.exile) require(status[id].exiled_by && owner(status[id].exiled_by)==i);
         for(Id id:s.units) require(std::string_view(face(id).type)=="UNIT");
     }
     for(Id id:chain) note(id,owner(id));
     require(std::count(seen.begin(),seen.end(),true)==100);
     require(actor==0 && (active==0 || active==1) && done()==(winner>=0));
     require(revision>history.size());
-    if(pending) require(has(sides[active].hand,pending));
+    if(phase==Phase::Effect || phase==Phase::Echo || phase==Phase::EchoDiscard)
+        require(has(sides[active].units,pending));
+    else if(pending) require(has(sides[active].hand,pending));
     if(crystal) require(has(crystals(pending),crystal));
     for (auto id:attackers) require(has(sides[active].units,id) && status[id].exhausted);
     if(defender) require(has(sides[1-active].units,defender) && status[defender].exhausted);

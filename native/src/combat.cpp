@@ -13,7 +13,15 @@ void Duel::engage(const Selection& ids) {
     auto attack=who(active)+"用 "+face(ids[0]).name;
     if(ids.size()==2) attack+=" 和 "+std::string(face(ids[1]).name)+" 组成联军";
     record(attack+"攻击。");
-    // This deck has no response to an attack before a defender participates.
+    if(ids.size()==2 && sides[active].alliance_turn!=turn) {
+        for(auto id:ids) if(const auto amount=ability(id).alliance) {
+            sides[active].alliance_turn=turn;
+            record(who(active)+"的 "+face(id).name+" 触发联军效果。");
+            damage(1-active,amount,true);
+            if(done()) { clear_combat(); return; }
+            break;
+        }
+    }
     actor=1-active;
     phase=Phase::Defense;
 }
@@ -48,14 +56,15 @@ void Duel::counter(Id card) {
     }
 }
 
-void Duel::damage(int player,int amount) {
+void Duel::damage(int player,int amount,bool effect) {
     auto& target=sides[player];
+    const auto kind=effect?" 点效果伤害":" 点战斗伤害";
     // Goddess mode is sampled once per hit. Crossing ten in this hit only
     // doubles subsequent hits. Equality with the deck size is survivable.
     const bool doubled=target.goddess();
     if(doubled) amount*=2;
     if(static_cast<int>(target.deck.size())<amount) {
-        finish(player,"牌库不足以承受 "+std::to_string(amount)+" 点战斗伤害");
+        finish(player,"牌库不足以承受 "+std::to_string(amount)+kind);
         return;
     }
     for(int n=0;n<amount;++n) {
@@ -63,7 +72,7 @@ void Duel::damage(int player,int amount) {
         dest.push_back(target.deck.back());
         target.deck.pop_back();
     }
-    record(who(player)+(doubled?"女神化，受到双倍伤害，共 ":"受到 ")+std::to_string(amount)+" 点战斗伤害。");
+    record(who(player)+(doubled?"女神化，受到双倍伤害，共 ":"受到 ")+std::to_string(amount)+kind+"。");
     if(!doubled && target.goddess()) record(who(player)+"侵蚀达到 10 张，进入女神化。");
 }
 
@@ -83,14 +92,15 @@ void Duel::clear_combat() {
     if(!done()) { phase=Phase::Main; actor=active; }
 }
 void Duel::resolve() {
+    combat_bonuses();
     if(!defender) {
         int amount=0;
         for(Id id:attackers) amount+=face(id).damage;
         damage(1-active,amount);
     } else {
-        const int d=face(defender).power;
+        const int d=power(defender);
         int total=0;
-        for(Id id:attackers) total+=face(id).power;
+        for(Id id:attackers) total+=power(id);
         record("攻击力量 "+std::to_string(total)+"，防御力量 "+std::to_string(d)+"。");
         if(total<=d) {
             for(auto id:attackers) destroy(id);
@@ -98,7 +108,7 @@ void Duel::resolve() {
         } else {
             if(attackers.size()==2) {
                 const Id a=attackers[0], b=attackers[1];
-                const bool beats_a=face(a).power>d, beats_b=face(b).power>d;
+                const bool beats_a=power(a)>d, beats_b=power(b)>d;
                 if(!beats_a && !beats_b) {
                     actor=1-active;
                     phase=Phase::Casualty;

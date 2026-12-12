@@ -6,17 +6,24 @@
 
 namespace overheat::core {
 
-enum class Phase { Order, Swap, Erosion, Main, Crystal, Tap, Attack, Defense, Counter, Casualty, Discard, Done };
-enum Command : Id { First=1001, Second, Fight, Return, End, Cancel, Pass, Surrender=9999 };
+enum class Phase { Order, Swap, Erosion, Main, Crystal, Tap, Attack, Defense, Counter, Casualty, Discard, Done,
+                   Effect, Echo, EchoDiscard };
+enum Command : Id { First=1001, Second, Fight, Return, End, Cancel, Pass, Accept, Surrender=9999 };
 
 struct Side {
-    Selection hand, deck, units, front, back, grave;
+    Selection hand, deck, units, front, back, grave, exile;
     std::uint32_t rng = 0;
+    int echo_turn = 0, alliance_turn = 0;
     int erosion() const { return static_cast<int>(front.size()+back.size()); }
     bool goddess() const { return erosion()>=10; }
     int capacity() const;
 };
-struct UnitState { int entered = 0; bool exhausted = false; };
+struct UnitState {
+    int entered = 0;
+    bool exhausted = false;
+    int used_turn = 0, bonus = 0;
+    Id exiled_by = 0;
+};
 struct Button { Command id; const char* kind; const char* label; };
 struct Offer {
     std::string step, phase, prompt, action;
@@ -27,7 +34,8 @@ struct Offer {
     void validate(const Selection& ids) const;
 };
 
-enum class Preset { Starter, Plain };
+enum class Preset { Starter, Plain, Resonance };
+inline constexpr std::array<std::string_view,3> scenarios{"offline","offline-plain","offline-resonance"};
 inline int owner(Id id) { return id>50 ? 1 : 0; }
 bool has(const Selection& zone, Id id);
 std::string quote_json(std::string_view raw);
@@ -51,6 +59,9 @@ struct Duel {
     explicit Duel(std::uint32_t seed, Preset preset=Preset::Starter);
     Preset preset() const {return preset_;}
     const StarterCard& face(Id id) const;
+    const Ability& ability(Id id) const { return ability_for(face(id).effect); }
+    int power(Id id) const { return face(id).power + status[id].bonus; }
+    std::string catalog() const;
     Offer offer(const Rules& rules) const;
     Selection suggest(const Offer& q) const;
     void apply(const Rules& rules, const Selection& ids);
@@ -73,10 +84,18 @@ private:
     bool colored(int player, Id card) const;
     bool can_play(Id id) const;
     void play(const Selection& taps);
+    bool meets_condition(Id source) const;
+    bool can_activate(Id source) const;
+    bool echo_target(Id target) const;
+    void on_entry(Id id);
+    void activate(Id target);
+    void both_move(bool mill);
+    void echo(bool accept);
+    void combat_bonuses();
     void engage(const Selection& ids);
     void counter(Id card);
     void resolve();
-    void damage(int player, int amount);
+    void damage(int player, int amount, bool effect=false);
     void destroy(Id id);
     void clear_combat();
     void step(const Rules& rules, const Selection& ids);

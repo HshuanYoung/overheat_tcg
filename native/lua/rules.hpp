@@ -3,8 +3,25 @@
 #include <array>
 #include <string>
 #include <string_view>
+#include <map>
 
 namespace overheat {
+
+enum class Action { None, Exile, MillBoth, HitBoth };
+enum class OnEntry { None, DrawBoth, HitSelf, HitOther };
+struct Ability {
+    Action action = Action::None;
+    int allies = 0;
+    OnEntry entry = OnEntry::None;
+    int low = 0, high = 10;
+    bool rush = false, echo = false;
+    int alliance = 0, other_cost = 0, bonus = 0;
+    std::string description;
+};
+using AbilityTable = std::map<std::string, Ability, std::less<>>;
+AbilityTable compile_abilities(std::string_view source);
+const Ability& ability_for(std::string_view key);
+std::string_view ability_source() noexcept;
 
 enum class Effect { Ambush, Celia, Apprentice };
 enum class Op {

@@ -46,7 +46,8 @@ file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/Lua-LICENSE.txt" "${_license}")
 set(_rules "${CMAKE_CURRENT_SOURCE_DIR}/../rules")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${_rules}/203000096.lua" "${_rules}/102050090_adjusted.lua" "${_rules}/105110110.lua"
-    "${_rules}/205110041.lua")
+    "${_rules}/205110041.lua" "${_rules}/resonance.lua")
+file(READ "${_rules}/resonance.lua" RESONANCE_SOURCE)
 file(READ "${_rules}/203000096.lua" AMBUSH)
 file(READ "${_rules}/102050090_adjusted.lua" CELIA)
 file(READ "${_rules}/105110110.lua" APPRENTICE)

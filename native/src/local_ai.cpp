@@ -4,10 +4,6 @@
 
 namespace overheat::core {
 namespace {
-int value(Id id) {
-    const auto& c=face(id);
-    return c.power+500*c.damage-140*c.cost;
-}
 template<class Score> Id best(const Selection& choices,Score score) {
     if(choices.empty()) return 0;
     return *std::max_element(choices.begin(),choices.end(),[&](Id a,Id b){return score(a)<score(b);});
@@ -18,6 +14,10 @@ template<class Score> Id best(const Selection& choices,Score score) {
 // It may inspect its own hand, public zones and counts, never deck order or
 // an opponent's cards in hand. All responses run through normal validation.
 Selection Duel::suggest(const Offer& q) const {
+    const auto value=[this](Id id) {
+        const auto& c=face(id);
+        return c.power+500*c.damage-140*c.cost;
+    };
     const auto& s=sides[actor];
     const auto& opponent=sides[1-actor];
     int power=0, damage=0;
@@ -46,7 +46,7 @@ Selection Duel::suggest(const Offer& q) const {
     }
     case Phase::Crystal:
         if(!q.min && (remaining()<3 || (s.units.empty() && s.hand.size()<=2 && s.deck.size()>10))) return {};
-        return {best(q.options,[](Id id){return -value(id);})};
+        return {best(q.options,[&](Id id){return -value(id);})};
     case Phase::Tap:
     case Phase::Discard: {
         auto chosen=q.options;

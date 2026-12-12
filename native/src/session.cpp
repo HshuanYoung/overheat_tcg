@@ -1,6 +1,7 @@
 #include <overheat/session.hpp>
 #include "battle.hpp"
 #include "duel.hpp"
+#include "plain.hpp"
 #include <optional>
 #include <locale>
 #include <sstream>
@@ -32,17 +33,22 @@ std::string core::quote_json(std::string_view raw) {
 }
 namespace {
 std::string quote(std::string_view raw) {return quote_json(raw);}
-std::uint64_t deck_id() {
+template<std::size_t N>
+std::string deck_id(const StarterCard (&cards)[N]) {
     // Bump when an engine or AI change would alter an accepted replay.
     std::string contents="offline-core-1/local-ai-1|";
-    for(const auto& c:starter) {
+    for(const auto& c:cards) {
         for(auto field:{c.ref,c.name,c.color,c.faction,c.type,c.effect}) {
             contents+=field; contents+='|';
         }
         for(int n:{c.cost,c.color_req,c.power,c.damage,c.count,int(c.feijing)})
             contents+=std::to_string(n)+" ";
     }
-    return fingerprint(contents);
+    return std::to_string(fingerprint(contents));
+}
+const std::string& deck_key(Preset preset) {
+    static const auto original=deck_id(starter), extended=deck_id(plain);
+    return preset==Preset::Plain?extended:original;
 }
 std::string cards(const Zone& zone, const Battle& b) {
     std::string out="[";
@@ -93,8 +99,7 @@ struct Session::State {
     std::string encode(const Game& b) const {
         std::string data;
         if constexpr (std::is_same_v<Game,Duel>) {
-            static const auto deck=std::to_string(deck_id());
-            data="OH2 "+std::to_string(pack)+" "+deck;
+            data="OH2 "+std::to_string(pack)+" "+deck_key(b.preset());
         } else data="OH1 "+std::to_string(pack)+" "+b.scenario;
         data+=" "+std::to_string(b.seed)+
             " "+std::to_string(b.history.size());
@@ -118,8 +123,8 @@ Session& Session::operator=(Session&&) noexcept = default;
 
 std::string Session::start(const std::string& scenario,std::uint32_t seed) {
     try {
-        if(scenario=="offline") {
-            Duel next(seed);
+        if(scenario=="offline" || scenario=="offline-plain") {
+            Duel next(seed,scenario=="offline"?Preset::Starter:Preset::Plain);
             auto snapshot=next.view(state_->rules);
             state_->duel=std::move(next);
             return snapshot;
@@ -168,9 +173,10 @@ bool Session::restore(const std::string& snapshot) {
         if (!(in>>format>>pack>>scenario>>seed>>count) || pack!=state_->pack) return false;
         if(format=="OH2") {
             std::uint32_t revision;
-            if(count>4096 || scenario!=std::to_string(deck_id()) ||
+            const auto preset=scenario==deck_key(Preset::Plain)?Preset::Plain:Preset::Starter;
+            if(count>4096 || scenario!=deck_key(preset) ||
                !(in>>revision) || revision<=count || revision==UINT32_MAX) return false;
-            Duel next(seed);
+            Duel next(seed,preset);
             for(std::uint32_t i=0;i<count;++i) {
                 unsigned n;
                 if(!(in>>n) || n>8) return false;

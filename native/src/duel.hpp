@@ -27,7 +27,7 @@ struct Offer {
     void validate(const Selection& ids) const;
 };
 
-const StarterCard& face(Id id);
+enum class Preset { Starter, Plain };
 inline int owner(Id id) { return id>50 ? 1 : 0; }
 bool has(const Selection& zone, Id id);
 std::string quote_json(std::string_view raw);
@@ -48,7 +48,9 @@ struct Duel {
     std::vector<Selection> history;
     std::size_t menu_start = 0;
 
-    explicit Duel(std::uint32_t seed);
+    explicit Duel(std::uint32_t seed, Preset preset=Preset::Starter);
+    Preset preset() const {return preset_;}
+    const StarterCard& face(Id id) const;
     Offer offer(const Rules& rules) const;
     Selection suggest(const Offer& q) const;
     void apply(const Rules& rules, const Selection& ids);
@@ -58,6 +60,8 @@ struct Duel {
     bool done() const { return phase==Phase::Done; }
 
 private:
+    Preset preset_;
+    std::string names(const Selection& ids) const;
     void record(std::string message);
     void finish(int loser, std::string why);
     void opening(int player, const Selection& ids);

@@ -15,6 +15,7 @@ string numbers(const Selection& ids) {
     return out+"]";
 }
 string describe(const StarterCard& c) {
+    if(c.color_req==-1) return "登场需要己方场上有红、白、绿、蓝、黄单位各 1 个。";
     if(std::string_view(c.effect)=="ESCAPE") return "需要 1 个黄色单位。己方单位参战时，中止当前战斗，参战单位保持横置。";
     if(c.feijing) return "菲晶 · 从手牌弃置，可抵扣另一张同色卡最多 3 点费用。";
     return "普通单位 · 登场当回合不能攻击，可以横置支付。";
@@ -57,7 +58,7 @@ std::string Duel::view(const Rules& rules, std::string_view error) const {
         if(log.size()>1) log+=',';
         log+=quote_json(msg);
     }
-    return "{\"scenario\":\"offline\",\"revision\":"+to_string(revision)+",\"turn\":"+to_string(turn)+
+    return "{\"scenario\":"+quote_json(preset()==Preset::Plain?"offline-plain":"offline")+",\"revision\":"+to_string(revision)+",\"turn\":"+to_string(turn)+
         ",\"active\":"+to_string(active)+",\"step\":"+quote_json(q.step)+",\"phase\":"+quote_json(q.phase)+
         ",\"prompt\":"+quote_json(q.prompt)+",\"action\":"+quote_json(q.action)+",\"min\":"+to_string(q.min)+
         ",\"max\":"+to_string(q.max)+",\"options\":"+list(q.options,nullptr)+",\"buttons\":"+buttons+"],\"events\":"+log+

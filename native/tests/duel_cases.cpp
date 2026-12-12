@@ -152,8 +152,9 @@ void check_duel_cases() {
         reject(d, {1});
     });
     // Same two payment paths per printing as verifyUnits in script/p2-starter-deck.mts.
-    for (Id id = 1; id <= 50; id += static_cast<Id>(face(id).count)) {
-        const auto& unit = face(id);
+    const Duel starter_game(7);
+    for (Id id = 1; id <= 50; id += static_cast<Id>(starter_game.face(id).count)) {
+        const auto& unit = starter_game.face(id);
         if (std::string_view(unit.type) != "UNIT") continue;
         for (bool use_crystal : {false, true}) {
             const auto name = std::string(unit.ref) + (use_crystal ? " with crystal" : " erosion only");
@@ -164,7 +165,7 @@ void check_duel_cases() {
                 Selection payment;
                 if (use_crystal) {
                     auto it = std::find_if(s.deck.begin(), s.deck.end(), [&](Id candidate) {
-                        const auto& c = face(candidate);
+                        const auto& c = starter_game.face(candidate);
                         return c.feijing && std::string_view(c.color) == unit.color;
                     });
                     expect(it != s.deck.end(), "no matching crystal in starter");

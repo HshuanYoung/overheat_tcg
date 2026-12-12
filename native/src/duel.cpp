@@ -1,5 +1,6 @@
 #include "duel.hpp"
 #include "opening.hpp"
+#include "plain.hpp"
 #include <algorithm>
 #include <stdexcept>
 #include <utility>
@@ -10,15 +11,17 @@ using std::to_string;
 using std::string;
 string who(int p) { return p ? "对手" : "我方"; }
 
-constexpr auto index_faces() {
+template<std::size_t N>
+constexpr auto index_faces(const StarterCard (&cards)[N]) {
     std::array<const StarterCard*,51> table{};
     int i=0;
-    for (auto& card: starter)
+    for (auto& card: cards)
         for(int n=0; n<card.count; ++n) table[++i]=&card;
     return table;
 }
-constexpr auto faces=index_faces();
-static_assert(faces.back()!=nullptr, "Starter must have 50 cards");
+constexpr auto faces=index_faces(starter);
+constexpr auto plain_faces=index_faces(plain);
+static_assert(faces.back()!=nullptr && plain_faces.back()!=nullptr, "Each preset must have 50 cards");
 
 void transfer(Selection& from, Selection& to, Id id) {
     auto it=std::find(from.begin(),from.end(),id);
@@ -34,7 +37,8 @@ void draw(Side& s, Selection& to) {
 void require(bool satisfied) {
     if(!satisfied) throw std::logic_error("对局状态不一致");
 }
-string names(const Selection& ids) {
+} // namespace
+string Duel::names(const Selection& ids) const {
     string result;
     for (Id id:ids) {
         if (!result.empty()) result+="、";
@@ -42,11 +46,9 @@ string names(const Selection& ids) {
     }
     return result;
 }
-} // namespace
-
-const StarterCard& face(Id id) {
+const StarterCard& Duel::face(Id id) const {
     if(!id || id>100) throw std::out_of_range("无效的卡牌实例");
-    return *faces[(id-1)%50+1];
+    return *(preset_==Preset::Plain?plain_faces:faces)[(id-1)%50+1];
 }
 bool has(const Selection& zone, Id id) {
     return std::find(zone.begin(),zone.end(),id)!=zone.end();
@@ -64,7 +66,7 @@ void Offer::validate(const Selection& ids) const {
             throw std::invalid_argument("请选择不同的有效卡牌");
 }
 
-Duel::Duel(std::uint32_t initial):seed(initial) {
+Duel::Duel(std::uint32_t initial,Preset preset):seed(initial),preset_(preset) {
     sides[0].rng=seed ? seed : 0x9e3779b9u;
     sides[1].rng=sides[0].rng ^ 0x85ebca6bu;
     if(!sides[1].rng) sides[1].rng=1;
@@ -127,6 +129,15 @@ Selection Duel::crystals(Id card) const {
 }
 int Duel::remaining() const { return std::max(0,face(pending).cost-(crystal?3:0)); }
 bool Duel::colored(int player, Id card) const {
+    if(face(card).color_req==-1) {
+        for(auto color:{"RED","WHITE","GREEN","BLUE","YELLOW"}) {
+            const auto& units=sides[player].units;
+            if(std::none_of(units.begin(),units.end(),[&](Id id){
+                return std::string_view(face(id).color)==color;
+            })) return false;
+        }
+        return true;
+    }
     int n=0;
     for(auto id:sides[player].units)
         if(std::string_view(face(id).color)==face(card).color) ++n;

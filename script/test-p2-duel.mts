@@ -7,7 +7,8 @@ import { resolve } from 'node:path';
 import { ServerGameService as web } from '../server/ServerGameService';
 import { canUnitAttack } from '../server/ai/hardStrategy';
 import type { Card, GameState } from '../src/types/game';
-import { starterDeck } from './p2-starter-deck.mts';
+const plain = process.argv.includes('--plain');
+const { starterDeck } = plain ? await import('./p3-plain.mts') : await import('./p2-starter-deck.mts');
 
 type Face = {
   id: number; ref: string; name: string; color: string; type: string; cost: number;
@@ -40,7 +41,7 @@ const locate = (cards: (Card | null)[], id: number) => {
 const flip = (id: number) => id > 0 && id <= 100 ? (id - 1 + 50) % 100 + 1 : id;
 
 function trace(seed: number, second: boolean) {
-  const stdout = execFileSync(binary, ['--trace', String(seed), second ? 'second' : 'first'],
+  const stdout = execFileSync(binary, [plain ? '--trace-plain' : '--trace', String(seed), second ? 'second' : 'first'],
     { encoding: 'utf8', windowsHide: true, maxBuffer: 32 * 1024 * 1024 });
   return stdout.trim().split(/\r?\n/).map((line, i) => {
     const view: View = JSON.parse(line);

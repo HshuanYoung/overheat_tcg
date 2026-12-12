@@ -13,8 +13,8 @@ void check(bool ok,const std::string& msg) {
     if(!ok) throw std::runtime_error(msg);
 }
 
-void trace(const Rules& rules,std::uint32_t seed,Id first) {
-    Duel game(seed);
+void trace(const Rules& rules,std::uint32_t seed,Id first,Preset preset) {
+    Duel game(seed,preset);
     for(int n=0;n<1500;++n) {
         auto line=game.view(rules);
         if(!n && first==Second) {
@@ -124,8 +124,9 @@ void simulation(const Rules& rules,int pairs) {
 int main(int argc,char** argv) {
     try {
         const Rules rules;
-        if(argc==4 && std::string(argv[1])=="--trace") {
-            trace(rules,static_cast<std::uint32_t>(std::stoul(argv[2])),std::string(argv[3])=="second"?Second:First);
+        if(argc==4 && (std::string(argv[1])=="--trace" || std::string(argv[1])=="--trace-plain")) {
+            trace(rules,static_cast<std::uint32_t>(std::stoul(argv[2])),std::string(argv[3])=="second"?Second:First,
+                std::string(argv[1])=="--trace-plain"?Preset::Plain:Preset::Starter);
             return 0;
         }
         check_duel_cases();

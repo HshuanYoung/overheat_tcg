@@ -84,6 +84,15 @@ async function migrateUserCardsTable(conn: mariadb.PoolConnection) {
     }
 
     // Never discard legacy copies without a rarity or guess between several printings.
+    const malformed = await conn.query(`
+        SELECT 1 FROM user_cards
+        WHERE card_id IS NULL OR TRIM(SUBSTRING_INDEX(card_id, ':', 1)) = ''
+            OR card_id LIKE '%:%:%' OR TRIM(SUBSTRING_INDEX(card_id, ':', -1)) = ''
+        LIMIT 1
+    `);
+    if (malformed.length) {
+        throw new Error('Cannot determine a unique rarity for a malformed legacy ID. Original user_cards preserved.');
+    }
     const rarity = hasRarityColumn ? "NULLIF(TRIM(rarity), '')" : 'NULL';
     const missing = await conn.query(`
         SELECT DISTINCT card_id FROM user_cards

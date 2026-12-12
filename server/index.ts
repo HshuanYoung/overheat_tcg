@@ -1781,8 +1781,9 @@ app.use('/pics', express.static(path.join(process.cwd(), 'pics'), {
     maxAge: '30d'
 }));
 
-// Background Unified Timer Loop
-setInterval(async () => {
+// Start only after migrations succeed. Legacy games without a timestamp
+// rejoin the timer scan once a player enters the room.
+async function tickActiveGames() {
     try {
         await ensureBugCupSchedule();
         const activeRoomIds = Array.from(io.sockets.adapter.rooms.keys())
@@ -1791,7 +1792,7 @@ setInterval(async () => {
             ? ` OR id IN (${activeRoomIds.map(() => '?').join(',')})`
             : '';
         const games = await pool.query(
-            `SELECT id FROM games WHERE (status = 0 AND (updated_at IS NULL OR updated_at >= ?))${activeRoomParams}`,
+            `SELECT id FROM games WHERE (status = 0 AND updated_at >= ?)${activeRoomParams}`,
             [Date.now() - ACTIVE_GAME_SCAN_WINDOW_MS, ...activeRoomIds]
         );
         for (const row of games) {
@@ -1924,7 +1925,7 @@ setInterval(async () => {
     } catch (err) {
         console.error('[Timer] Error in unified timer loop:', err);
     }
-}, GAME_TIMEOUTS.CHECK_INTERVAL);
+}
 
 app.use(express.json());
 
@@ -2948,12 +2949,17 @@ async function getFriendInviteLobby(gameId: string) {
     return gameState;
 }
 
-function emitOnlinePlayers() {
-    const players = getOnlinePlayers();
-    io.emit('onlinePlayers', {
-        players,
-        count: players.length
-    });
+// A burst of N logins used to broadcast N complete lists to every socket.
+// Use a fixed window so sustained churn cannot postpone the next update.
+let rosterTimer: ReturnType<typeof setTimeout> | undefined;
+function scheduleOnlinePlayers() {
+    if (rosterTimer) return;
+    rosterTimer = setTimeout(() => {
+        rosterTimer = undefined;
+        if (!onlineSockets.size) return;
+        const players = getOnlinePlayers();
+        io.to([...onlineSockets.keys()]).emit('onlinePlayers', { players, count: players.length });
+    }, 2000);
 }
 
 
@@ -3179,7 +3185,7 @@ app.put('/api/user/profile', async (req, res): Promise<void> => {
                 });
             }
         }
-        emitOnlinePlayers();
+        scheduleOnlinePlayers();
 
         res.json({ success: true, user: issued.user, token: issued.token });
     } catch (err) {
@@ -4878,10 +4884,12 @@ io.on('connection', (socket) => {
 
     socket.on('authenticate', async (token) => {
         const user = await verifyToken(token);
+        if (!socket.connected) return;
         if (user) {
             (socket as any).user = user;
             addAuthenticatedSocket(user.userId.toString(), socket.id);
             await forceLogoutOtherSockets(user.userId.toString(), socket.id);
+            if (!socket.connected) return;
             onlineSockets.set(socket.id, {
                 userId: user.userId.toString(),
                 username: user.username,
@@ -4890,21 +4898,16 @@ io.on('connection', (socket) => {
             const queueEntry = matchmakingQueue.find(q => q.userId === user.userId.toString());
             if (queueEntry) queueEntry.socketId = socket.id;
             socket.emit('authenticated');
-            socket.emit('onlinePlayers', {
-                players: getOnlinePlayers(),
-                count: getOnlinePlayers().length
-            });
-            emitOnlinePlayers();
+            scheduleOnlinePlayers();
         } else {
             socket.emit('unauthorized');
         }
     });
 
     socket.on('requestOnlinePlayers', () => {
-        socket.emit('onlinePlayers', {
-            players: getOnlinePlayers(),
-            count: getOnlinePlayers().length
-        });
+        if (!onlineSockets.has(socket.id)) return;
+        const players = getOnlinePlayers();
+        socket.emit('onlinePlayers', { players, count: players.length });
     });
 
     socket.on('friendInvite:send', async (payload: { gameId?: string; targetUid?: string }) => {
@@ -5595,7 +5598,7 @@ io.on('connection', (socket) => {
         if (userIdStr) {
             removeAuthenticatedSocket(userIdStr, socket.id);
         }
-        onlineSockets.delete(socket.id);
+        if (onlineSockets.delete(socket.id)) scheduleOnlinePlayers();
         if (userIdStr) {
             try {
                 await removeFriendParticipantFromAllRooms(userIdStr);
@@ -5608,7 +5611,6 @@ io.on('connection', (socket) => {
                 delete entry.socketId;
             }
         });
-        emitOnlinePlayers();
     });
 });
 
@@ -5624,6 +5626,7 @@ const start = async () => {
 
         const PORT = Number(process.env.PORT || 3001);
         httpServer.listen(PORT, process.env.OVERHEAT_BIND_HOST || undefined, () => {
+            setInterval(tickActiveGames, GAME_TIMEOUTS.CHECK_INTERVAL);
             console.log(`Server running on port ${PORT}`);
         });
     } catch (err) {

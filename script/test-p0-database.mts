@@ -85,6 +85,7 @@ async function run() {
     await fixture(conn, config, ['fresh', 'migrate-and-save', 'resume-cost', 'resume-counter']);
     await fixture(conn, config, ['unknown-card']);
     await fixture(conn, config, ['ambiguous-card']);
+    await fixture(conn, config, ['adjusted-id']);
     console.log('PASS isolated schema returned to empty');
   } finally {
     await conn.end();
@@ -223,8 +224,9 @@ async function child(stage: string, nonce: string) {
   process.chdir(root);
   try {
     await verifyTarget(pool, config, nonce);
-    if (stage === 'unknown-card' || stage === 'ambiguous-card') {
-      await rejectedMigration(pool, dbInit, stage === 'unknown-card' ? 'p0_unknown_card' : '102050085');
+    if (stage === 'unknown-card' || stage === 'ambiguous-card' || stage === 'adjusted-id') {
+      const id = stage === 'adjusted-id' ? '103000334:UR:adjusted' : stage === 'unknown-card' ? 'p0_unknown_card' : '102050085';
+      await rejectedMigration(pool, dbInit, id);
       return;
     }
     check(['fresh', 'migrate-and-save', 'resume-cost', 'resume-counter'].includes(stage), 'Invalid test stage');

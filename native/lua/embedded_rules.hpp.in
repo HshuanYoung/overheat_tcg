@@ -1,0 +1,4 @@
+#pragma once
+namespace overheat {
+inline constexpr char embedded_rules[] = R"p1lua(@PACK_SOURCE@)p1lua";
+}

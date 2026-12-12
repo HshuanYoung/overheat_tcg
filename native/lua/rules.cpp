@@ -1,0 +1,155 @@
+#include "rules.hpp"
+#include "embedded_rules.hpp"
+
+extern "C" {
+#include <lua.h>
+}
+
+#include <cstdlib>
+#include <memory>
+#include <stdexcept>
+
+namespace overheat {
+namespace {
+
+constexpr std::size_t source_limit = 16 * 1024;
+constexpr std::size_t heap_limit = 256 * 1024;
+constexpr int instruction_limit = 40000;
+
+void* allocate(void* data, void* ptr, std::size_t old_size, std::size_t size) {
+    auto& used = *static_cast<std::size_t*>(data);
+    // For a new allocation Lua passes a type tag, not a byte count.
+    const auto retained = used - (ptr ? old_size : 0);
+    if (!size) {
+        std::free(ptr);
+        used = retained;
+        return nullptr;
+    }
+    if (size > heap_limit - retained) return nullptr;
+    auto* result = std::realloc(ptr, size);
+    if (result) used = retained + size;
+    return result;
+}
+
+const char* read_source(lua_State*, void* data, std::size_t* size) {
+    auto& source = *static_cast<std::string_view*>(data);
+    *size = source.size();
+    const char* bytes = source.data();
+    source = {};
+    return bytes;
+}
+
+void stop_loop(lua_State* state, lua_Debug*) {
+    lua_pushliteral(state, "instruction limit");
+    lua_error(state);
+}
+
+std::string_view text_at(lua_State* state, int index) {
+    if (lua_type(state, index) != LUA_TSTRING)
+        throw std::invalid_argument("Expected a Lua string");
+    std::size_t size = 0;
+    const char* bytes = lua_tolstring(state, index, &size);
+    return {bytes, size};
+}
+
+struct Capability {
+    const char* name;
+    Op op;
+    Effect owner;
+    int min;
+    int max;
+};
+
+constexpr Capability capabilities[] = {
+    {"PickChimera", Op::PickChimera, Effect::Ambush, 1, 1},
+    {"DiscardGreen", Op::DiscardGreen, Effect::Ambush, 1, 1},
+    {"PayFour", Op::PayFour, Effect::Ambush, 0, 0},
+    {"Counter", Op::Counter, Effect::Ambush, 0, 0},
+    {"Revive", Op::Revive, Effect::Ambush, 0, 0},
+    {"ChooseCelia", Op::ChooseCelia, Effect::Celia, 1, 1},
+    {"PayOne", Op::PayOne, Effect::Celia, 1, 1},
+    {"EnterCelia", Op::EnterCelia, Effect::Celia, 0, 0},
+    {"BuffTargets", Op::BuffTargets, Effect::Celia, 0, 2},
+    {"RevealTop", Op::RevealTop, Effect::Apprentice, 0, 0},
+    {"PickItem", Op::PickItem, Effect::Apprentice, 0, 1},
+    {"OrderTop", Op::OrderTop, Effect::Apprentice, 2, 3}
+};
+
+Intent decode(lua_State* vm, Effect effect, int remaining) {
+    if (lua_gettop(vm) != 7 || !lua_isinteger(vm, 6) || !lua_isinteger(vm, 7))
+        throw std::invalid_argument("Expected exactly one intent and two integer bounds");
+    const auto name = text_at(vm, 5);
+    const auto min = lua_tointeger(vm, 6);
+    const auto max = lua_tointeger(vm, 7);
+    if (name == "Done" && min == 0 && max == 0) return {Op::Done, 0, 0};
+    for (const auto& cap : capabilities) {
+        if (effect != cap.owner || name != cap.name) continue;
+        if (min < cap.min || max > cap.max || min > max) break;
+        if (cap.op == Op::OrderTop && (min != remaining || max != remaining)) break;
+        return {cap.op, static_cast<int>(min), static_cast<int>(max)};
+    }
+    throw std::invalid_argument("Unsupported intent or selection bounds");
+}
+
+// The chunk returns a version and three functions. Resolve every legal input
+// before publishing a pack, then discard the entire VM including its globals.
+template<class Route>
+void compile_route(lua_State* vm, int index, Effect effect, Route& route) {
+    if (!lua_isfunction(vm, index)) throw std::invalid_argument("Missing effect");
+    for (std::size_t step = 0; step < route.size(); ++step) {
+        for (int remaining = 0; remaining <= 3; ++remaining) {
+            lua_pushvalue(vm, index);
+            lua_pushinteger(vm, static_cast<lua_Integer>(step));
+            lua_pushinteger(vm, remaining);
+            if (lua_pcall(vm, 2, LUA_MULTRET, 0) != LUA_OK)
+                throw std::invalid_argument("Lua rule evaluation failed or exceeded its budget");
+            const Intent intent = decode(vm, effect, remaining);
+            const bool terminal = step + 1 == route.size() ||
+                (effect == Effect::Apprentice && step == 2 && remaining <= 1);
+            if ((intent.op == Op::Done) != terminal)
+                throw std::invalid_argument("Unexpected end of rule sequence");
+            route[step][remaining] = intent;
+            lua_settop(vm, 4);
+        }
+    }
+}
+
+} // namespace
+
+std::string_view Rules::embeddedSource() noexcept { return embedded_rules; }
+
+Rules::Rules() : Rules(embeddedSource(), version) {}
+
+Rules::Rules(std::string_view source, std::string_view expected_version) {
+    if (source.empty() || source.size() > source_limit || expected_version.empty() || expected_version.size() > 64)
+        throw std::invalid_argument("Invalid Lua rule source or version length");
+    std::size_t used = 0;
+    std::unique_ptr<lua_State, decltype(&lua_close)> state(lua_newstate(allocate, &used), lua_close);
+    lua_State* vm = state.get();
+    if (!vm) throw std::bad_alloc();
+    // No standard libraries or host functions are opened, and bytecode is rejected.
+    lua_sethook(vm, stop_loop, LUA_MASKCOUNT, instruction_limit);
+    if (lua_load(vm, read_source, &source, "overheat", "t") != LUA_OK ||
+        lua_pcall(vm, 0, LUA_MULTRET, 0) != LUA_OK || lua_gettop(vm) != 4)
+        throw std::invalid_argument("Invalid Lua rule pack or budget exceeded");
+    if (text_at(vm, 1) != expected_version)
+        throw std::invalid_argument("Lua rule version mismatch");
+    version_ = expected_version;
+    compile_route(vm, 2, Effect::Ambush, ambush_);
+    compile_route(vm, 3, Effect::Celia, celia_);
+    compile_route(vm, 4, Effect::Apprentice, apprentice_);
+}
+
+Intent Rules::next(Effect effect, int step, int remaining) const {
+    if (step < 0 || remaining < 0 || remaining > 3)
+        throw std::out_of_range("Invalid rule step or card count");
+    const auto index = static_cast<std::size_t>(step);
+    switch (effect) {
+    case Effect::Ambush: return ambush_.at(index)[remaining];
+    case Effect::Celia: return celia_.at(index)[remaining];
+    case Effect::Apprentice: return apprentice_.at(index)[remaining];
+    }
+    throw std::out_of_range("Unknown effect");
+}
+
+} // namespace overheat

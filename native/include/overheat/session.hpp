@@ -1,0 +1,31 @@
+#pragma once
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace overheat {
+
+// One local player in a P1 rules scenario. Only view() goes to the UI.
+// Snapshots contain private state and are intended for local recovery.
+class Session final {
+public:
+    Session();
+    ~Session();
+    Session(Session&&) noexcept;
+    Session& operator=(Session&&) noexcept;
+    Session(const Session&) = delete;
+    Session& operator=(const Session&) = delete;
+    std::string start(const std::string& scenario, std::uint32_t seed = 7);
+    std::string apply(std::uint32_t revision, const std::vector<std::uint32_t>& ids);
+    std::string view() const;
+    std::string save() const;
+    bool restore(const std::string& snapshot);
+    // A pack can be activated only before a session begins.
+    explicit Session(const std::string& rules_source, const std::string& version);
+
+private:
+    struct State;
+    std::unique_ptr<State> state_;
+};
+} // namespace overheat

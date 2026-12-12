@@ -34,6 +34,10 @@ bash script/p0-isolated-link.sh "$nodebin" script/benchmark-p0.mts netem 2 p0-lo
 - `restart` 由外部控制终端协调。先核对服务工作目录、无其他用户，再运行 `"$nodebin" script/benchmark-p0.mts restart 2 p0-restart.json $pids`。等到输出文件名后缀为 `.ready3` 和 `.ready9` 的标记分别出现，各次检查仅有本轮房间和两个会话，在 30 秒内重启测试应用服务，确认新 PID 与回环 HTTP 健康后分别创建对应的 `.resume3` 和 `.resume9` 文件。计时从允许重连开始。未重启 MariaDB。
 - 每种断线都在选定奇美拉等待弃牌、客方支付后等待主方放行这两处核对落库，再断开双方。检查待答编号、ON 策略和双端恢复后的后续操作。脚本末尾验证区域、实例和费用，沙盒仍在主要阶段。
 
+## 好友房与公开匹配专项
+
+在备用机 `/home/ubuntu/overheat-p0` 内运行 `node script/test-p0-rooms.mts`。使用同一隔离库，先确保用户、牌组、对局表均为空，且部署根目录不存在 guest1 和 guest2。脚本经本机 HTTP 和 Socket.IO 使用两个临时账号，分别走私密好友房和公开匹配。它会检查双方入座、猜拳、选先攻、换两张手牌的实例、进入第一个回合、投降和两份战报的内容。仅删除本轮临时对象和写出的具体文件，目录只在为空时删除。此项与任何负载测试分开运行。
+
 ## 外部电脑与独立迁移库
 
 本地用 SSH 将 `127.0.0.1:34393` 转发至备用机的 `127.0.0.1:3306`，数据库只经隧道访问。将私有连接信息放在被忽略的 `build/p0-lab/`。文件为 UTF-8 无 BOM 的 JSON 对象，字段为 DB_HOST、DB_PORT、DB_NAME、DB_USER、DB_PASSWORD，前两个值为字符串 `127.0.0.1` 和 `34393`。完成后关闭隧道，清理本地文件。

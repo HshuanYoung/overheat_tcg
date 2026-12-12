@@ -17,6 +17,11 @@ function Get-TrainingArchive([string]$name, [string]$uri, [string]$sha256) {
 }
 $base = 'https://godot-releases.nbg1.your-objectstorage.com/4.5.1-stable'
 $commit = 'e83fd0904c13356ed1d4c3d09f8bb9132bdc6b77'
+$fontBase = 'https://raw.githubusercontent.com/google/fonts/a85815a42757630ce188fdad368c2dfc444d4773/ofl/notosanssc'
+$font = Get-TrainingArchive 'NotoSansSC.ttf' "$fontBase/NotoSansSC%5Bwght%5D.ttf" 'A3041811A78C361B1DE50F953C805E0244951C21C5BD412F7232EF0D899AF0DA'
+$null = Get-TrainingArchive 'NotoSansSC-OFL.txt' "$fontBase/OFL.txt" '1C05C68C34F9708415AADA51F17E1B0092D2CEA709BF4A94CD38114F9E73D7D9'
+New-Item -ItemType Directory -Force -Path "$PSScriptRoot/godot/art" | Out-Null
+Copy-Item -LiteralPath $font -Destination "$PSScriptRoot/godot/art/NotoSansSC.ttf" -Force
 $engine = Get-TrainingArchive 'windows-binary.zip' "$base/Godot_v4.5.1-stable_win64.exe.zip" 'defccc78669e644861b4247626b01ae362cd9f23975edf19c8bfd2eb1f6a1783'
 $bindings = Get-TrainingArchive 'godot-cpp.zip' "https://codeload.github.com/godotengine/godot-cpp/zip/$commit" '579af30c5f62c1084edb28216788188227d80a583f0114463699ac4edd22140f'
 $templates = Get-TrainingArchive 'Godot_v4.5.1-stable_export_templates.tpz' "$base/Godot_v4.5.1-stable_export_templates.tpz" '1998af37f1387684e2c211cdb483daf492fc64dc6b12096bddcdca25b6910c86'

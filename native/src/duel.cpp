@@ -168,7 +168,7 @@ Offer Duel::offer(const Rules& rules) const {
     case Phase::Main: {
         Selection options;
         for(Id id:s.hand) if(can_play(id)) options.push_back(id);
-        stage("main","主要阶段",s.units.size()>=6?"单位区已满。可进入战斗或结束回合。":
+        stage("main","主要阶段",s.units.size()>=6?"单位区已满。":
             options.empty()?"当前没有能打出的单位。":"选择手牌中的单位，确认后支付费用。");
         if(!options.empty()) choose(std::move(options),1,1,"打出单位");
         if(turn>1) button(Fight,"battle","进入战斗");
@@ -192,8 +192,13 @@ Offer Duel::offer(const Rules& rules) const {
         } else {
             auto opts=ready(active);
             int min=std::max(0,remaining()-s.capacity()), max=std::min(remaining(),static_cast<int>(opts.size()));
-            stage("payment","横置支付","剩余 "+to_string(remaining())+" 费。横置 "+to_string(min)+" 至 "+
-                to_string(max)+" 个单位，每个抵 1 费。余款用牌顶正面侵蚀支付。");
+            if(max==0) {
+                stage("payment","侵蚀支付","将牌库顶 "+to_string(remaining())+" 张牌正面放入侵蚀区，支付剩余费用。");
+            } else {
+                const auto range=min==max?to_string(min):to_string(min)+" 至 "+to_string(max);
+                stage("payment","横置支付","剩余 "+to_string(remaining())+" 费。横置 "+range+
+                    " 个单位，每个抵 1 费。其余用正面侵蚀支付。");
+            }
             choose(std::move(opts),min,max,"确认支付");
         }
         button(Cancel,"cancel","取消出牌");

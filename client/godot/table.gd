@@ -1,13 +1,16 @@
 extends Node3D
 
+signal exit_training
+
 const Tile := preload("res://card.gd")
+const UI := preload("res://duel_theme.gd")
 const MODES := {"mulligan": "起手换牌", "ambush": "异兽急袭", "ambush-counter": "急袭对抗", "celia": "第二王女", "apprentice": "占卜术学徒"}
 const GOLD := Color("ffce72")
 const AQUA := Color("75ead8")
 const WHITE := Color("eaf7ff")
 const QUIET := Color("9bbacb")
 const NAVY := Color("102333")
-var font := SystemFont.new()
+var font: Font
 var session: Object
 var state: Dictionary
 var selections := PackedInt64Array()
@@ -19,7 +22,8 @@ var seed_value := 7
 @onready var hud: CanvasLayer = $HUD
 
 func _ready() -> void:
-	font.font_names = PackedStringArray(["Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", "Noto Sans SC", "sans-serif"])
+	UI.fonts()
+	font = UI.body
 	if not ClassDB.class_exists("OverheatSession"):
 		_label("无法加载对战内核，请检查客户端安装。", Rect2(0, 370, 1600, 130), 40, GOLD, true)
 		push_error("Missing OverheatSession extension")
@@ -129,9 +133,13 @@ func _label(content: String, rect: Rect2, points := 22, color := WHITE, centered
 		label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	label.add_theme_font_override("font", font)
 	label.add_theme_font_size_override("font_size", points)
+	label.add_theme_constant_override("line_spacing", 0)
 	label.add_theme_color_override("font_color", color)
 	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_mount(label, rect)
+	while points > 16 and label.get_visible_line_count() < label.get_line_count():
+		points -= 1
+		label.add_theme_font_size_override("font_size", points)
 	return label
 
 func _button(title: String, rect: Rect2, callback: Callable, active := false, primary := false) -> Button:
@@ -175,8 +183,11 @@ func _render(raw: String) -> void:
 	$Arena.relic.visible = options.is_empty()
 
 	_panel(Rect2(-12, -12, 1624, 116), Color("071521fa"), Color("264354"))
-	_label("OVERHEAT", Rect2(46, 13, 264, 49), 34, GOLD)
-	_label("战 术 演 练", Rect2(48, 56, 220, 30), 17, QUIET)
+	if exit_training.get_connections().is_empty():
+		_label("OVERHEAT", Rect2(46, 13, 264, 49), 34, GOLD)
+		_label("战 术 演 练", Rect2(48, 56, 220, 30), 17, QUIET)
+	else:
+		_button("退出演练", Rect2(40, 19, 194, 65), exit_training.emit)
 	var i := 0
 	for key in MODES:
 		_button(MODES[key], Rect2(302 + 188 * i, 19, 174, 65), _start.bind(key), state.scenario == key)

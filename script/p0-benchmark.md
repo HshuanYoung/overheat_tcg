@@ -11,6 +11,7 @@
 - 运行时临时插入 guest1 至 guestN，账号 ID 带本轮随机标记，密码随机生成。每批最多 3 个并行登录。清理按本轮 ID 删除沙盒房间和用户。中断后核对两表和本轮标记，避免批量清库。
 - 初始登录统计包括 HTTP 认证，请求成功后再认证 WebSocket。打开房间前等待所有会话看到完整在线人数。普通响应时间从发出操作到两端首次收到符合预期的视角为止，含网络和序列化。手动放行至两层对抗完成单列。P95 使用排序后向上取整的第 95 百分位。
 - 客户端读取 Engine.IO 收发包大小，计入事件名等元数据，未计入 HTTP、WebSocket 帧、TLS、TCP、重传、网页与卡图。按对战阶段接收字节乘 8 除以毫秒数再除以 1000 得到 Mbit/s。进程 CPU 以单核为 100%，主机 CPU 以全部核心为 100%。
+- 备用站为服务单独设置 `OVERHEAT_WS_COMPRESSION=1`，保留默认关闭的选项以便对照。超过阈值的消息可协商 permessage-deflate。记录 `compressedSockets` 和 `wsReadBytes`，后者为同一批 TLS 连接游戏阶段的读取计数差值，含 WebSocket 帧，位于解密后和解压前。协议不支持该计数时保留空值。
 
 ## 备用机运行
 
@@ -38,6 +39,7 @@ bash script/p0-isolated-link.sh "$nodebin" script/benchmark-p0.mts netem 2 p0-lo
 本地用 SSH 将 `127.0.0.1:34393` 转发至备用机的 `127.0.0.1:3306`，数据库只经隧道访问。将私有连接信息放在被忽略的 `build/p0-lab/`。文件为 UTF-8 无 BOM 的 JSON 对象，字段为 DB_HOST、DB_PORT、DB_NAME、DB_USER、DB_PASSWORD，前两个值为字符串 `127.0.0.1` 和 `34393`。完成后关闭隧道，清理本地文件。
 
 - `db-load.json` 使用上面的负载库。运行 `node script/benchmark-p0.mts wan 2 p0-wan.json` 或 `node script/benchmark-p0.mts wan-mixed 100 p0-wan-mixed.json`。游戏流量使用公网 HTTPS 和 WSS。混合模式有 80 个大厅会话、10 个双人沙盒，逐房创建，30 秒空闲后每房错开 1.2 秒，每步等待 12 秒。
+- 公网混合模式稳定后可在同一专用测试站运行 `node script/benchmark-p0.mts wan-all 100 p0-wan-all.json`。100 条连接均协商压缩才会逐房创建 50 个沙盒。等待 30 秒后每房错开 1.6 秒，操作间隔 12 秒。连接中断后停止继续派发新动作。
 - `db-check.json` 使用全新空库 `p0_check_<后缀>` 和仅能管理该库的账号 `check<后缀>`。运行 `node --import tsx script/test-p0-database.mts`。每项检查数据库身份、空库及随机标记，结束后删除本次建表并核对空库。实际迁移须先备份并停掉其他写入进程，确认原表和每个账号的数量后再处理备份。已有旧迁移中间表时先人工核对。
 - 发牌专项无需连接数据库。运行 `node --import tsx script/test-p0-randomness.mts --full`，输出 `build/p0-randomness/report.json`。同一输入下重建两次，统计时只计第一遍。
 

@@ -1,4 +1,4 @@
-// Run on the isolated Linux staging machine, except for the two WAN checks.
+// Run on the isolated Linux staging machine, except for the WAN checks.
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { performance, monitorEventLoopDelay } from 'node:perf_hooks';
@@ -18,10 +18,11 @@ import { createImpairmentProxy } from './p0-network.mts';
 const [mode, count, file, server, database, ...workers] = process.argv.slice(2);
 const users = Number(count);
 const mixed = mode === 'wan-mixed';
-const wan = mode === 'wan' || mixed;
-const steady = mode === 'steady' || mixed;
+const allSeats = mode === 'wan-all';
+const wan = mode === 'wan' || mixed || allSeats;
+const steady = mode === 'steady' || mixed || allSeats;
 const tls = mode === 'baseline' || wan || steady;
-assert(['baseline', 'steady', 'disconnect', 'restart', 'netem', 'wan', 'wan-mixed'].includes(mode));
+assert(['baseline', 'steady', 'disconnect', 'restart', 'netem', 'wan', 'wan-mixed', 'wan-all'].includes(mode));
 assert([2, 20, 100].includes(users) && (mode === 'baseline' || (steady ? users === 100 : users === 2)));
 const output = wan ? 'build/p0-lab/' + file : file;
 assert(/^[\w-]+\.json$/.test(file) && !existsSync(output));
@@ -69,6 +70,7 @@ let phase = 'startup', abort = false;
 let peakOnline = 0, onlineAtStart = 0, onlineAtEnd = 0, drops = 0, intentionalDrops = 0;
 let expectedSessions = 0, connected = 0, liveRooms = 0, restored = 0, finals = 0;
 let started = 0, playMs = 0, idleMs = 0, activeSkewMs = 0;
+let wsReadBytes: number | null = null, compressedSockets = 0;
 const histogram = monitorEventLoopDelay({resolution:10});
 const bytes = () => wire[phase] ??= traffic();
 let onlineCount = 0;
@@ -200,6 +202,18 @@ const rooms=Array.from({length:mixed ? 10 : users/2},(_,i)=>({
   index:i, pair:[clients[i*2],clients[i*2+1]],id:'',steps:[] as ReturnType<typeof createSteps>
 }));
 const players=rooms.flatMap(r=>r.pair);
+// Read decrypted stream counters before permessage-deflate inflation.
+// Only compare a fixed set of connections without reconnects.
+function readStreams() {
+  let total=0;
+  for (const p of clients) {
+    const ws=(p.socket.io.engine.transport as any)?.ws;
+    const read=ws?._socket?.bytesRead;
+    if(!Number.isSafeInteger(read)) return null;
+    total+=read;
+  }
+  return total;
+}
 type Room = typeof rooms[number];
 async function parallel<T>(items:T[], n:number, fn:(item:T)=>Promise<void>){
   const pending = items.slice();
@@ -255,7 +269,7 @@ async function reconnect(room:Room, index:number) {
   reconnects.push(now()-t);
 }
 async function play(room:Room) {
-  if(tls) await sleep(room.index*(mixed ? 1200 : steady ? 550 : 100));
+  if(tls) await sleep(room.index*(allSeats ? 1600 : mixed ? 1200 : steady ? 550 : 100));
   for(const [i,step] of room.steps.entries()) {
     if(abort) throw new Error('Action sequence interrupted');
     if(i && tls) await sleep(steady ? 12000 : 1200);
@@ -294,8 +308,10 @@ try {
   mark('login');
   await parallel(clients,3,p=>p.login());
   await until(()=>clients.every(p=>p.rosterCount===users) && connected===users,'online roster');
+  if(allSeats) assert(clients.every(p=>(p.socket.io.engine.transport as any)?.ws?.extensions?.includes('permessage-deflate')),
+    'Compression required for WAN 50-room test');
   mark('openRooms');
-  await parallel(rooms,mixed ? 1 : 4,createRoom);
+  await parallel(rooms,wan ? 1 : 4,createRoom);
   liveRooms=Number((await db.query('SELECT COUNT(*) n FROM games WHERE status=0'))[0].n);
   assert.equal(liveRooms,rooms.length);
   mark('idle');
@@ -307,9 +323,13 @@ try {
   assert.equal(onlineAtStart,users);
   histogram.enable();
   mark('play');
+  const wsStart=tls ? readStreams() : null;
+  compressedSockets=clients.filter(p=>(p.socket.io.engine.transport as any)?.ws?.extensions?.includes('permessage-deflate')).length;
   started=now();
   await parallel(rooms,rooms.length,play);
   playMs=ms(now()-started);
+  const wsEnd=tls ? readStreams() : null;
+  if(wsStart!==null && wsEnd!==null) wsReadBytes=wsEnd-wsStart;
   histogram.disable();
   await sleep(500);
   onlineAtEnd=onlineCount;
@@ -345,7 +365,7 @@ try {
   const result={iso,mode,users,totals,errors,left,remainingRooms,playMs,idleMs,activeSkewMs,
     ordinary:summaries(ordinary.map(s=>s.bothMs)),ordinaryActor:summaries(ordinary.map(s=>s.actorMs)),
     byStep,logins:summaries(logins),joins:summaries(joins),reconnects:summaries(reconnects),
-    minTimerPackets:Math.min(...players.map(c=>c.timerPackets)),wire,
+    minTimerPackets:Math.min(...players.map(c=>c.timerPackets)),wire,compressedSockets,wsReadBytes,
     loadLoopP95Ms:ms(histogram.percentile(95)/1e6),stats,samples};
   writeFileSync(output,JSON.stringify(result,null,2),{flag:'wx',mode:0o600});
   console.log(JSON.stringify({totals,ordinary:result.ordinary,resolve:byStep['pass-and-resolve'],errors,playMs}));

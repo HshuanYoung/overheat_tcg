@@ -44,6 +44,15 @@ import { applyDeckEntrySkin, getDeckCardIds, normalizeDeckCardEntries } from '..
 const app = express();
 const httpServer = createServer(app);
 const io = new Server(httpServer, {
+    // Battle views contain repeated card data. Keep compression opt-in for
+    // bandwidth-constrained deployments and never share history across messages.
+    perMessageDeflate: process.env.OVERHEAT_WS_COMPRESSION === '1' ? {
+        threshold: 1024,
+        serverNoContextTakeover: true,
+        clientNoContextTakeover: true,
+        zlibDeflateOptions: { level: 1 },
+        concurrencyLimit: 4
+    } : false,
     cors: {
         origin: '*',
         methods: ['GET', 'POST']

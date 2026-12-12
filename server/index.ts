@@ -5622,8 +5622,8 @@ const start = async () => {
         console.log('[Server] Connecting to database...');
         await dbInit();
 
-        const PORT = process.env.PORT || 3001;
-        httpServer.listen(PORT, () => {
+        const PORT = Number(process.env.PORT || 3001);
+        httpServer.listen(PORT, process.env.OVERHEAT_BIND_HOST || undefined, () => {
             console.log(`Server running on port ${PORT}`);
         });
     } catch (err) {

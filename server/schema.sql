@@ -19,7 +19,9 @@ CREATE TABLE IF NOT EXISTS users (
 CREATE TABLE IF NOT EXISTS games (
     id VARCHAR(50) PRIMARY KEY,
     state JSON NOT NULL,
-    status INT DEFAULT 0
+    status INT DEFAULT 0,
+    created_at BIGINT,
+    updated_at BIGINT
 );
 
 CREATE TABLE IF NOT EXISTS user_cards (

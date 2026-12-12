@@ -68,19 +68,12 @@ async function migrateUserCardsTable(conn: mariadb.PoolConnection) {
     const hasIdColumn = await columnExists(conn, 'user_cards', 'id');
     const hasRarityColumn = await columnExists(conn, 'user_cards', 'rarity');
     const hasQuantityColumn = await columnExists(conn, 'user_cards', 'quantity');
-    if (!hasQuantityColumn) {
-        await conn.query(`ALTER TABLE user_cards ADD COLUMN quantity INT NOT NULL DEFAULT 1 AFTER card_id`);
-        await conn.query(`UPDATE user_cards SET quantity = 1 WHERE quantity IS NULL`);
-    }
-    if (!hasRarityColumn) {
-        await conn.query(`ALTER TABLE user_cards ADD COLUMN rarity VARCHAR(10) NULL AFTER card_id`);
-    }
-
     const pkColumns = await primaryKeyColumns(conn, 'user_cards');
     const uniqueExists = await indexExists(conn, 'user_cards', 'PRIMARY');
     const alreadyNormalized =
         !hasIdColumn &&
         hasRarityColumn &&
+        hasQuantityColumn &&
         uniqueExists &&
         pkColumns.length === 3 &&
         pkColumns[0] === 'user_id' &&
@@ -90,7 +83,29 @@ async function migrateUserCardsTable(conn: mariadb.PoolConnection) {
         return;
     }
 
-    await conn.query('DROP TABLE IF EXISTS user_cards_migrated');
+    // Never discard legacy copies without a rarity or guess between several printings.
+    const rarity = hasRarityColumn ? "NULLIF(TRIM(rarity), '')" : 'NULL';
+    const missing = await conn.query(`
+        SELECT DISTINCT card_id FROM user_cards
+        WHERE card_id NOT LIKE '%:%' AND ${rarity} IS NULL
+    `);
+    const defaults: string[] = [];
+    if (missing.length) {
+        const { loadServerCards } = await import('./card_loader');
+        const cards = await loadServerCards();
+        for (const { card_id } of missing) {
+            const rarities = new Set(cards.filter(card => card.id === card_id).map(card => card.rarity));
+            if (rarities.size !== 1) {
+                throw new Error('Cannot determine a unique rarity for a legacy card. Original user_cards preserved.');
+            }
+            defaults.push(card_id, [...rarities][0]);
+        }
+    }
+    const fallback = missing.length ? `CASE card_id ${'WHEN ? THEN ? '.repeat(missing.length)}END` : 'NULL';
+    const quantity = hasQuantityColumn ? 'COALESCE(quantity, 1)' : '1';
+    if (await tableExists(conn, 'user_cards_before_migration') || await tableExists(conn, 'user_cards_migrated')) {
+        throw new Error('Found prior inventory migration tables. Verify them before retrying.');
+    }
     await conn.query(`
         CREATE TABLE user_cards_migrated (
             user_id VARCHAR(50) NOT NULL,
@@ -102,7 +117,7 @@ async function migrateUserCardsTable(conn: mariadb.PoolConnection) {
     `);
     await conn.query(`
         INSERT INTO user_cards_migrated (user_id, card_id, rarity, quantity)
-        SELECT user_id, normalized_card_id, normalized_rarity, SUM(COALESCE(quantity, 1)) AS quantity
+        SELECT user_id, normalized_card_id, normalized_rarity, SUM(quantity) AS quantity
         FROM (
             SELECT
                 user_id,
@@ -111,17 +126,22 @@ async function migrateUserCardsTable(conn: mariadb.PoolConnection) {
                     ELSE card_id
                 END AS normalized_card_id,
                 CASE
-                    WHEN card_id LIKE '%:%' THEN UPPER(SUBSTRING_INDEX(card_id, ':', -1))
-                    ELSE UPPER(rarity)
+                    WHEN card_id LIKE '%:%' THEN UPPER(NULLIF(TRIM(SUBSTRING_INDEX(card_id, ':', -1)), ''))
+                    ELSE COALESCE(UPPER(${rarity}), ${fallback})
                 END AS normalized_rarity,
-                quantity
+                ${quantity} AS quantity
             FROM user_cards
         ) normalized
-        WHERE normalized_rarity IS NOT NULL AND normalized_rarity <> ''
         GROUP BY user_id, normalized_card_id, normalized_rarity
+    `, defaults);
+    const [counts] = await conn.query(`
+        SELECT (SELECT COALESCE(SUM(${quantity}), 0) FROM user_cards) AS before_count,
+               (SELECT COALESCE(SUM(quantity), 0) FROM user_cards_migrated) AS after_count
     `);
-    await conn.query('DROP TABLE user_cards');
-    await conn.query('RENAME TABLE user_cards_migrated TO user_cards');
+    if (String(counts.before_count) !== String(counts.after_count)) {
+        throw new Error('Inventory copy count changed during migration. Original user_cards preserved.');
+    }
+    await conn.query('RENAME TABLE user_cards TO user_cards_before_migration, user_cards_migrated TO user_cards');
 }
 
 export const dbInit = async () => {
@@ -180,6 +200,11 @@ export const dbInit = async () => {
                 updated_at BIGINT
             )
         `);
+        for (const column of ['created_at', 'updated_at']) {
+            if (!(await columnExists(conn, 'games', column))) {
+                await conn.query(`ALTER TABLE games ADD COLUMN ${column} BIGINT NULL`);
+            }
+        }
 
         await conn.query(`
             CREATE TABLE IF NOT EXISTS ai_match_samples (
@@ -330,8 +355,6 @@ export const dbInit = async () => {
         `);
 
         console.log("Database tables initialized.");
-    } catch (err) {
-        console.error("Failed to connect to MariaDB:", err);
     } finally {
         if (conn) conn.release();
     }

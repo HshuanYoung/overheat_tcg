@@ -1,8 +1,12 @@
 import { build } from 'esbuild';
+import { spawnSync } from 'node:child_process';
 import fs from 'fs';
 import path from 'path';
 
 const generatedDir = path.join('server', 'generated');
+const commit = spawnSync('git', ['rev-parse', '--verify', 'HEAD'], {
+  encoding: 'utf8', windowsHide: true
+}).stdout?.trim();
 const manifestPath = path.join(generatedDir, 'card_manifest.ts');
 const scriptsDir = path.join('src', 'scripts');
 const cardFiles = fs.readdirSync(scriptsDir)
@@ -25,6 +29,9 @@ try {
     platform: 'node',
     format: 'esm',
     target: ['node22'],
+    define: {
+      __OVERHEAT_COMMIT__: JSON.stringify(/^[a-f0-9]{40}$/.test(commit || '') ? commit : 'unknown'),
+    },
     sourcemap: false,
     minify: false,
     packages: 'external',

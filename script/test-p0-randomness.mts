@@ -226,12 +226,13 @@ async function specialCases(cards: Card[]) {
   const returned = p.hand.slice(0, 2);
   const kept = p.hand.slice(2);
   const { calls } = await seeded(1234, async next => {
-    const order = permutation([...p.deck, ...returned], next);
+    const drawn = p.deck.slice(0, returned.length);
+    const order = permutation([...p.deck.slice(returned.length), ...returned], next);
     await service.performMulligan(state, instances(returned), p.uid);
-    assert.deepEqual(instances(p.hand), instances([...kept, ...order.splice(-2).reverse()]));
+    assert.deepEqual(instances(p.hand), instances([...kept, ...drawn]));
     assert.deepEqual(instances(p.deck), instances(order));
   });
-  assert.equal(calls, 47);
+  assert.equal(calls, 45);
   const shuffle = await seeded(1234, async next => {
     const order = permutation(p.deck, next);
     await AtomicEffectExecutor.execute(state, p.uid, { type: 'SHUFFLE_DECK' });
@@ -340,7 +341,7 @@ async function main() {
     pairedRuns: profiles.length * modes.length * samples,
     replay: 'Compare input slots for hands/decks and draw depths with new UUIDs. 100 unique gamecardIds checked per game.',
     drawSetup: 'P1 skips turn 1. P2 turn 2 and P1 turn 3 each draw one normally then two by effect. Empty battlefield. depth 0 = deck tail.',
-    limits: 'Hard AI policy is measured separately. Matching the baseline does not establish fairness, entropy or production probabilities. Socket mulligan is a separate implementation.',
+    limits: 'Hard AI policy is measured separately. Matching the baseline does not establish fairness, entropy or production probabilities. Mulligan uses the shared web rule without the reveal animation.',
     deckValidation, specialCases: special, profiles,
   };
 }

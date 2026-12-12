@@ -11,7 +11,7 @@
 - 运行时临时插入 guest1 至 guestN，账号 ID 带本轮随机标记，密码随机生成。每批最多 3 个并行登录。清理按本轮 ID 删除沙盒房间和用户。中断后核对两表和本轮标记，避免批量清库。
 - 初始登录统计包括 HTTP 认证，请求成功后再认证 WebSocket。打开房间前等待所有会话看到完整在线人数。普通响应时间从发出操作到两端首次收到符合预期的视角为止，含网络和序列化。手动放行至两层对抗完成单列。P95 使用排序后向上取整的第 95 百分位。
 - 客户端读取 Engine.IO 收发包大小，计入事件名等元数据，未计入 HTTP、WebSocket 帧、TLS、TCP、重传、网页与卡图。按对战阶段接收字节乘 8 除以毫秒数再除以 1000 得到 Mbit/s。进程 CPU 以单核为 100%，主机 CPU 以全部核心为 100%。
-- 备用站为服务单独设置 `OVERHEAT_WS_COMPRESSION=1`，保留默认关闭的选项以便对照。超过阈值的消息可协商 permessage-deflate。记录 `compressedSockets` 和 `wsReadBytes`，后者为同一批 TLS 连接游戏阶段的读取计数差值，含 WebSocket 帧，位于解密后和解压前。协议不支持该计数时保留空值。
+- 备用站最初单独设置 `OVERHEAT_WS_COMPRESSION=1`，通过公网复测后的发布版默认开启。设为 `0` 可关闭并做对照。超过阈值的消息可协商 permessage-deflate。记录 `compressedSockets` 和 `wsReadBytes`，后者为同一批 TLS 连接游戏阶段的读取计数差值，含 WebSocket 帧，位于解密后和解压前。协议不支持该计数时保留空值。
 
 ## 备用机运行
 

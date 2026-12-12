@@ -8310,37 +8310,53 @@ export const ServerGameService = {
     return gameState;
   },
 
-  async performMulligan(gameState: GameState, cardIdsToReturn: string[], uid: string) {
-    const player = gameState.players[uid];
-    if (!player || player.mulliganDone) return;
-
-    if (cardIdsToReturn.length > 0) {
-      // Return cards to deck
-      const cardsToReturn: Card[] = [];
-      for (const gamecardId of cardIdsToReturn) {
-        const index = player.hand.findIndex(c => c.gamecardId === gamecardId);
-        if (index !== -1) {
-          cardsToReturn.push(player.hand.splice(index, 1)[0]);
-        }
+  // Both Web and bot games replace from the front before shuffling. Normal draws use the tail.
+  applyMulligan(player: PlayerState, cardIds: unknown, { reveal = false } = {}) {
+    if (player.mulliganDone) return false;
+    if (!Array.isArray(cardIds) || cardIds.length > player.hand.length || cardIds.length > player.deck.length) {
+      throw new Error('换牌数量无效。');
+    }
+    const selected = new Set<string>();
+    for (const id of cardIds) {
+      if (typeof id !== 'string' || !id || selected.has(id) || player.hand.filter(c => c.gamecardId === id).length !== 1) {
+        throw new Error('换牌时只能选择当前手牌中的不同实例。');
       }
-      player.deck = [...player.deck, ...cardsToReturn.map(c => ({ ...c, cardlocation: 'DECK' as TriggerLocation }))];
-
-      // Shuffle
-      player.deck = ServerGameService.shuffle(player.deck);
-
-      // Draw same number
-      for (let i = 0; i < cardIdsToReturn.length; i++) {
-        const card = player.deck.pop();
-        if (card) {
-          card.cardlocation = 'HAND';
-          player.hand.push(card);
-        }
-      }
-
-    } else {
+      selected.add(id);
     }
 
+    // Keep the web reveal ID's random draw before the shuffle, after all validation.
+    const revealId = reveal ? `${player.uid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}` : undefined;
+    if (selected.size) {
+      const returned = player.hand.filter(card => selected.has(card.gamecardId));
+      player.hand = player.hand.filter(card => !selected.has(card.gamecardId));
+      for (const card of returned) {
+        card.cardlocation = 'DECK';
+        player.deck.push(card);
+      }
+      for (const card of player.deck.splice(0, returned.length)) {
+        card.cardlocation = 'HAND';
+        player.hand.push(card);
+      }
+      ServerGameService.shuffle(player.deck);
+    }
+
+    if (revealId) {
+      player.mulliganReveal = {
+        id: revealId,
+        replacedCount: selected.size,
+        cards: player.hand.map(card => ({ ...card })),
+        createdAt: Date.now(),
+        animationMs: 1600,
+        holdMs: 2000
+      };
+    }
     player.mulliganDone = true;
+    return true;
+  },
+
+  async performMulligan(gameState: GameState, cardIdsToReturn: string[], uid: string) {
+    const player = gameState.players[uid];
+    if (!player || !ServerGameService.applyMulligan(player, cardIdsToReturn)) return;
 
     // Check if both players are done
     const allDone = Object.values(gameState.players).every(p => p.mulliganDone);

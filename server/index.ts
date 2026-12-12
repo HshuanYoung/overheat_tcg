@@ -41,12 +41,13 @@ import { applyDeckEntrySkin, getDeckCardIds, normalizeDeckCardEntries } from '..
 // Initialize Game Library will be awaited below.
 
 
+declare const __OVERHEAT_COMMIT__: string;
 const app = express();
+const compressViews = process.env.OVERHEAT_WS_COMPRESSION !== '0';
 const httpServer = createServer(app);
 const io = new Server(httpServer, {
-    // Battle views contain repeated card data. Keep compression opt-in for
-    // bandwidth-constrained deployments and never share history across messages.
-    perMessageDeflate: process.env.OVERHEAT_WS_COMPRESSION === '1' ? {
+    // Compress repeated card data without sharing history across messages.
+    perMessageDeflate: compressViews ? {
         threshold: 1024,
         serverNoContextTakeover: true,
         clientNoContextTakeover: true,
@@ -1774,6 +1775,13 @@ async function advancePhase(gameState: any, gameId: string, playerId?: string, s
 }
 
 app.use(cors());
+app.get('/api/version', (_req, res) => {
+    res.set('Cache-Control', 'no-store').json({
+        commit: typeof __OVERHEAT_COMMIT__ === 'undefined' ? 'development' : __OVERHEAT_COMMIT__,
+        mulligan: 'replace-before-shuffle-v1',
+        websocketCompression: compressViews
+    });
+});
 app.use(expressStaticCompressed(path.join(process.cwd(), 'dist')));
 app.use(express.static(path.join(process.cwd(), 'dist'), {
     maxAge: '1h',
@@ -5357,46 +5365,7 @@ io.on('connection', (socket) => {
                     return;
                 } else if (action === 'MULLIGAN') {
                     if (gameState.phase !== 'MULLIGAN') return;
-                    const selectedIds: string[] = payload || [];
-                    if (player.mulliganDone) return;
-
-                    const revealId = `${myUid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-                    const replacedCount = selectedIds.length;
-
-                    if (selectedIds.length > 0) {
-                        const cardsToSwap = player.hand.filter((c: any) => selectedIds.includes(c.gamecardId));
-                        player.hand = player.hand.filter((c: any) => !selectedIds.includes(c.gamecardId));
-
-                        cardsToSwap.forEach((c: any) => {
-                            c.cardlocation = 'DECK';
-                            player.deck.push(c);
-                        });
-
-                        for (let i = 0; i < selectedIds.length; i++) {
-                            const newCard = player.deck.shift();
-                            if (newCard) {
-                                newCard.cardlocation = 'HAND';
-                                player.hand.push(newCard);
-                            }
-                        }
-
-                        for (let i = player.deck.length - 1; i > 0; i--) {
-                            const j = Math.floor(Math.random() * (i + 1));
-                            [player.deck[i], player.deck[j]] = [player.deck[j], player.deck[i]];
-                        }
-
-                    } else {
-                    }
-
-                    player.mulliganReveal = {
-                        id: revealId,
-                        replacedCount,
-                        cards: player.hand.map((card: Card) => ({ ...card })),
-                        createdAt: Date.now(),
-                        animationMs: 1600,
-                        holdMs: 2000
-                    };
-                    player.mulliganDone = true;
+                    if (!ServerGameService.applyMulligan(player, payload ?? [], { reveal: true })) return;
 
                     const allDone = Object.values(gameState.players).every((p: any) => p.mulliganDone);
                     if (allDone) {

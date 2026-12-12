@@ -1,0 +1,6 @@
+/godot/.godot/
+/godot/bin/
+/godot/art/
+/godot/NOTICES.txt
+/godot/export_credentials.cfg
+*.tmp

@@ -1,0 +1,29 @@
+# Copy only the P1 card faces provided in the original project asset pack.
+param([string]$Archive = (Join-Path $PSScriptRoot '../pics.tar.gz'))
+$ErrorActionPreference = 'Stop'
+$ids = @(
+    '103000080','103000081','103000083','103000137','103000138','103000189',
+    '103000274','103000333','103000420','103090074','103090253','103090076',
+    '103000334','103090329','203000096','102050090','105110110','104030307',
+    '304020009','304030075','105000116'
+)
+$destination = Join-Path $PSScriptRoot '../client/godot/art'
+$files = $ids | ForEach-Object { "pics/$_.jpg" }
+if ((Get-FileHash -LiteralPath $Archive -Algorithm SHA256).Hash -ne '392e451b6dfabe21babd5aaba63d733229c3002e22f75d9aea01c0cb127c498b') {
+    throw 'Expected the original P0 pics.tar.gz. Check the asset manifest before replacing card faces.'
+}
+New-Item -ItemType Directory -Path $destination -Force | Out-Null
+tar.exe -xf $Archive -C $destination --strip-components=1 @files
+if ($LASTEXITCODE -ne 0) { throw 'Could not unpack card faces' }
+foreach ($id in $ids) {
+    $file = Get-Item -LiteralPath (Join-Path $destination "$id.jpg")
+    if (!$file.Length) { throw "Empty image $id" }
+    # Four original files use a JPG extension on PNG bytes. Preserve the content.
+    $magic = [BitConverter]::ToString([IO.File]::ReadAllBytes($file.FullName),0,4)
+    if ($magic -eq '89-50-4E-47') {
+        Move-Item -LiteralPath $file.FullName -Destination (Join-Path $destination "$id.png") -Force
+    } elseif (!$magic.StartsWith('FF-D8-FF')) {
+        throw "Unexpected image format $id"
+    }
+}
+Write-Output "Verified $($ids.Count) P1 card faces."

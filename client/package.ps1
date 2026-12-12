@@ -1,0 +1,104 @@
+param(
+    [string]$Sdk = "$env:LOCALAPPDATA\Android\Sdk",
+    [string]$Jdk = 'D:\software\Android\Android Studio\jbr',
+    [string]$NdkVersion = '28.2.13676358',
+    [string]$LlvmBin = "$PSScriptRoot\..\build\p1-tools\llvm-mingw-20261202-ucrt-x86_64\bin",
+    [switch]$SkipBuild,
+    [switch]$WindowsOnly,
+    [switch]$Capture
+)
+$ErrorActionPreference = 'Stop'
+$root = [IO.Path]::GetFullPath("$PSScriptRoot\..")
+$tools = "$root\build\p1-godot"
+$game = "$PSScriptRoot\godot"
+$editor = "$tools\standalone\Godot_v4.5.1-stable_win64_console.exe"
+$settings = "$tools\standalone\editor_data\editor_settings-4.5.tres"
+$out = "$tools\out"
+$reports = "$root\reports\P1"
+$utf8 = [Text.UTF8Encoding]::new($false)
+if (-not (Test-Path "$tools\standalone\_sc_")) { throw 'Use a self-contained editor only' }
+if (-not $SkipBuild) {
+    $platform = if ($WindowsOnly) { 'win64' } else { 'all' }
+    & "$PSScriptRoot\build.ps1" -Platform $platform -Sdk $Sdk -NdkVersion $NdkVersion -LlvmBin $LlvmBin
+}
+
+function Invoke-TrainingEditor([string]$stage, [string[]]$editorArgs) {
+    $log = "$tools\$stage.log"
+    & $editor --headless --path $game @editorArgs *> $log
+    if ($LASTEXITCODE -or (Select-String -Path $log -Pattern 'ERROR:|FAIL:|CrashHandlerException' -Quiet)) {
+        throw "Godot stage $stage failed. See $log"
+    }
+}
+
+$localEnvironment = @{
+    JAVA_HOME=$Jdk; ANDROID_HOME=$Sdk; ANDROID_SDK_ROOT=$Sdk
+    ANDROID_USER_HOME="$tools\profile\.android"; GRADLE_USER_HOME="$tools\profile\.gradle"
+    USERPROFILE="$tools\profile"; HOME="$tools\profile"; APPDATA="$tools\profile\Roaming"
+    LOCALAPPDATA="$tools\profile\Local"; TEMP="$tools\tmp"; TMP="$tools\tmp"
+    PATH="$Jdk\bin;$Sdk\platform-tools;$env:PATH"
+}
+$previous = @{}
+try {
+    foreach ($key in $localEnvironment.Keys) {
+        $previous[$key] = [Environment]::GetEnvironmentVariable($key, 'Process')
+        [Environment]::SetEnvironmentVariable($key, $localEnvironment[$key], 'Process')
+    }
+    New-Item -ItemType Directory -Force -Path $env:APPDATA,$env:LOCALAPPDATA,$env:ANDROID_USER_HOME,
+        $env:TEMP,"$out\Windows",$reports,"$tools\standalone\editor_data" | Out-Null
+    if (-not (Test-Path $settings)) {
+        [IO.File]::WriteAllLines($settings, @('[gd_resource type="EditorSettings" format=3]', '[resource]'), $utf8)
+    }
+    $config = foreach ($line in [IO.File]::ReadAllLines($settings)) {
+        if ($line -match '^export/android/(android_sdk_path|java_sdk_path) =') { continue }
+        $line
+        if ($line -eq '[resource]') {
+            'export/android/android_sdk_path = "' + $Sdk.Replace('\','/') + '"'
+            'export/android/java_sdk_path = "' + $Jdk.Replace('\','/') + '"'
+        }
+    }
+    [IO.File]::WriteAllLines($settings, $config, $utf8)
+    Invoke-TrainingEditor 'import' @('--import')
+    Invoke-TrainingEditor 'notices' @('--script', 'res://notices.gd')
+    $licenses = [ordered]@{
+        'godot-cpp'="$tools\godot-cpp\LICENSE.md"
+        'Lua'="$tools\build-win64\core\lua\Lua-LICENSE.txt"
+        'LLVM'="$LlvmBin\..\LICENSE.TXT"
+        'MinGW-w64'="$LlvmBin\..\x86_64-w64-mingw32\share\mingw32\COPYING.MinGW-w64-runtime.txt"
+        'Android NDK'="$Sdk\ndk\$NdkVersion\NOTICE"
+        'Android NDK toolchain'="$Sdk\ndk\$NdkVersion\NOTICE.toolchain"
+    }
+    foreach ($title in $licenses.Keys) {
+        $body = [IO.File]::ReadAllText($licenses[$title])
+        [IO.File]::AppendAllText("$game\NOTICES.txt", [Environment]::NewLine + $title + [Environment]::NewLine + $body, $utf8)
+    }
+    Invoke-TrainingEditor 'verify' @('--script', 'res://verify.gd', '--quit-after', '240')
+    if ((Select-String -Path "$tools\verify.log" -Pattern 'GDExtension .* step=done').Count -ne 5) {
+        throw 'Missing scenario completions'
+    }
+    if ($Capture) {
+        $editorArgs = @('--path', ('"' + $game + '"'), '--windowed', '--resolution', '1280x720',
+            '--position', '-2600,20', '--script', 'res://verify.gd', '--quit-after', '1800', '--', '--capture')
+        $process = Start-Process -FilePath $editor -WindowStyle Hidden -ArgumentList $editorArgs -Wait -PassThru -RedirectStandardOutput "$tools\capture.log" -RedirectStandardError "$tools\capture.err"
+        if ($process.ExitCode -or (Select-String -Path "$tools\capture.err" -Pattern 'ERROR:|FAIL:' -Quiet)) {
+            throw "Graphical checks failed. See $tools\capture.err"
+        }
+    }
+    Invoke-TrainingEditor 'export-windows' @('--export-release', 'Windows', "$out\Windows\Overheat.exe")
+    $test = Start-Process -FilePath "$out\Windows\Overheat.exe" -WindowStyle Hidden -WorkingDirectory "$out\Windows" -ArgumentList '--headless --quit-after 15' -Wait -PassThru -RedirectStandardOutput "$tools\win-run.log" -RedirectStandardError "$tools\win-run.err"
+    if ($test.ExitCode -or (Select-String -Path "$tools\win-run.err" -Pattern 'ERROR:|FAIL:' -Quiet)) {
+        throw "Windows release runtime failed ($($test.ExitCode)). See $tools\win-run.err"
+    }
+    Copy-Item -LiteralPath "$game\NOTICES.txt" -Destination "$out\Windows\NOTICES.txt"
+    $files = 'Overheat.exe', 'liboverheat.dll', 'NOTICES.txt' | ForEach-Object { "$out\Windows\$_" }
+    Compress-Archive -LiteralPath $files -DestinationPath "$reports\Overheat-P1-Windows.zip" -Force
+    Get-FileHash -Algorithm SHA256 -LiteralPath "$reports\Overheat-P1-Windows.zip"
+    if (-not $WindowsOnly) {
+        Invoke-TrainingEditor 'export-android' @('--export-debug', 'Android', "$out\Overheat.apk")
+        Copy-Item -LiteralPath "$out\Overheat.apk" -Destination "$reports\Overheat-P1-Android.apk"
+        Get-FileHash -Algorithm SHA256 -LiteralPath "$reports\Overheat-P1-Android.apk"
+    }
+} finally {
+    foreach ($key in $previous.Keys) {
+        [Environment]::SetEnvironmentVariable($key, $previous[$key], 'Process')
+    }
+}

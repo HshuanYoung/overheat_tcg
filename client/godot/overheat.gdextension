@@ -1,0 +1,9 @@
+[configuration]
+entry_symbol = "overheat_init"
+compatibility_minimum = "4.5"
+reloadable = false
+
+[libraries]
+windows.x86_64 = "res://bin/win64/liboverheat.dll"
+android.arm64 = "res://bin/arm64-v8a/liboverheat.so"
+android.x86_64 = "res://bin/x86_64/liboverheat.so"

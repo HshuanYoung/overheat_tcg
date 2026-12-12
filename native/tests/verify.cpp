@@ -120,7 +120,7 @@ void recovery(const std::string& scenario,const std::vector<Selection>& script,b
     auto terminal=live.save();
     live.apply(rev,{});
     expect(live.save()==terminal && live.view().find("\"done\":true")!=std::string::npos,"terminal state");
-    Session incompatible(std::string(Rules::embeddedSource())+"\n-- pack change","p1.1");
+    Session incompatible(std::string(Rules::embeddedSource())+"\n-- pack change",std::string(Rules::version));
     expect(!incompatible.restore(terminal),"different Lua pack accepted");
 }
 } // namespace

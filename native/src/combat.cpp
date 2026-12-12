@@ -1,0 +1,114 @@
+#include "duel.hpp"
+#include <algorithm>
+#include <stdexcept>
+
+namespace overheat::core {
+namespace {
+std::string who(int p) { return p ? "对手" : "我方"; }
+}
+
+void Duel::engage(const Selection& ids) {
+    attackers=ids;
+    for(Id id:ids) status[id].exhausted=true;
+    auto attack=who(active)+"用 "+face(ids[0]).name;
+    if(ids.size()==2) attack+=" 和 "+std::string(face(ids[1]).name)+" 组成联军";
+    record(attack+"攻击。");
+    // This deck has no response to an attack before a defender participates.
+    actor=1-active;
+    phase=Phase::Defense;
+}
+
+void Duel::counter(Id card) {
+    if (card!=Pass) {
+        auto& hand=sides[actor].hand;
+        auto it=std::find(hand.begin(),hand.end(),card);
+        if(it==hand.end()) throw std::logic_error("未持有这张故事");
+        chain.push_back(card);
+        hand.erase(it);
+        record(who(actor)+"打出「逃脱」。");
+        actor=1-actor;
+        return;
+    }
+    if(!chain.empty()) {
+        // Responses resolve last in, first out. Every copy is consumed, and
+        // interrupting an already interrupted battle cannot pay or deal damage again.
+        while(!chain.empty()) {
+            Id id=chain.back();
+            chain.pop_back();
+            sides[owner(id)].grave.push_back(id);
+            record(who(owner(id))+"的「逃脱」结算。");
+        }
+        record("战斗中止，参战单位保持横置。");
+        clear_combat();
+    } else if(!proposed) {
+        proposed=true;
+        actor=1-active;
+    } else {
+        resolve();
+    }
+}
+
+void Duel::damage(int player,int amount) {
+    auto& target=sides[player];
+    // Goddess mode is sampled once per hit. Crossing ten in this hit only
+    // doubles subsequent hits. Equality with the deck size is survivable.
+    const bool doubled=target.goddess();
+    if(doubled) amount*=2;
+    if(static_cast<int>(target.deck.size())<amount) {
+        finish(player,"牌库不足以承受 "+std::to_string(amount)+" 点战斗伤害");
+        return;
+    }
+    for(int n=0;n<amount;++n) {
+        auto& dest=target.goddess()?target.grave:target.front;
+        dest.push_back(target.deck.back());
+        target.deck.pop_back();
+    }
+    record(who(player)+(doubled?"女神化，受到双倍伤害，共 ":"受到 ")+std::to_string(amount)+" 点战斗伤害。");
+    if(!doubled && target.goddess()) record(who(player)+"侵蚀达到 10 张，进入女神化。");
+}
+
+void Duel::destroy(Id id) {
+    auto& s=sides[owner(id)];
+    auto it=std::find(s.units.begin(),s.units.end(),id);
+    if(it==s.units.end()) throw std::logic_error("参战单位不在场上");
+    s.units.erase(it);
+    s.grave.push_back(id);
+    status[id]={};
+    record(who(owner(id))+"的 "+face(id).name+" 被破坏。");
+}
+void Duel::clear_combat() {
+    attackers.clear();
+    defender=0;
+    proposed=false;
+    if(!done()) { phase=Phase::Main; actor=active; }
+}
+void Duel::resolve() {
+    if(!defender) {
+        int amount=0;
+        for(Id id:attackers) amount+=face(id).damage;
+        damage(1-active,amount);
+    } else {
+        const int d=face(defender).power;
+        int total=0;
+        for(Id id:attackers) total+=face(id).power;
+        record("攻击力量 "+std::to_string(total)+"，防御力量 "+std::to_string(d)+"。");
+        if(total<=d) {
+            for(auto id:attackers) destroy(id);
+            if(total==d) destroy(defender);
+        } else {
+            if(attackers.size()==2) {
+                const Id a=attackers[0], b=attackers[1];
+                const bool beats_a=face(a).power>d, beats_b=face(b).power>d;
+                if(!beats_a && !beats_b) {
+                    actor=1-active;
+                    phase=Phase::Casualty;
+                    return;
+                }
+                if(beats_a!=beats_b) destroy(beats_a?b:a);
+            }
+            destroy(defender);
+        }
+    }
+    clear_combat();
+}
+} // namespace overheat::core

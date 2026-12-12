@@ -1,4 +1,5 @@
 #include "battle.hpp"
+#include "opening.hpp"
 #include <algorithm>
 #include <array>
 #include <stdexcept>
@@ -110,24 +111,13 @@ void Battle::verify() const {
 }
 
 void Battle::shuffle() {
-    // xorshift32 and the high half of a 32x32 product match the TS test stream.
-    for (std::size_t i=deck.size(); i>1; --i) {
-        rng ^= rng << 13;
-        rng ^= rng >> 17;
-        rng ^= rng << 5;
-        const auto j = (static_cast<std::uint64_t>(rng) * i) >> 32;
-        std::swap(deck[i-1],deck[static_cast<std::size_t>(j)]);
-    }
+    shuffle_deck(deck, rng);
 }
 
 void Battle::swap_opening(const Selection& ids) {
     check(scenario=="mulligan" && step==0);
     validate(ids,0,static_cast<int>(std::min(deck.size(),hand.size())),hand);
-    if (ids.empty()) return;
-    const Zone initial = hand;
-    for (auto& card : initial) if (contains(ids,card.id)) move_card(hand,deck,card.id);
-    for (size_t i=0;i<ids.size();++i) move_card(deck,hand,deck.front().id);
-    shuffle();
+    swap_hand(deck,hand,rng,[&](const Card& c){return contains(ids,c.id);});
 }
 
 Prompt Battle::prompt(const Rules& rules) const {

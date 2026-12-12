@@ -45,10 +45,12 @@ file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/Lua-LICENSE.txt" "${_license}")
 
 set(_rules "${CMAKE_CURRENT_SOURCE_DIR}/../rules")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-    "${_rules}/203000096.lua" "${_rules}/102050090_adjusted.lua" "${_rules}/105110110.lua")
+    "${_rules}/203000096.lua" "${_rules}/102050090_adjusted.lua" "${_rules}/105110110.lua"
+    "${_rules}/205110041.lua")
 file(READ "${_rules}/203000096.lua" AMBUSH)
 file(READ "${_rules}/102050090_adjusted.lua" CELIA)
 file(READ "${_rules}/105110110.lua" APPRENTICE)
+file(READ "${_rules}/205110041.lua" ESCAPE)
 configure_file("${_rules}/pack.lua.in" p1.lua @ONLY NEWLINE_STYLE LF)
 file(READ "${CMAKE_CURRENT_BINARY_DIR}/p1.lua" PACK_SOURCE)
 configure_file(embedded_rules.hpp.in embedded_rules.hpp @ONLY NEWLINE_STYLE LF)

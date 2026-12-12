@@ -37,10 +37,17 @@ int main() {
     const auto source=std::string(Rules::embeddedSource());
     rejects([&]{ Rules x(source,"other"); });
     std::string updated=source;
-    updated.replace(updated.find("p1.1"),4,"p1.2");
-    const Rules patch(updated,"p1.2");
-    check(patch.packVersion()=="p1.2");
-    check(pack.packVersion()=="p1.1");
+    updated.replace(updated.find(Rules::version),Rules::version.size(),"test");
+    const Rules patch(updated,"test");
+    check(patch.packVersion()=="test");
+    check(pack.packVersion()==Rules::version);
+    check(!pack.canInterrupt(false,false));
+    check(pack.canInterrupt(true,false));
+    check(pack.canInterrupt(false,true));
+    check(pack.canInterrupt(true,true));
+    auto broken=source;
+    broken.replace(broken.find("InterruptBattle"),15,"OpenFile");
+    rejects([&]{ Rules x(broken,Rules::version); });
     for(const auto* trap: {"io.open('x')","require('x')","dofile('x')","math.random()","os.clock()",
         "debug.sethook()","load('x')","while true do end","local a = 'ab' for i=1,9999 do a = a .. a end"}) {
         rejects([&]{ Rules x(std::string(trap)+"\n"+source, Rules::version); });

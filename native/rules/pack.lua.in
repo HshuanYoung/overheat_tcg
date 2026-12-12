@@ -1,4 +1,5 @@
 @AMBUSH@
 @CELIA@
 @APPRENTICE@
-return "p1.1", ambush, celia, apprentice
+@ESCAPE@
+return "p2.1", ambush, celia, apprentice, escape

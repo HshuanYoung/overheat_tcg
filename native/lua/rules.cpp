@@ -76,11 +76,11 @@ constexpr Capability capabilities[] = {
 };
 
 Intent decode(lua_State* vm, Effect effect, int remaining) {
-    if (lua_gettop(vm) != 7 || !lua_isinteger(vm, 6) || !lua_isinteger(vm, 7))
+    if (lua_gettop(vm) != 8 || !lua_isinteger(vm, 7) || !lua_isinteger(vm, 8))
         throw std::invalid_argument("Expected exactly one intent and two integer bounds");
-    const auto name = text_at(vm, 5);
-    const auto min = lua_tointeger(vm, 6);
-    const auto max = lua_tointeger(vm, 7);
+    const auto name = text_at(vm, 6);
+    const auto min = lua_tointeger(vm, 7);
+    const auto max = lua_tointeger(vm, 8);
     if (name == "Done" && min == 0 && max == 0) return {Op::Done, 0, 0};
     for (const auto& cap : capabilities) {
         if (effect != cap.owner || name != cap.name) continue;
@@ -91,7 +91,7 @@ Intent decode(lua_State* vm, Effect effect, int remaining) {
     throw std::invalid_argument("Unsupported intent or selection bounds");
 }
 
-// The chunk returns a version and three functions. Resolve every legal input
+// The chunk returns a version and four functions. Resolve every legal input
 // before publishing a pack, then discard the entire VM including its globals.
 template<class Route>
 void compile_route(lua_State* vm, int index, Effect effect, Route& route) {
@@ -109,7 +109,7 @@ void compile_route(lua_State* vm, int index, Effect effect, Route& route) {
             if ((intent.op == Op::Done) != terminal)
                 throw std::invalid_argument("Unexpected end of rule sequence");
             route[step][remaining] = intent;
-            lua_settop(vm, 4);
+            lua_settop(vm, 5);
         }
     }
 }
@@ -130,7 +130,7 @@ Rules::Rules(std::string_view source, std::string_view expected_version) {
     // No standard libraries or host functions are opened, and bytecode is rejected.
     lua_sethook(vm, stop_loop, LUA_MASKCOUNT, instruction_limit);
     if (lua_load(vm, read_source, &source, "overheat", "t") != LUA_OK ||
-        lua_pcall(vm, 0, LUA_MULTRET, 0) != LUA_OK || lua_gettop(vm) != 4)
+        lua_pcall(vm, 0, LUA_MULTRET, 0) != LUA_OK || lua_gettop(vm) != 5)
         throw std::invalid_argument("Invalid Lua rule pack or budget exceeded");
     if (text_at(vm, 1) != expected_version)
         throw std::invalid_argument("Lua rule version mismatch");
@@ -138,6 +138,19 @@ Rules::Rules(std::string_view source, std::string_view expected_version) {
     compile_route(vm, 2, Effect::Ambush, ambush_);
     compile_route(vm, 3, Effect::Celia, celia_);
     compile_route(vm, 4, Effect::Apprentice, apprentice_);
+    if (!lua_isfunction(vm, 5)) throw std::invalid_argument("Missing combat response");
+    for (int i=0; i<4; ++i) {
+        lua_pushvalue(vm, 5);
+        lua_pushboolean(vm, i & 2);
+        lua_pushboolean(vm, i & 1);
+        if (lua_pcall(vm, 2, LUA_MULTRET, 0) != LUA_OK || lua_gettop(vm)!=6)
+            throw std::invalid_argument("Invalid combat response");
+        const auto action = text_at(vm, 6);
+        if (action!="InterruptBattle" && action!="Unavailable")
+            throw std::invalid_argument("Unsupported combat response");
+        interrupt_[i] = action=="InterruptBattle";
+        lua_settop(vm, 5);
+    }
 }
 
 Intent Rules::next(Effect effect, int step, int remaining) const {

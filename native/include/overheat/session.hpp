@@ -6,7 +6,7 @@
 
 namespace overheat {
 
-// One local player in a P1 rules scenario. Only view() goes to the UI.
+// A local offline duel or isolated exercise. Only view() goes to the UI.
 // Snapshots contain private state and are intended for local recovery.
 class Session final {
 public:

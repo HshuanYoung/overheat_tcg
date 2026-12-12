@@ -213,6 +213,22 @@ async function answerPendingQuery(state: any, playerUid: string, selections: str
   await ServerGameService.handleQueryChoice(state, playerUid, state.pendingQuery.id, selections);
 }
 
+function expectTarget(state: any, source: Card, effectId: string) {
+  const query = state.pendingQuery;
+  const context = query?.context;
+  if (query?.callbackKey !== 'DECLARE_EFFECT_TARGETS' || context?.sourceCardId !== source.gamecardId ||
+      source.effects?.[context.effectIndex]?.id !== effectId) {
+    throw new Error('Expected target for ' + effectId + ', got ' + (query?.callbackKey || 'no query'));
+  }
+}
+
+async function passResponse(state: any) {
+  if (state.phase !== 'COUNTERING' || state.pendingQuery || !state.counterStack.length) {
+    throw new Error('Expected response window, got ' + state.phase + ' / ' + (state.pendingQuery?.callbackKey || 'no query'));
+  }
+  await ServerGameService.passConfrontation(state, state.priorityPlayerId);
+}
+
 async function chooseQueuedTrigger(state: any, effectId: string) {
   if (state.pendingQuery?.callbackKey !== 'TRIGGER_ORDER_CHOICE') return false;
   const option = (state.pendingQuery.options || []).find((candidate: any) => {
@@ -857,7 +873,11 @@ async function testTradeExpertPreventsThisBattleDestroy(): Promise<ScenarioResul
     },
   });
 
-  await activateAndResolveByOpponentPass(state, 'BOT', tradeExpert, 0);
+  await ServerGameService.activateEffect(state, 'BOT', tradeExpert.gamecardId, 0);
+  if (state.pendingQuery?.callbackKey !== 'DECLARE_EFFECT_TARGET_MODE') return fail(name, 'expected trade mode');
+  await answerPendingQuery(state, 'BOT', ['BATTLE_SHELTER']);
+  await answerPendingQuery(state, 'BOT', handCosts.map(card => card.gamecardId));
+  await passResponse(state);
   state.phase = 'DAMAGE_CALCULATION';
   await ServerGameService.resolveDamage(state);
 
@@ -884,11 +904,12 @@ async function testBlueAketiTeteruAndRecord(): Promise<ScenarioResult> {
     ],
   });
 
-  await activateAndResolveByOpponentPass(state, 'BOT', aketi, 1);
+  await ServerGameService.activateEffect(state, 'BOT', aketi.gamecardId, 1);
   if (state.pendingQuery?.context?.step !== 'DESTROY') {
     return fail(name, `expected destroy query, got ${state.pendingQuery?.context?.step || 'none'}`);
   }
   await answerPendingQuery(state, 'BOT', [fodder.gamecardId]);
+  await passResponse(state);
   if (state.pendingQuery?.context?.step !== 'RECORD') {
     return fail(name, `expected record query, got ${state.pendingQuery?.context?.step || 'none'}`);
   }
@@ -923,15 +944,18 @@ async function testBlueAketiTeteruAndRecord(): Promise<ScenarioResult> {
     unitZone: [cloneScriptCard(bt06B01 as Card, 'UNIT'), cloneScriptCard(bt06B01 as Card, 'UNIT'), cloneScriptCard(bt06B01 as Card, 'UNIT'), null, null, null],
     erosionFront: [erosionUnit],
   });
-  await playStoryAndResolve(recordState, 'BOT', recordStory);
-  if (recordState.pendingQuery?.context?.step !== 'MODE') {
-    return fail(name, `expected record mode query, got ${recordState.pendingQuery?.context?.step || 'none'}`);
+  await ServerGameService.playCard(recordState, 'BOT', recordStory.gamecardId, {});
+  if (recordState.pendingQuery?.callbackKey !== 'DECLARE_EFFECT_TARGET_MODE') {
+    return fail(name, `expected record mode query, got ${recordState.pendingQuery?.callbackKey || 'none'}`);
   }
   await answerPendingQuery(recordState, 'BOT', ['PUT_EROSION']);
   if (recordState.pendingQuery?.context?.step !== 'PUT') {
     return fail(name, `expected record put query, got ${recordState.pendingQuery?.context?.step || 'none'}`);
   }
   await answerPendingQuery(recordState, 'BOT', [erosionUnit.gamecardId]);
+  if (recordState.pendingQuery?.callbackKey !== 'PLAY_CARD_PAYMENT') return fail(name, 'expected story payment');
+  await answerPendingQuery(recordState, 'BOT', [JSON.stringify({})]);
+  await passResponse(recordState);
   const erosionPutLive = recordState.players.BOT.unitZone.some((unit: Card | null) => unit?.gamecardId === erosionUnit.gamecardId);
 
   return recordInHand && fodderDestroyed && itemLive && erosionPutLive
@@ -994,46 +1018,47 @@ async function testBlueUntilNextOwnTurnStartLocksExpireOnOwnStart(): Promise<Sce
     hand: caravanCosts,
     unitZone: [caravan, ...wealthUnits().slice(0, 5)],
   }, {
-    deck: deckCards(6, 'B02_OPP_DECK', 'RED'),
+    // Keep at least three cards available after the draw-three and normal turn draw.
+    deck: deckCards(8, 'B02_OPP_DECK', 'RED'),
   });
 
-  await activateAndResolveByOpponentPass(caravanState, 'BOT', caravan, 1);
-  const caravanLockedAfterUse = !caravan.effects?.[1].condition?.(caravanState, caravanState.players.BOT, caravan, undefined);
-  caravanState.turnCount = 7;
-  caravanState.currentTurnPlayer = 1;
-  caravanState.players.BOT.isTurn = false;
-  caravanState.players.P1.isTurn = true;
-  const caravanLockedOnOpponentTurn = !caravan.effects?.[1].condition?.(caravanState, caravanState.players.BOT, caravan, undefined);
-  caravanState.players.BOT.hand = [0, 1].map(index => testCard({ id: `B02_NEXT_COST_${index}`, color: 'BLUE', cardlocation: 'HAND' }));
+  const rummage = caravan.effects?.[0].targetSpec?.modeOptions?.find(mode => mode.id === 'OPPONENT_RUMMAGE');
+  const canRummage = () => rummage?.condition?.(caravanState, caravanState.players.BOT, caravan);
+  if (!canRummage()) return fail(name, 'expected opponent rummage to start unlocked');
+  await ServerGameService.activateEffect(caravanState, 'BOT', caravan.gamecardId, 0);
+  if (caravanState.pendingQuery?.callbackKey !== 'DECLARE_EFFECT_TARGET_MODE') return fail(name, 'expected trade mode');
+  await answerPendingQuery(caravanState, 'BOT', ['OPPONENT_RUMMAGE']);
+  await answerPendingQuery(caravanState, 'BOT', caravanCosts.map(card => card.gamecardId));
+  await passResponse(caravanState);
+  if (caravanState.pendingQuery?.context?.step !== 'OPPONENT_RUMMAGE_DISCARD') return fail(name, 'expected opponent discard');
+  await answerPendingQuery(caravanState, 'P1', caravanState.players.P1.hand.map((card: Card) => card.gamecardId));
+  const caravanLockedAfterUse = canRummage() === false;
+  await ServerGameService.finishTurnTransition(caravanState);
+  const caravanLockedOnOpponentTurn = caravanState.players.P1.isTurn && canRummage() === false;
   await ServerGameService.finishTurnTransition(caravanState);
   const caravanUnlockedOnOwnStart =
-    caravanState.players.BOT.isTurn &&
+    caravanState.players.BOT.isTurn && canRummage() &&
     !(caravan as any).data?.tradeEffectDisabledUntilOwnStartUid;
 
-  const record = cloneScriptCard(bt06B09 as Card, 'PLAY');
+  const record = cloneScriptCard(bt06B09 as Card, 'HAND');
   const recordState = game({
     deck: deckCards(8, 'B09_DRAW_DECK', 'BLUE'),
     grave: deckCards(2, 'B09_GRAVE', 'BLUE').map(card => ({ ...card, cardlocation: 'GRAVE' })),
     unitZone: wealthUnits(),
-    playZone: [record],
+    hand: [record],
   });
 
-  await record.effects?.[0].execute?.(record, recordState, recordState.players.BOT, undefined as any);
-  if (recordState.pendingQuery?.context?.step !== 'MODE') {
-    return fail(name, `expected record mode query, got ${recordState.pendingQuery?.context?.step || 'none'}`);
-  }
-  await record.effects?.[0].onQueryResolve?.(record, recordState, recordState.players.BOT, ['RECOVER_DRAW'], {
-    sourceCardId: record.gamecardId,
-    effectId: '204000098_record_modes',
-    step: 'MODE',
-  });
+  await ServerGameService.playCard(recordState, 'BOT', record.gamecardId, {});
+  if (recordState.pendingQuery?.callbackKey !== 'DECLARE_EFFECT_TARGET_MODE') return fail(name, 'expected record mode');
+  await answerPendingQuery(recordState, 'BOT', ['RECOVER_DRAW']);
+  if (recordState.pendingQuery?.callbackKey !== 'PLAY_CARD_PAYMENT') return fail(name, 'expected record payment');
+  await answerPendingQuery(recordState, 'BOT', [JSON.stringify({})]);
+  await passResponse(recordState);
   const recoverDrawLockedAfterUse =
     (record as any).data?.disabledAketiRecordModesUntilOwnStart?.RECOVER_DRAW === 'BOT';
-  recordState.turnCount = 7;
-  recordState.currentTurnPlayer = 1;
-  recordState.players.BOT.isTurn = false;
-  recordState.players.P1.isTurn = true;
+  await ServerGameService.finishTurnTransition(recordState);
   const recoverDrawLockedOnOpponentTurn =
+    recordState.players.P1.isTurn &&
     (record as any).data?.disabledAketiRecordModesUntilOwnStart?.RECOVER_DRAW === 'BOT';
   await ServerGameService.finishTurnTransition(recordState);
   const recoverDrawUnlockedOnOwnStart =
@@ -1180,11 +1205,11 @@ async function testBlueSheathAndFuka(): Promise<ScenarioResult> {
       testCard({ id: 'B11_EB_4', cardlocation: 'EROSION_BACK' }),
     ],
   });
-  await activateAndResolveByOpponentPass(topState, 'BOT', fuka, 1);
-  if (topState.pendingQuery?.context?.effectId !== '104010341_top_non_god') {
-    return fail(name, `equipped=${equipped}, drew=${drew}, topQuery=${topState.pendingQuery?.context?.effectId || 'none'}`);
-  }
+  await ServerGameService.activateEffect(topState, 'BOT', fuka.gamecardId, 1);
+  expectTarget(topState, fuka, '104010341_top_non_god');
   await answerPendingQuery(topState, 'BOT', [topTarget.gamecardId]);
+  await answerPendingQuery(topState, 'BOT', [costA.gamecardId, costB.gamecardId]);
+  await passResponse(topState);
   const topdecked = topState.players.BOT.deck[topState.players.BOT.deck.length - 1]?.id === bt06B01.id;
 
   return equipped && drew && topdecked
@@ -1238,11 +1263,10 @@ async function testGreenResonanceDrawBoostAndSearch(): Promise<ScenarioResult> {
     grave: [silverCost],
     unitZone: [organist, null, null, null, null, null],
   });
-  await activateAndResolveByOpponentPass(organistState, 'BOT', organist, 0);
-  if (organistState.pendingQuery?.context?.effectId !== '103090327_resonance') {
-    return fail(name, `expected resonance query, got ${organistState.pendingQuery?.context?.effectId || 'none'}`);
-  }
+  await ServerGameService.activateEffect(organistState, 'BOT', organist.gamecardId, 0);
+  expectTarget(organistState, organist, '103090327_resonance');
   await answerPendingQuery(organistState, 'BOT', [silverCost.gamecardId]);
+  await passResponse(organistState);
   if (organistState.pendingQuery?.context?.effectId === '303090053_resonance_silence') {
     await answerPendingQuery(organistState, 'BOT', [organist.gamecardId]);
   }
@@ -1273,8 +1297,9 @@ async function testGreenResonanceDrawBoostAndSearch(): Promise<ScenarioResult> {
     grave: [boostCost],
     unitZone: [poet, boostTarget, null, null, null, null],
   });
-  await activateAndResolveByOpponentPass(boostState, 'BOT', poet, 0);
+  await ServerGameService.activateEffect(boostState, 'BOT', poet.gamecardId, 0);
   await answerPendingQuery(boostState, 'BOT', [boostCost.gamecardId]);
+  await passResponse(boostState);
   await ServerGameService.checkTriggeredEffects(boostState);
   await chooseQueuedTrigger(boostState, '103090328_boost');
   if (boostState.pendingQuery?.callbackKey === 'TRIGGER_CHOICE') {
@@ -1391,8 +1416,9 @@ async function testGreenBirdSalalaAndAccordion(): Promise<ScenarioResult> {
   }, {
     unitZone: [oppUnit, null, null, null, null, null],
   });
-  await activateAndResolveByOpponentPass(salalaState, 'BOT', salala, 0);
+  await ServerGameService.activateEffect(salalaState, 'BOT', salala.gamecardId, 0);
   await answerPendingQuery(salalaState, 'BOT', [chimeraCost.gamecardId]);
+  await passResponse(salalaState);
   await ServerGameService.checkTriggeredEffects(salalaState);
   if (salalaState.pendingQuery?.callbackKey === 'TRIGGER_CHOICE') {
     await answerPendingQuery(salalaState, 'BOT', ['YES']);
@@ -1420,10 +1446,10 @@ async function testGreenBirdSalalaAndAccordion(): Promise<ScenarioResult> {
   }, {
     unitZone: [target, null, null, null, null, null],
   });
-  await activateAndResolveByOpponentPass(accordionState, 'BOT', accordion, 1);
-  if (accordionState.pendingQuery?.context?.step === 'TARGET') {
-    await answerPendingQuery(accordionState, 'BOT', [target.gamecardId]);
-  }
+  await ServerGameService.activateEffect(accordionState, 'BOT', accordion.gamecardId, 1);
+  if (accordionState.pendingQuery?.context?.step !== 'TARGET') return fail(name, 'expected TARGET');
+  await answerPendingQuery(accordionState, 'BOT', [target.gamecardId]);
+  await passResponse(accordionState);
   if (accordionState.pendingQuery?.context?.step === 'EFFECT') {
     await answerPendingQuery(accordionState, 'BOT', ['G10_DUMMY_ACTIVATE']);
   }
@@ -1499,14 +1525,11 @@ async function testGreenStoriesAndChimera(): Promise<ScenarioResult> {
       destroyState.players.BOT.erosionFront[1].gamecardId,
     ],
   });
-  if (destroyState.phase !== 'COUNTERING') throw new Error(`Expected COUNTERING after story play, got ${destroyState.phase}`);
-  await ServerGameService.passConfrontation(destroyState, destroyState.priorityPlayerId);
-  if (destroyState.pendingQuery?.context?.step === 'TARGET') {
-    await answerPendingQuery(destroyState, 'BOT', [itemTarget.gamecardId]);
-  }
-  if (destroyState.pendingQuery?.context?.step === 'COST') {
-    await answerPendingQuery(destroyState, 'BOT', [godCost.gamecardId]);
-  }
+  if (destroyState.pendingQuery?.context?.step !== 'TARGET') return fail(name, 'expected item target');
+  await answerPendingQuery(destroyState, 'BOT', [itemTarget.gamecardId]);
+  if (destroyState.pendingQuery?.context?.step !== 'GODMARK_GRAVE_EXILE_COST') return fail(name, 'expected grave exile cost');
+  await answerPendingQuery(destroyState, 'BOT', [godCost.gamecardId]);
+  await passResponse(destroyState);
   const itemDestroyed = destroyState.players.P1.grave.some((card: Card) => card.id === itemTarget.id);
 
   const resonanceSource = cloneScriptCard(bt06G01 as Card, 'UNIT');
@@ -1519,10 +1542,10 @@ async function testGreenStoriesAndChimera(): Promise<ScenarioResult> {
   }, {
     unitZone: [attackTarget, null, null, null, null, null],
   });
-  await activateAndResolveByOpponentPass(resonanceState, 'BOT', resonanceSource, 0);
-  if (resonanceState.pendingQuery?.context?.effectId === '103090327_resonance') {
-    await answerPendingQuery(resonanceState, 'BOT', [resonanceSpell.gamecardId]);
-  }
+  await ServerGameService.activateEffect(resonanceState, 'BOT', resonanceSource.gamecardId, 0);
+  expectTarget(resonanceState, resonanceSource, '103090327_resonance');
+  await answerPendingQuery(resonanceState, 'BOT', [resonanceSpell.gamecardId]);
+  await passResponse(resonanceState);
   for (let guard = 0; guard < 8; guard++) {
     if (!resonanceState.pendingQuery) {
       await ServerGameService.checkTriggeredEffects(resonanceState);
@@ -1562,17 +1585,11 @@ async function testGreenStoriesAndChimera(): Promise<ScenarioResult> {
     declaredChimeraOptions.includes(chimera.gamecardId) &&
     !declaredChimeraOptions.includes(greenCost.gamecardId);
   await answerPendingQuery(reviveState, 'BOT', [chimera.gamecardId]);
-  if (reviveState.pendingQuery?.type === 'SELECT_PAYMENT') {
-    await answerPendingQuery(reviveState, 'BOT', [JSON.stringify({})]);
-  }
-  if (reviveState.pendingQuery?.callbackKey === 'ACTIVATE_COST_RESOLVE') {
-    await answerPendingQuery(reviveState, 'BOT', [greenCost.gamecardId]);
-  }
-  if (reviveState.phase !== 'COUNTERING') throw new Error(`Expected COUNTERING after story play, got ${reviveState.phase}`);
-  await ServerGameService.passConfrontation(reviveState, reviveState.priorityPlayerId);
-  if (reviveState.pendingQuery?.context?.step === 'DISCARD') {
-    await answerPendingQuery(reviveState, 'BOT', [greenCost.gamecardId]);
-  }
+  if (reviveState.pendingQuery?.callbackKey !== 'ACTIVATE_COST_RESOLVE') return fail(name, 'expected discard cost');
+  await answerPendingQuery(reviveState, 'BOT', [greenCost.gamecardId]);
+  if (reviveState.pendingQuery?.callbackKey !== 'PLAY_CARD_PAYMENT') return fail(name, 'expected story payment');
+  await answerPendingQuery(reviveState, 'BOT', [JSON.stringify({})]);
+  await passResponse(reviveState);
   const liveChimera = reviveState.players.BOT.unitZone.find((unit: Card | null) => unit?.id === bt06G11.id);
   const revivedOriginalChimera = !!liveChimera && liveChimera.gamecardId === chimera.gamecardId;
   const revivedFromGraveMarked = !!liveChimera && (liveChimera as any).data?.enteredFromGraveTurn === reviveState.turnCount;
@@ -1586,10 +1603,10 @@ async function testGreenStoriesAndChimera(): Promise<ScenarioResult> {
   }
   reviveState.players.BOT.unitZone[1] = salala;
   reviveState.players.P1.unitZone[0] = victim;
-  await activateAndResolveByOpponentPass(reviveState, 'BOT', liveChimera, 1);
-  if (reviveState.pendingQuery?.context?.effectId === '103000334_grave_entry_destroy') {
-    await answerPendingQuery(reviveState, 'BOT', [victim.gamecardId]);
-  }
+  await ServerGameService.activateEffect(reviveState, 'BOT', liveChimera.gamecardId, 1);
+  expectTarget(reviveState, liveChimera, '103000334_grave_entry_destroy');
+  await answerPendingQuery(reviveState, 'BOT', [victim.gamecardId]);
+  await passResponse(reviveState);
   const chimeraResolved = reviveState.players.P1.grave.some((card: Card) => card.id === victim.id) &&
     liveChimera.isrush === true &&
     liveChimera.isHeroic === true &&
@@ -1653,10 +1670,9 @@ async function testRedDikaiTrackExplore(): Promise<ScenarioResult> {
       trackState.players.BOT.erosionFront[1].gamecardId,
     ],
   });
-  await ServerGameService.passConfrontation(trackState, trackState.priorityPlayerId);
-  if (trackState.pendingQuery?.context?.effectId === '202000104_track_attack_target') {
-    await answerPendingQuery(trackState, 'BOT', [enemy.gamecardId]);
-  }
+  expectTarget(trackState, trackStory, '202000104_track_attack_target');
+  await answerPendingQuery(trackState, 'BOT', [enemy.gamecardId]);
+  await passResponse(trackState);
   const tracked = trackState.players.BOT.markedUnitAttackTarget === enemy.gamecardId &&
     trackState.players.BOT.exile.some((card: Card) => card.id === bt06R08.id) &&
     !(redSource as any).data?.canAttackAnyUnit;
@@ -1770,10 +1786,10 @@ async function testRedBatsBetisAndGiantBat(): Promise<ScenarioResult> {
   }, {}, {
     turnCount: 7,
   });
-  await activateAndResolveByOpponentPass(giantState, 'BOT', giant, 1);
-  if (giantState.pendingQuery?.context?.step === 'COST_BETIS') {
-    await answerPendingQuery(giantState, 'BOT', [giantBetis.gamecardId]);
-  }
+  await ServerGameService.activateEffect(giantState, 'BOT', giant.gamecardId, 1);
+  if (giantState.pendingQuery?.context?.step !== 'COST_BETIS') return fail(name, 'expected COST_BETIS');
+  await answerPendingQuery(giantState, 'BOT', [giantBetis.gamecardId]);
+  await passResponse(giantState);
   if (giantState.pendingQuery?.context?.step === 'PUT_BATS') {
     await answerPendingQuery(giantState, 'BOT', [giantBat.gamecardId]);
   }
@@ -1863,10 +1879,10 @@ async function testRedTrainerLockAndCelia(): Promise<ScenarioResult> {
   });
   EventEngine.recalculateContinuousEffects(celiaState);
   const initiallyLocked = !!(celia as any).data?.cannotAttackOrDefendUntilTurn && !!(celia as any).cannotBeEffectTargetByEffect;
-  await activateAndResolveByOpponentPass(celiaState, 'BOT', celia, 1);
-  if (celiaState.pendingQuery?.context?.effectId === '102050365_disable_continuous') {
-    await answerPendingQuery(celiaState, 'BOT', [cost.gamecardId]);
-  }
+  await ServerGameService.activateEffect(celiaState, 'BOT', celia.gamecardId, 1);
+  expectTarget(celiaState, celia, '102050365_disable_continuous');
+  await answerPendingQuery(celiaState, 'BOT', [cost.gamecardId]);
+  await passResponse(celiaState);
   EventEngine.recalculateContinuousEffects(celiaState);
   const celiaFreed = !(celia as any).data?.cannotAttackOrDefendUntilTurn && !(celia as any).cannotBeEffectTargetByEffect;
 
@@ -1924,10 +1940,10 @@ async function testYellowPartsHickAndValkyrie(): Promise<ScenarioResult> {
   const valkyrieState = game({
     unitZone: [valkyrie, fodder, null, null, null, null],
   });
-  await activateAndResolveByOpponentPass(valkyrieState, 'BOT', valkyrie, 1);
-  if (valkyrieState.pendingQuery?.context?.step === 'DESTROY_COST') {
-    await answerPendingQuery(valkyrieState, 'BOT', [fodder.gamecardId]);
-  }
+  await ServerGameService.activateEffect(valkyrieState, 'BOT', valkyrie.gamecardId, 1);
+  if (valkyrieState.pendingQuery?.context?.step !== 'DESTROY_COST') return fail(name, 'expected DESTROY_COST');
+  await answerPendingQuery(valkyrieState, 'BOT', [fodder.gamecardId]);
+  await passResponse(valkyrieState);
   const fodderDestroyed = valkyrieState.players.BOT.grave.some((card: Card) => card.gamecardId === fodder.gamecardId);
   const boosted = valkyrie.power === 4000 && !!valkyrie.temporaryAnnihilation;
 
@@ -1970,9 +1986,12 @@ async function testYellowHighAlchemyChipAndGiant(): Promise<ScenarioResult> {
     sentToGraveFromFieldByEffectTurn: state.turnCount,
     sentToGraveFromFieldByEffectSourceCardId: itemCost.gamecardId,
   };
-  await playStoryAndResolve(state, 'BOT', storyCard);
+  await ServerGameService.playCard(state, 'BOT', storyCard.gamecardId, {});
   if (state.pendingQuery?.context?.step !== 'SEND_FIELD') return fail(name, `expected SEND_FIELD, got ${state.pendingQuery?.context?.step || 'none'}`);
   await answerPendingQuery(state, 'BOT', [feijingCost.gamecardId, itemCost.gamecardId]);
+  if (state.pendingQuery?.callbackKey !== 'PLAY_CARD_PAYMENT') return fail(name, 'expected story payment');
+  await answerPendingQuery(state, 'BOT', [JSON.stringify({})]);
+  await passResponse(state);
   if (state.pendingQuery?.context?.step !== 'PUT_CARD') return fail(name, `expected PUT_CARD, got ${state.pendingQuery?.context?.step || 'none'}`);
   await answerPendingQuery(state, 'BOT', [chip.gamecardId]);
   await ServerGameService.checkTriggeredEffects(state);
@@ -2212,13 +2231,13 @@ async function testElmontEnterTriggerIsOptional(): Promise<ScenarioResult> {
 
   const noState = buildState();
   await ServerGameService.checkTriggeredEffects(noState.state);
-  const asksSelectionDirectly = noState.state.pendingQuery?.callbackKey === 'EFFECT_RESOLVE' &&
+  const asksSelectionDirectly = noState.state.pendingQuery?.callbackKey === 'DECLARE_EFFECT_TARGETS' &&
     noState.state.pendingQuery.context?.effectId === '105120168_enter' &&
     noState.state.pendingQuery.options?.length === 2;
 
   const yesState = buildState();
   await ServerGameService.checkTriggeredEffects(yesState.state);
-  const asksSelection = yesState.state.pendingQuery?.callbackKey === 'EFFECT_RESOLVE' &&
+  const asksSelection = yesState.state.pendingQuery?.callbackKey === 'DECLARE_EFFECT_TARGETS' &&
     yesState.state.pendingQuery.context?.effectId === '105120168_enter' &&
     yesState.state.pendingQuery.options?.length === 2;
   await answerPendingQuery(yesState.state, 'BOT', [yesState.graveA.gamecardId, yesState.graveB.gamecardId]);
@@ -2244,10 +2263,7 @@ async function testYellowDailyBlueprintTruthAndIly(): Promise<ScenarioResult> {
     deck: [dailyTargetB, dailyTarget, ...deckCards(4, 'Y08_FILL', 'YELLOW')],
     erosionBack: [testCard({ id: 'Y08_EB', cardlocation: 'EROSION_BACK' })],
   });
-  await playStoryAndResolve(dailyState, 'BOT', daily);
-  if (dailyState.pendingQuery?.callbackKey === 'ACTIVATE_COST_RESOLVE') {
-    await answerPendingQuery(dailyState, 'BOT', [discard.gamecardId]);
-  }
+  await playStoryWithEffectCostAndResolve(dailyState, 'BOT', daily, [discard.gamecardId]);
   if (dailyState.pendingQuery?.context?.step === 'PUT_UNIT') {
     await answerPendingQuery(dailyState, 'BOT', [dailyTarget.gamecardId, dailyTargetB.gamecardId]);
   }
@@ -2331,9 +2347,10 @@ async function testYellowDailyBlueprintTruthAndIly(): Promise<ScenarioResult> {
   }, {}, { phase: 'END' });
   EventEngine.dispatchEvent(ilyState, { type: 'TURN_END' as any, playerUid: 'BOT' });
   await activateTriggerAndAnswerYes(ilyState, 'BOT');
-  if (ilyState.pendingQuery?.context?.step === 'SEND_FIELD') {
-    await answerPendingQuery(ilyState, 'BOT', [fieldA.gamecardId, fieldB.gamecardId]);
-  }
+  if (ilyState.pendingQuery?.context?.step !== 'SEND_FIELD_CHOICE') return fail(name, 'expected material selection');
+  await answerPendingQuery(ilyState, 'BOT', [fieldA.gamecardId, fieldB.gamecardId]);
+  if (ilyState.pendingQuery?.context?.step !== 'SEND_FIELD') return fail(name, 'expected material confirmation');
+  await answerPendingQuery(ilyState, 'BOT', ['yes']);
   if (ilyState.pendingQuery?.context?.step === 'PUT_CARD') {
     await answerPendingQuery(ilyState, 'BOT', [ilyTarget.gamecardId]);
   }
@@ -3104,35 +3121,46 @@ async function testEffectUnitReturnOverflowGoesToGrave(): Promise<ScenarioResult
 
 async function testEscortReturnOverflowGoesToGraveUpright(): Promise<ScenarioResult> {
   const name = 'Escort full-field return goes to grave upright';
-  const escortCard = cloneScriptCard(escort as Card, 'UNIT');
-  const returning = testCard({
-    id: 'ESCORT_OVERFLOW_RETURNING_UNIT',
-    fullName: 'Escort Overflow Returning Unit',
-    cardlocation: 'EXILE',
-    type: 'UNIT',
-    displayState: 'FRONT_HORIZONTAL',
-    isExhausted: true,
-  });
-  const filler = Array.from({ length: 6 }, (_, index) =>
-    testCard({ id: `ESCORT_FULL_${index}`, fullName: `Escort Full ${index}`, cardlocation: 'UNIT' })
-  );
-  const state = game({
-    unitZone: filler,
-    exile: [returning],
-  }, {
-    unitZone: [escortCard, null, null, null, null, null],
-    escortReturns: [{
-      cardId: returning.gamecardId,
-      ownerUid: 'BOT',
-      zone: 'UNIT',
-      slotIndex: 0,
-      sourceCardId: escortCard.gamecardId,
-      returnTurn: 6,
-    }],
-  }, { phase: 'END', turnCount: 6, mode: 'sandbox' });
+  async function resolveReturn(full: boolean) {
+    const escortCard = cloneScriptCard(escort as Card, 'UNIT');
+    const returning = testCard({
+      id: 'ESCORT_OVERFLOW_RETURNING_UNIT',
+      fullName: 'Escort Overflow Returning Unit',
+      cardlocation: 'EXILE',
+      type: 'UNIT',
+      displayState: full ? 'FRONT_HORIZONTAL' : 'FRONT_UPRIGHT',
+      isExhausted: full,
+    });
+    const filler = Array.from({ length: 6 }, (_, index) =>
+      testCard({ id: `ESCORT_FULL_${index}`, fullName: `Escort Full ${index}`, cardlocation: 'UNIT' })
+    );
+    const state = game({
+      unitZone: full ? filler : [null, ...filler.slice(1)],
+      exile: [returning],
+    }, {
+      unitZone: [escortCard, null, null, null, null, null],
+      escortReturns: [{
+        cardId: returning.gamecardId,
+        ownerUid: 'BOT',
+        zone: 'UNIT',
+        slotIndex: 0,
+        sourceCardId: escortCard.gamecardId,
+        returnTurn: 6,
+      }],
+    }, { phase: 'END', turnCount: 6, mode: 'sandbox' });
 
-  EventEngine.dispatchEvent(state, { type: 'TURN_END' as any, playerUid: 'BOT' });
-  await ServerGameService.checkTriggeredEffects(state);
+    EventEngine.dispatchEvent(state, { type: 'TURN_END' as any, playerUid: 'BOT' });
+    await ServerGameService.checkTriggeredEffects(state);
+    return { state, returning };
+  }
+
+  const withSpace = await resolveReturn(false);
+  const returned = withSpace.state.players.BOT.unitZone.find((card: Card | null) =>
+    card?.gamecardId === withSpace.returning.gamecardId
+  );
+  if (!returned?.isExhausted) return fail(name, 'expected exhausted return to open slot');
+
+  const { state, returning } = await resolveReturn(true);
 
   const graveCard = state.players.BOT.grave.find((card: Card) => card.gamecardId === returning.gamecardId);
   const inGrave = !!graveCard;

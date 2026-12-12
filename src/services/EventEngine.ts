@@ -829,7 +829,8 @@ export class EventEngine {
           if (!checkResult.valid) {
             return;
           }
-          if (effect.type === 'CONTINUOUS') {
+          // A cost modifier in hand is private. Apply it below without announcing the card.
+          if (effect.type === 'CONTINUOUS' && cardLoc !== 'HAND') {
             const activeKey = `${card.gamecardId}:${effect.id || effect.description}`;
             const activeContinuousLogs = ((gameState as any).activeContinuousEffectLogKeys || {}) as Record<string, number>;
             if (activeContinuousLogs[activeKey] !== gameState.turnCount) {

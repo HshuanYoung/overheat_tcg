@@ -109,7 +109,7 @@ export class AtomicEffectExecutor {
 
       const unitIndex = owner.unitZone.findIndex(c => c?.gamecardId === cardId);
       if (unitIndex !== -1) {
-        const slotNumber = owner.uid === viewerUid ? unitIndex + 1 : 6 - unitIndex;
+        const slotNumber = unitIndex + 1;
         return {
           slotNumber,
           slotLabel: `单位区 ${slotNumber}`,

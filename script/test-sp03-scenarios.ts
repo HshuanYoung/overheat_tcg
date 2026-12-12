@@ -303,7 +303,7 @@ async function testGraySnowIrodoriReadiesTwoSeiso(): Promise<ScenarioResult> {
   );
   await confirmTrigger(state, 'BOT');
 
-  if (state.pendingQuery?.context?.step !== 'MODE') {
+  if (state.pendingQuery?.callbackKey !== 'DECLARE_EFFECT_TARGET_MODE') {
     return fail(name, `expected mode query, got ${state.pendingQuery?.context?.step || state.pendingQuery?.callbackKey || 'none'}`);
   }
   await answerPendingQuery(state, 'BOT', ['SEISO_UNITS']);
@@ -627,8 +627,8 @@ async function testBellIrodoriRevivesFromGrave(): Promise<ScenarioResult> {
     return fail(name, `options=${options.join(',')}`);
   }
   await answerPendingQuery(state, 'BOT', [revive.gamecardId]);
-  if (state.pendingQuery?.context?.step !== 'DISCARD') {
-    return fail(name, `expected discard query, got ${state.pendingQuery?.context?.step || state.pendingQuery?.callbackKey || 'none'}`);
+  if (state.pendingQuery?.context?.step !== 'DISCARD_COST') {
+    return fail(name, `expected DISCARD_COST, got ${state.pendingQuery?.context?.step || state.pendingQuery?.callbackKey || 'none'}`);
   }
   await answerPendingQuery(state, 'BOT', [discard.gamecardId]);
 

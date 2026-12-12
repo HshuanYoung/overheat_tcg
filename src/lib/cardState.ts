@@ -40,6 +40,8 @@ export const clearBattlefieldState = (card: Card) => {
   else delete (card as any).data;
 
   delete (card as any).__playSnapshot;
+  delete (card as any).isAttacking;
+  delete (card as any).isDefending;
   delete (card as any).battleForbiddenByEffect;
   delete (card as any).cannotBeAttackTargetByEffect;
   delete (card as any).cannotBeEffectTargetByEffect;

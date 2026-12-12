@@ -932,7 +932,7 @@ const PlayerHalf: React.FC<{
                   const isProjectedUnit = !!unit && playProjection.projectedUnitIds.has(unit.gamecardId);
                   return (
                     <CardSlot
-                      key={i} card={unit || null} label={`${6 - i}`}
+                      key={i} card={unit || null} label={`${i + 1}`}
                       onPreview={onPreviewCard} onClick={(e) => {
                         if (isProjectedUnit && unit) {
                           onCardClick?.(unit, 'play', playProjection.playZoneIndexByCardId.get(unit.gamecardId), e);
@@ -949,7 +949,7 @@ const PlayerHalf: React.FC<{
                       isHighlighted={!isProjectedUnit && unit ? highlightedCardIds?.has(unit.gamecardId) : false}
                       isSelectedForQuery={!isProjectedUnit && isSelectedTargetCard(unit)}
                       querySelectionOrder={!isProjectedUnit ? getTargetSelectionOrder(unit) : undefined}
-                      showCount={false} isOpponent={isOpponent} displayMode="unit" slotLabel={`${6 - i}`} cardBackUrl={cardBackUrl} ignoreSkin={ignoreCardSkins}
+                      showCount={false} isOpponent={isOpponent} displayMode="unit" slotLabel={`${i + 1}`} cardBackUrl={cardBackUrl} ignoreSkin={ignoreCardSkins}
                       animationAnchor={animationUnitAnchor(player.uid, i)}
                     />
                   );

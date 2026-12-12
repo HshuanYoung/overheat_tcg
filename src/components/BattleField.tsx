@@ -21,6 +21,7 @@ import { KeywordBadges } from './KeywordBadges';
 import { CardEffectList } from './CardEffectList';
 import { BattleLogPanel } from './BattleLogPanel';
 import { battleLogText } from '../lib/battleLog';
+import { type PendingConfrontationStrategy, resolveConfrontationStrategy, shouldAutoPassConfrontation } from '../lib/confrontationStrategy';
 import { resolveDirectTargetSelectionClick } from '../lib/directTargetSelection';
 import { getCardSkinUrl } from '../data/cardSkins';
 import { useCardSkinSettings } from '../hooks/useCardSkinSettings';
@@ -341,7 +342,6 @@ export const BattleField: React.FC = () => {
   } | null>(null);
   const [isConfronting, setIsConfronting] = useState(false);
 
-  const lastAutoResolveRef = useRef<string | null>(null);
   const gameRef = useRef<GameState | null>(null);
   const pendingPlayCardRef = useRef<Card | null>(null);
   const [interruptionNotice, setInterruptionNotice] = useState<string | null>(null);
@@ -353,7 +353,6 @@ export const BattleField: React.FC = () => {
   const [hoverPreviewCard, setHoverPreviewCard] = useState<Card | null>(null);
   const [preAnimatingCardIds, setPreAnimatingCardIds] = useState<Set<string>>(new Set());
   const preAnimatingCardTimeoutsRef = useRef<Record<string, ReturnType<typeof window.setTimeout>>>({});
-  const lastStrategyUpdateRef = useRef<number>(0);
   const lastJoinEmitRef = useRef<number>(0);
   const [pregameNow, setPregameNow] = useState(Date.now());
   const { isCardSkinEnabled, showOpponentCardSkins, handEffectsEnabled } = useCardSkinSettings();
@@ -403,8 +402,11 @@ export const BattleField: React.FC = () => {
   const me = useMemo(() => (game && effectiveMyUid) ? game.players[effectiveMyUid.toString()] : null, [game, effectiveMyUid]);
   const opponentUid = useMemo(() => (game && effectiveMyUid) ? game.playerIds.find(uid => uid.toString() !== effectiveMyUid.toString()) || null : null, [game, effectiveMyUid]);
   const opponent = useMemo(() => (game && opponentUid) ? game.players[opponentUid] : null, [game, opponentUid]);
-  const confrontationStrategy = (me?.confrontationStrategy || 'AUTO') as 'ON' | 'AUTO' | 'OFF';
-  const [localStrategy, setLocalStrategy] = useState<'ON' | 'AUTO' | 'OFF'>(confrontationStrategy);
+  // Read the current snapshot during render. An effect would let AUTO run once before a restored ON.
+  const [pendingStrategy, setPendingStrategy] = useState<PendingConfrontationStrategy | null>(null);
+  const localStrategy = resolveConfrontationStrategy(me, pendingStrategy, gameId, myUid, Date.now());
+  const strategyReady = !!gameId && game?.gameId === gameId && game.gameStatus !== 2 &&
+    !!myUid && !!me && !!opponent && !isSpectator;
   const [battleAnimationsEnabled] = useBattleAnimationPreference();
   const [visualGame, setVisualGame] = useState<GameState | null>(null);
   const animationSourceGame = visualGame || game;
@@ -747,12 +749,14 @@ export const BattleField: React.FC = () => {
     return () => window.clearInterval(interval);
   }, [game?.phase]);
 
-  // Sync local strategy with server state when it arrives, but ignore if we just updated it locally
+  // Ignore stale echoes briefly, then use the latest snapshot even if its value hasn't changed.
   useEffect(() => {
-    if (me?.confrontationStrategy && Date.now() - lastStrategyUpdateRef.current > 2000) {
-      setLocalStrategy(me.confrontationStrategy);
-    }
-  }, [me?.confrontationStrategy]);
+    if (!pendingStrategy) return;
+    const timeout = window.setTimeout(() => {
+      setPendingStrategy(current => current === pendingStrategy ? null : current);
+    }, Math.max(0, pendingStrategy.expiresAt - Date.now()));
+    return () => window.clearTimeout(timeout);
+  }, [pendingStrategy]);
 
 
   const canActivateCardEffect = (card: Card | null | undefined, location: TriggerLocation) => {
@@ -834,7 +838,8 @@ export const BattleField: React.FC = () => {
       ...(game.pendingQuery?.options?.map(option => option.card).filter(Boolean) || [])
     ].filter(Boolean) as Card[];
 
-    return allCards.find(card => card.gamecardId === gamecardId);
+    // An authorized selection can reveal a card whose zone only contains a face-down placeholder.
+    return allCards.find(card => card.gamecardId === gamecardId && card.id);
   }, [game]);
 
   useEffect(() => {
@@ -897,7 +902,7 @@ export const BattleField: React.FC = () => {
     fetchProfile();
   }, []);
 
-  // Universal Visual Timer Logic - Stabilized with gameRef
+  // This is a display estimate. Only the server can adjudicate a timeout.
   useEffect(() => {
     if (!gameId || !myUid || isSpectator) return;
 
@@ -920,19 +925,10 @@ export const BattleField: React.FC = () => {
         (game.phase === 'DEFENSE_DECLARATION'
           ? game.playerIds.find(uid => uid !== game.playerIds[game.currentTurnPlayer])
           : game.playerIds[game.currentTurnPlayer]);
-      let remaining = me ? Math.max(0, (me.timeRemaining || 0) - ((!isWaiting && me.uid === activeTimerUid) ? elapsed : 0)) : 0;
+      const remaining = me ? Math.max(0, (me.timeRemaining || 0) - ((!isWaiting && me.uid === activeTimerUid) ? elapsed : 0)) : 0;
 
       const newTimerValue = Math.ceil(remaining / 1000);
       setTimer(prev => prev !== newTimerValue ? newTimerValue : prev);
-
-      // Auto-resolve for player if timeout during Countering
-      if (!game.pendingQuery && game.phase === 'COUNTERING' && game.priorityPlayerId === myUid && remaining <= 0) {
-        const resolveKey = `${game.phase}-${game.priorityPlayerId}-${game.counterStack.length}`;
-        if (lastAutoResolveRef.current !== resolveKey) {
-          lastAutoResolveRef.current = resolveKey;
-          handleResolve();
-        }
-      }
     };
 
     const interval = setInterval(updateTimer, 500);
@@ -940,17 +936,14 @@ export const BattleField: React.FC = () => {
   }, [gameId, myUid, isSpectator]);
 
   useEffect(() => {
-    if (isSpectator || !game || !gameId) return;
+    if (!strategyReady || !game || !gameId) return;
     const isCounteringPriority = game.phase === 'COUNTERING' && game.priorityPlayerId === myUid;
     if (isBattleAnimationBlockingUi && !isCounteringPriority) return;
     if (game.pendingQuery || game.isResolvingStack || game.currentProcessingItem) return;
     
-    // OFF Strategy: Always auto-pass
-    // AUTO Strategy: Auto-pass ONLY if no cards/effects available
-    const shouldAutoPass = localStrategy === 'OFF' || (localStrategy === 'AUTO' && !canConfront);
     // Empty-field defense is resolved by the server, including during bot turns.
-    if (shouldAutoPass) {
-      if (game.phase === 'COUNTERING' && game.priorityPlayerId === myUid) {
+    if (shouldAutoPassConfrontation(localStrategy, canConfront)) {
+      if (isCounteringPriority) {
         handleResolve();
       }
       if (game.phase === 'BATTLE_FREE' && game.battleState?.askConfront && 
@@ -959,7 +952,7 @@ export const BattleField: React.FC = () => {
         GameService.advancePhase(gameId, 'DECLINE_CONFRONTATION');
       }
     }
-  }, [game?.phase, game?.priorityPlayerId, game?.battleState?.askConfront, game?.pendingQuery?.id, game?.isResolvingStack, game?.currentProcessingItem, localStrategy, canConfront, isSpectator, isBattleAnimationBlockingUi, myUid]);
+  }, [gameId, game?.phase, game?.priorityPlayerId, game?.battleState?.askConfront, game?.pendingQuery?.id, game?.isResolvingStack, game?.currentProcessingItem, me?.isTurn, strategyReady, localStrategy, canConfront, isBattleAnimationBlockingUi, myUid]);
 
   // Reset interaction states when phase or priority changes
   useEffect(() => {
@@ -1828,9 +1821,8 @@ export const BattleField: React.FC = () => {
 
 
   const updateConfrontationStrategy = (strategy: 'ON' | 'AUTO' | 'OFF') => {
-    if (!gameId || localStrategy === strategy) return;
-    setLocalStrategy(strategy);
-    lastStrategyUpdateRef.current = Date.now();
+    if (!strategyReady || !gameId || localStrategy === strategy) return;
+    setPendingStrategy({ gameId, playerId: myUid, strategy, expiresAt: Date.now() + 2000 });
     GameService.setConfrontationStrategy(gameId, strategy);
   };
 

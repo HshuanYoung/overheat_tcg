@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useCallback, useEffect, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useState } from 'react';
 import { BrowserRouter as Router, Routes, Route } from 'react-router-dom';
 import { motion, AnimatePresence } from 'motion/react';
 import { Eye, EyeOff, Mail, Lock, User, KeyRound, CheckCircle2, ShieldAlert, Sparkles, RefreshCw, ArrowLeft } from 'lucide-react';
@@ -9,19 +9,20 @@ import { FriendInviteModal } from './components/FriendInviteModal';
 import { Home } from './components/Home';
 import { prefetchCardCatalog } from './hooks/useCardCatalog';
 import { PageFallback } from './components/PageFallback';
+import { lazyPage, PageLoadFailure } from './components/lazyPage';
 
-const Matchmaking = lazy(() => import('./components/Matchmaking').then(module => ({ default: module.Matchmaking })));
-const BattleField = lazy(() => import('./components/BattleField').then(module => ({ default: module.BattleField })));
-const DeckBuilder = lazy(() => import('./components/DeckBuilder').then(module => ({ default: module.DeckBuilder })));
-const Rulebook = lazy(() => import('./components/Rulebook').then(module => ({ default: module.Rulebook })));
-const Profile = lazy(() => import('./components/Profile').then(module => ({ default: module.Profile })));
-const Store = lazy(() => import('./components/Store').then(module => ({ default: module.Store })));
-const Collection = lazy(() => import('./components/Collection').then(module => ({ default: module.Collection })));
-const PracticeSetup = lazy(() => import('./components/PracticeSetup').then(module => ({ default: module.PracticeSetup })));
-const SandboxSetup = lazy(() => import('./components/SandboxSetup').then(module => ({ default: module.SandboxSetup })));
-const FriendMatch = lazy(() => import('./components/FriendMatch').then(module => ({ default: module.FriendMatch })));
-const DeckSquare = lazy(() => import('./components/DeckSquare').then(module => ({ default: module.DeckSquare })));
-const BugCup = lazy(() => import('./components/BugCup').then(module => ({ default: module.BugCup })));
+const Matchmaking = lazyPage(() => import('./components/Matchmaking').then(module => ({ default: module.Matchmaking })));
+const BattleField = lazyPage(() => import('./components/BattleField').then(module => ({ default: module.BattleField })));
+const DeckBuilder = lazyPage(() => import('./components/DeckBuilder').then(module => ({ default: module.DeckBuilder })));
+const Rulebook = lazyPage(() => import('./components/Rulebook').then(module => ({ default: module.Rulebook })), PageLoadFailure);
+const Profile = lazyPage(() => import('./components/Profile').then(module => ({ default: module.Profile })));
+const Store = lazyPage(() => import('./components/Store').then(module => ({ default: module.Store })));
+const Collection = lazyPage(() => import('./components/Collection').then(module => ({ default: module.Collection })));
+const PracticeSetup = lazyPage(() => import('./components/PracticeSetup').then(module => ({ default: module.PracticeSetup })));
+const SandboxSetup = lazyPage(() => import('./components/SandboxSetup').then(module => ({ default: module.SandboxSetup })));
+const FriendMatch = lazyPage(() => import('./components/FriendMatch').then(module => ({ default: module.FriendMatch })));
+const DeckSquare = lazyPage(() => import('./components/DeckSquare').then(module => ({ default: module.DeckSquare })));
+const BugCup = lazyPage(() => import('./components/BugCup').then(module => ({ default: module.BugCup })));
 
 export default function App() {
   const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || '';
@@ -125,12 +126,15 @@ export default function App() {
     if (!user || typeof window === 'undefined') return;
 
     const preloadRoutes = () => {
-      void import('./components/Matchmaking');
-      void import('./components/FriendMatch');
-      void import('./components/DeckSquare');
-      void import('./components/BugCup');
-      void import('./components/PracticeSetup');
-      void prefetchCardCatalog({ includeEffects: false });
+      // A failed idle preload should not interrupt the current page.
+      void Promise.allSettled([
+        import('./components/Matchmaking'),
+        import('./components/FriendMatch'),
+        import('./components/DeckSquare'),
+        import('./components/BugCup'),
+        import('./components/PracticeSetup'),
+        prefetchCardCatalog({ includeEffects: false })
+      ]);
     };
 
     const idleWindow = window as Window & {

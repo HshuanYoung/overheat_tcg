@@ -230,6 +230,15 @@ async function answerPendingQuery(state: any, playerUid: string, selections: str
   await ServerGameService.handleQueryChoice(state, playerUid, state.pendingQuery.id, selections);
 }
 
+function expectTarget(state: any, source: Card, effectId: string) {
+  const query = state.pendingQuery;
+  const context = query?.context;
+  if (query?.callbackKey !== 'DECLARE_EFFECT_TARGETS' || context?.sourceCardId !== source.gamecardId ||
+      source.effects?.[context.effectIndex]?.id !== effectId) {
+    throw new Error('Expected target for ' + effectId + ', got ' + (query?.callbackKey || 'no query'));
+  }
+}
+
 async function confirmTrigger(state: any, playerUid: string) {
   await ServerGameService.checkTriggeredEffects(state);
   if (state.pendingQuery?.callbackKey === 'TRIGGER_CHOICE') {
@@ -275,11 +284,6 @@ async function testPrepWorkerDestroysAfterShingiCostExile(): Promise<ScenarioRes
   moveCardAsCost(state, 'BOT', worker, 'EXILE', shingi);
   await confirmTrigger(state, 'BOT');
 
-  if (state.pendingQuery?.type !== 'SELECT_PAYMENT') {
-    return fail(name, `expected payment query, got ${state.pendingQuery?.type || 'none'}`);
-  }
-  await answerPendingQuery(state, 'BOT', [JSON.stringify({ exhaustUnitIds: [payer.gamecardId] })]);
-
   if (state.pendingQuery?.context?.effectId !== '101140374_shingi_cost_destroy') {
     return fail(name, `expected destroy query, got ${state.pendingQuery?.context?.effectId || 'none'}`);
   }
@@ -288,6 +292,11 @@ async function testPrepWorkerDestroysAfterShingiCostExile(): Promise<ScenarioRes
     return fail(name, `options=${optionIds.join(',')}`);
   }
   await answerPendingQuery(state, 'BOT', [target.gamecardId]);
+
+  if (state.pendingQuery?.type !== 'SELECT_PAYMENT') {
+    return fail(name, `expected payment query, got ${state.pendingQuery?.type || 'none'}`);
+  }
+  await answerPendingQuery(state, 'BOT', [JSON.stringify({ exhaustUnitIds: [payer.gamecardId] })]);
 
   const destroyed = state.players.P1.grave.some((card: Card) => card.gamecardId === target.gamecardId);
   const paid = !!payer.isExhausted;
@@ -441,7 +450,7 @@ async function testHeavyKnightRecruitedAngelsDealAnnihilationDamage(): Promise<S
   });
   const state = game({
     deck: [angels, ...deckCards(3, 'HEAVY_ANGELS_FILL')],
-    grave: [testCard({ id: 'HEAVY_ANGELS_GRAVE', cardlocation: 'GRAVE' })],
+    grave: [0, 1].map(index => testCard({ id: `HEAVY_ANGELS_GRAVE_${index}`, cardlocation: 'GRAVE' })),
     unitZone: [heavy, null, null, null, null, null],
   }, {
     unitZone: [defender, null, null, null, null, null],
@@ -480,11 +489,19 @@ async function testHeavyKnightRecruitedAngelsDealAnnihilationDamage(): Promise<S
   const heavySurvived = state.players.BOT.unitZone.some((card: Card | null) => card?.gamecardId === heavy.gamecardId);
   const angelsSurvived = state.players.BOT.unitZone.some((card: Card | null) => card?.gamecardId === angels.gamecardId);
   const annihilationDamage = state.players.P1.erosionFront.filter(Boolean).length === 2;
-  const angelsTriggerPending = state.pendingQuery?.context?.effectId === '101130104_damage_bottom';
+  const angelsTriggerPending = state.pendingQuery?.context?.effectId === '101130104_damage_bottom' &&
+    state.pendingQuery.minSelections === 2 && state.pendingQuery.maxSelections === 2;
+  if (!angelsTriggerPending) return fail(name, 'expected mandatory two-card bottom query');
+  const graveIds = state.players.BOT.grave.map((card: Card) => card.gamecardId);
+  await answerPendingQuery(state, 'BOT', graveIds);
+  // 返回隐藏区域会重建 gamecardId，用这两张测试牌各自的卡号核对牌底。
+  const bottomIds = state.players.BOT.deck.slice(0, 2).map((card: Card) => card.id);
+  const bottomed = graveIds.length === 2 && state.players.BOT.grave.length === 0 &&
+    bottomIds.includes('HEAVY_ANGELS_GRAVE_0') && bottomIds.includes('HEAVY_ANGELS_GRAVE_1');
 
-  return defenderDestroyed && heavySurvived && angelsSurvived && gainedAnnihilation && annihilationDamage && angelsTriggerPending
-    ? pass(name, `damage=${state.players.P1.erosionFront.filter(Boolean).length}, pending=${state.pendingQuery?.context?.effectId}`)
-    : fail(name, `destroyed=${defenderDestroyed}, heavy=${heavySurvived}, angels=${angelsSurvived}, annihilation=${gainedAnnihilation}, damage=${state.players.P1.erosionFront.filter(Boolean).length}, pending=${state.pendingQuery?.context?.effectId || state.pendingQuery?.callbackKey || 'none'}`);
+  return defenderDestroyed && heavySurvived && angelsSurvived && gainedAnnihilation && annihilationDamage && angelsTriggerPending && bottomed
+    ? pass(name, `damage=${state.players.P1.erosionFront.filter(Boolean).length}, bottomed=${bottomed}`)
+    : fail(name, `destroyed=${defenderDestroyed}, heavy=${heavySurvived}, angels=${angelsSurvived}, annihilation=${gainedAnnihilation}, bottomed=${bottomed}, damage=${state.players.P1.erosionFront.filter(Boolean).length}, pending=${state.pendingQuery?.context?.effectId || state.pendingQuery?.callbackKey || 'none'}`);
 }
 
 async function testWhiteWingExilesGodmarkToPutItem(): Promise<ScenarioResult> {
@@ -580,17 +597,15 @@ async function testSnowGirlFreezesAfterShingiEntry(): Promise<ScenarioResult> {
   const effectIndex = (snow.effects || []).findIndex(effect => effect.id === '101000379_shingi_freeze');
   await ServerGameService.activateEffect(state, 'BOT', snow.gamecardId, effectIndex, undefined, { resumeFromQuery: true });
 
+  expectTarget(state, snow, '101000379_shingi_freeze');
+  await answerPendingQuery(state, 'BOT', [target.gamecardId]);
+
   if (state.pendingQuery?.type !== 'SELECT_PAYMENT') {
     return fail(name, `expected payment query, got ${state.pendingQuery?.type || 'none'}`);
   }
   await answerPendingQuery(state, 'BOT', [JSON.stringify({ exhaustUnitIds: [payer.gamecardId] })]);
 
-  await ServerGameService.resolveCounterStack(state);
-
-  if (state.pendingQuery?.context?.effectId !== '101000379_shingi_freeze') {
-    return fail(name, `expected freeze query, got ${state.pendingQuery?.context?.effectId || 'none'}`);
-  }
-  await answerPendingQuery(state, 'BOT', [target.gamecardId]);
+  await ServerGameService.passConfrontation(state, state.priorityPlayerId);
 
   const frozen = (target as any).data?.freezeUntilTurn !== undefined;
   return frozen
@@ -795,18 +810,28 @@ async function testYukatiaAllianceProtectionAndDestroy(): Promise<ScenarioResult
   if (state.pendingQuery?.callbackKey === 'TRIGGER_CHOICE') {
     await answerPendingQuery(state, 'BOT', ['YES']);
   }
-  const protectedUntil = (yukatia as any).data?.preventNextBattleDestroyUntilTurn;
+  const protectedUntil = (yukatia as any).data?.combatImmuneUntilOwnNextTurnStartUid;
   const effectIndex = yukatia.effects?.findIndex(effect => effect.id === '101130380_alliance_destroy') ?? -1;
   await ServerGameService.activateEffect(state, 'BOT', yukatia.gamecardId, effectIndex);
-  await ServerGameService.passConfrontation(state, state.priorityPlayerId);
-  if (state.pendingQuery?.context?.effectId === '101130380_alliance_destroy') {
-    const optionIds = (state.pendingQuery.options || []).map((option: any) => option.card.gamecardId);
-    if (!optionIds.includes(target.gamecardId) || optionIds.includes(godTarget.gamecardId)) {
-      return fail(name, `destroy options=${optionIds.join(',')}`);
-    }
-    await answerPendingQuery(state, 'BOT', [target.gamecardId]);
+  expectTarget(state, yukatia, '101130380_alliance_destroy');
+  const optionIds = (state.pendingQuery.options || []).map((option: any) => option.card.gamecardId);
+  if (!optionIds.includes(target.gamecardId) || optionIds.includes(godTarget.gamecardId)) {
+    return fail(name, `destroy options=${optionIds.join(',')}`);
   }
+  await answerPendingQuery(state, 'BOT', [target.gamecardId]);
+  await ServerGameService.passConfrontation(state, state.priorityPlayerId);
   const destroyed = state.players.P1.grave.some((card: Card) => card.gamecardId === target.gamecardId);
+
+  // 联军攻击赋予的保护持续到对手回合结束，期间不会因一次战斗破坏而消耗。
+  const survivedBattle = async () =>
+    await ServerGameService.destroyUnit(state, 'BOT', yukatia.gamecardId, false) === false &&
+    state.players.BOT.unitZone.some((unit: Card | null) => unit?.gamecardId === yukatia.gamecardId);
+  if (!await survivedBattle()) return fail(name, 'expected protection on attack turn');
+  await ServerGameService.finishTurnTransition(state);
+  if (!state.players.P1.isTurn || !await survivedBattle()) return fail(name, 'expected protection on opponent turn');
+  await ServerGameService.finishTurnTransition(state);
+  await ServerGameService.destroyUnit(state, 'BOT', yukatia.gamecardId, false);
+  const expired = state.players.BOT.isTurn && state.players.BOT.grave.some((card: Card) => card.gamecardId === yukatia.gamecardId);
 
   const frontOnlyYukatia = cloneScriptCard(bt07W11 as Card, 'UNIT', { gamecardId: 'W11_FRONT_ONLY' });
   const frontOnlyPartner = testCard({ id: 'W11_FRONT_PARTNER', fullName: '圣王国 Partner', faction: '圣王国', cardlocation: 'UNIT' });
@@ -834,54 +859,60 @@ async function testYukatiaAllianceProtectionAndDestroy(): Promise<ScenarioResult
     'UNIT'
   ).valid;
 
-  return protectedUntil !== undefined && destroyed && frontOnlyBlocked
-    ? pass(name, `protectedUntil=${protectedUntil}, destroyed=${destroyed}, frontOnlyBlocked=${frontOnlyBlocked}`)
-    : fail(name, `protectedUntil=${protectedUntil}, destroyed=${destroyed}, frontOnlyBlocked=${frontOnlyBlocked}`);
+  return protectedUntil === 'BOT' && expired && destroyed && frontOnlyBlocked
+    ? pass(name, `protectedUntil=${protectedUntil}, expired=${expired}, destroyed=${destroyed}, frontOnlyBlocked=${frontOnlyBlocked}`)
+    : fail(name, `protectedUntil=${protectedUntil}, expired=${expired}, destroyed=${destroyed}, frontOnlyBlocked=${frontOnlyBlocked}`);
+}
+
+async function playModeWithDiscard(state: any, story: Card, mode: string, discard: Card, target?: Card) {
+  await ServerGameService.playCard(state, 'BOT', story.gamecardId, {});
+  if (state.pendingQuery?.callbackKey !== 'DECLARE_EFFECT_TARGET_MODE') {
+    throw new Error(`Expected mode query for ${story.fullName}`);
+  }
+  await answerPendingQuery(state, 'BOT', [optionIdByValue(state, mode)]);
+  if (target) {
+    if (state.pendingQuery?.callbackKey !== 'DECLARE_EFFECT_TARGETS' ||
+        state.pendingQuery.context?.sourceCardId !== story.gamecardId ||
+        !state.pendingQuery.options?.some((o: any) => o.card?.gamecardId === target.gamecardId)) {
+      throw new Error(`Expected target for ${mode}`);
+    }
+    await answerPendingQuery(state, 'BOT', [target.gamecardId]);
+  }
+  if (state.pendingQuery?.callbackKey !== 'ACTIVATE_COST_RESOLVE' ||
+      !state.pendingQuery.options?.some((o: any) => o.card?.gamecardId === discard.gamecardId)) {
+    throw new Error(`Expected discard cost for ${mode}`);
+  }
+  await answerPendingQuery(state, 'BOT', [discard.gamecardId]);
+  if (state.phase !== 'COUNTERING' || state.pendingQuery) throw new Error(`Expected response for ${mode}`);
+  await ServerGameService.passConfrontation(state, state.priorityPlayerId);
 }
 
 async function testEmptyFantasyRecoverAndPreventEffectDamage(): Promise<ScenarioResult> {
   const name = 'BT07-02W Empty Fantasy recovers or prevents opponent effect damage';
-  const fantasy = cloneScriptCard(bt07W12 as Card, 'PLAY');
+  const fantasy = cloneScriptCard(bt07W12 as Card, 'HAND');
   const whiteDiscard = testCard({ id: 'W12_WHITE', fullName: 'White Discard', color: 'WHITE', cardlocation: 'HAND' });
   const erosionCards = [0, 1, 2, 3].map(index => testCard({ id: `W12_EROSION_${index}`, cardlocation: 'EROSION_FRONT' }));
   const recoverState = game({
-    hand: [whiteDiscard],
-    playZone: [fantasy],
+    hand: [fantasy, whiteDiscard],
     erosionFront: erosionCards,
   });
-  const effect = fantasy.effects?.[0];
-  if (!effect?.execute) return fail(name, 'missing Empty Fantasy effect');
-  await effect.execute(fantasy, recoverState, recoverState.players.BOT);
-  if (recoverState.pendingQuery?.context?.step === 'MODE') {
-    const optionId = recoverState.pendingQuery.options?.find((option: any) => option.value === 'RECOVER_4' || option.id === 'RECOVER_4')?.id || 'RECOVER_4';
-    await answerPendingQuery(recoverState, 'BOT', [optionId]);
-  }
-  if (recoverState.pendingQuery?.context?.step === 'DISCARD') {
-    await answerPendingQuery(recoverState, 'BOT', [whiteDiscard.gamecardId]);
-  }
+  await playModeWithDiscard(recoverState, fantasy, 'RECOVER_4', whiteDiscard);
   const recovered = recoverState.players.BOT.deck.some((card: Card) => card.id === 'W12_EROSION_0');
   const exiled = recoverState.players.BOT.exile.some((card: Card) => card.gamecardId === fantasy.gamecardId);
 
-  const preventFantasy = cloneScriptCard(bt07W12 as Card, 'PLAY');
+  const preventFantasy = cloneScriptCard(bt07W12 as Card, 'HAND');
   const discard = testCard({ id: 'W12_ANY', fullName: 'Any Discard', color: 'RED', cardlocation: 'HAND' });
-  const graveCards = [0, 1].map(index => testCard({ id: `W12_GRAVE_${index}`, cardlocation: 'GRAVE' }));
+  // 故事结算后与弃牌一起进入墓地，受伤前共有三张牌。
+  const graveCards = [testCard({ id: 'W12_GRAVE', cardlocation: 'GRAVE' })];
   const damageSource = testCard({ id: 'W12_DAMAGE', fullName: 'Opponent Damage', cardlocation: 'UNIT' });
   const preventState = game({
-    hand: [discard],
+    hand: [preventFantasy, discard],
     grave: graveCards,
-    playZone: [preventFantasy],
   }, {
     unitZone: [damageSource, null, null, null, null, null],
   });
-  const preventEffect = preventFantasy.effects?.[0];
-  await preventEffect?.execute?.(preventFantasy, preventState, preventState.players.BOT);
-  if (preventState.pendingQuery?.context?.step === 'MODE') {
-    const optionId = preventState.pendingQuery.options?.find((option: any) => option.value === 'PREVENT_EFFECT_DAMAGE' || option.id === 'PREVENT_EFFECT_DAMAGE')?.id || 'PREVENT_EFFECT_DAMAGE';
-    await answerPendingQuery(preventState, 'BOT', [optionId]);
-  }
-  if (preventState.pendingQuery?.context?.step === 'DISCARD') {
-    await answerPendingQuery(preventState, 'BOT', [discard.gamecardId]);
-  }
+  await playModeWithDiscard(preventState, preventFantasy, 'PREVENT_EFFECT_DAMAGE', discard);
+  if (preventState.players.BOT.grave.length !== 3) return fail(name, 'expected three cards before prevention');
   const beforeDeck = preventState.players.BOT.deck.length;
   await AtomicEffectExecutor.execute(preventState, 'P1', { type: 'DEAL_EFFECT_DAMAGE', value: 2 } as any, damageSource);
   const prevented = preventState.players.BOT.deck.length === beforeDeck + 2 &&
@@ -896,24 +927,17 @@ async function testEmptyFantasyRecoverAndPreventEffectDamage(): Promise<Scenario
 async function testPrFantasyStories(): Promise<ScenarioResult> {
   const name = 'PR fantasy stories resolve confirmed modes';
 
-  const snow = cloneScriptCard(prSnowFantasy as Card, 'PLAY');
+  const snow = cloneScriptCard(prSnowFantasy as Card, 'HAND');
   const snowDiscard = testCard({ id: 'PR_SNOW_DISCARD', fullName: 'Snow Discard', color: 'RED', cardlocation: 'HAND' });
   const opponentGrave = testCard({ id: 'PR_SNOW_GRAVE', fullName: 'Returned Grave', cardlocation: 'GRAVE' });
   const opponentSource = testCard({ id: 'PR_SNOW_SOURCE', fullName: 'Opponent Source', cardlocation: 'UNIT' });
   const snowState = game({
-    hand: [snowDiscard],
-    playZone: [snow],
+    hand: [snow, snowDiscard],
   }, {
     grave: [opponentGrave],
     unitZone: [opponentSource, null, null, null, null, null],
   });
-  await snow.effects?.[0]?.execute?.(snow, snowState, snowState.players.BOT);
-  if (snowState.pendingQuery?.context?.step === 'MODE') {
-    await answerPendingQuery(snowState, 'BOT', [optionIdByValue(snowState, 'REPLACE_GRAVE_TO_DECK')]);
-  }
-  if (snowState.pendingQuery?.context?.step === 'DISCARD') {
-    await answerPendingQuery(snowState, 'BOT', [snowDiscard.gamecardId]);
-  }
+  await playModeWithDiscard(snowState, snow, 'REPLACE_GRAVE_TO_DECK', snowDiscard);
   const beforeSnowDeck = snowState.players.P1.deck.length;
   ServerGameService.moveCard(snowState, 'P1', 'GRAVE', 'P1', 'DECK', opponentGrave.gamecardId, {
     isEffect: true,
@@ -923,14 +947,13 @@ async function testPrFantasyStories(): Promise<ScenarioResult> {
   const snowResolved = snowState.players.P1.exile.some((card: Card) => card.gamecardId === opponentGrave.gamecardId) &&
     snowState.players.P1.deck.length === beforeSnowDeck - 1;
 
-  const otherworld = cloneScriptCard(prOtherworldFantasy as Card, 'PLAY');
+  const otherworld = cloneScriptCard(prOtherworldFantasy as Card, 'HAND');
   const yellowDiscard = testCard({ id: 'PR_OTHERWORLD_DISCARD', color: 'YELLOW', cardlocation: 'HAND' });
   const targetName = testCard({ id: 'PR_TARGET_NAME', fullName: 'Named Card', cardlocation: 'GRAVE' });
   const sameDeck = testCard({ id: 'PR_TARGET_NAME', fullName: 'Named Card', cardlocation: 'DECK' });
   const sameHand = testCard({ id: 'PR_TARGET_NAME', fullName: 'Named Card', cardlocation: 'HAND' });
   const otherworldState = game({
-    hand: [yellowDiscard],
-    playZone: [otherworld],
+    hand: [otherworld, yellowDiscard],
     erosionBack: [
       testCard({ id: 'PR_OTHERWORLD_BACK_1', cardlocation: 'EROSION_BACK' }),
       testCard({ id: 'PR_OTHERWORLD_BACK_2', cardlocation: 'EROSION_BACK' }),
@@ -940,70 +963,44 @@ async function testPrFantasyStories(): Promise<ScenarioResult> {
     deck: [sameDeck],
     hand: [sameHand],
   });
-  await otherworld.effects?.[0]?.execute?.(otherworld, otherworldState, otherworldState.players.BOT);
-  if (otherworldState.pendingQuery?.context?.step === 'TARGET') {
-    await answerPendingQuery(otherworldState, 'BOT', [targetName.gamecardId]);
-  }
-  if (otherworldState.pendingQuery?.context?.step === 'MODE') {
-    await answerPendingQuery(otherworldState, 'BOT', [optionIdByValue(otherworldState, 'EXILE_ALL_SAME_NAME')]);
-  }
-  if (otherworldState.pendingQuery?.context?.step === 'DISCARD') {
-    await answerPendingQuery(otherworldState, 'BOT', [yellowDiscard.gamecardId]);
-  }
+  await playModeWithDiscard(otherworldState, otherworld, 'EXILE_ALL_SAME_NAME', yellowDiscard, targetName);
   const otherworldResolved = [targetName, sameDeck, sameHand].every(card =>
     otherworldState.players.P1.exile.some((exiled: Card) => exiled.gamecardId === card.gamecardId)
   );
 
-  const deepSea = cloneScriptCard(prDeepSeaFantasy as Card, 'PLAY');
+  const deepSea = cloneScriptCard(prDeepSeaFantasy as Card, 'HAND');
   const deepDiscard = testCard({ id: 'PR_DEEP_DISCARD', color: 'BLUE', cardlocation: 'HAND' });
   const placedUnit = testCard({ id: 'PR_DEEP_UNIT', fullName: 'Placed Unit', color: 'BLUE', cardlocation: 'GRAVE' });
   const deepSource = testCard({ id: 'PR_DEEP_SOURCE', fullName: 'Opponent Revive', cardlocation: 'UNIT' });
   const deepState = game({
-    hand: [deepDiscard],
-    playZone: [deepSea],
+    hand: [deepSea, deepDiscard],
   }, {
     grave: [placedUnit],
     unitZone: [deepSource, null, null, null, null, null],
   });
-  await deepSea.effects?.[0]?.execute?.(deepSea, deepState, deepState.players.BOT);
-  if (deepState.pendingQuery?.context?.step === 'MODE') {
-    await answerPendingQuery(deepState, 'BOT', [optionIdByValue(deepState, 'LOCK_OPPONENT_PUT_UNITS')]);
-  }
-  if (deepState.pendingQuery?.context?.step === 'DISCARD') {
-    await answerPendingQuery(deepState, 'BOT', [deepDiscard.gamecardId]);
-  }
-  if (deepState.pendingQuery?.context?.step === 'DRAW_CHOICE') {
-    await answerPendingQuery(deepState, 'BOT', [optionIdByValue(deepState, 'NO_DRAW')]);
-  }
+  await playModeWithDiscard(deepState, deepSea, 'LOCK_OPPONENT_PUT_UNITS', deepDiscard);
   ServerGameService.moveCard(deepState, 'P1', 'GRAVE', 'P1', 'UNIT', placedUnit.gamecardId, {
     isEffect: true,
     effectSourcePlayerUid: 'P1',
     effectSourceCardId: deepSource.gamecardId,
   });
+  await confirmTrigger(deepState, 'BOT');
+  if (deepState.pendingQuery?.context?.step !== 'DRAW_CHOICE') return fail(name, 'expected deep sea draw choice');
+  await answerPendingQuery(deepState, 'BOT', [optionIdByValue(deepState, 'NO_DRAW')]);
   const enteredDeepUnit = deepState.players.P1.unitZone.find((unit: Card | null) => unit?.gamecardId === placedUnit.gamecardId);
-  const deepSeaResolved = !!enteredDeepUnit?.isExhausted &&
+  const deepSeaResolved = deepState.players.BOT.hand.length === 0 && !!enteredDeepUnit?.isExhausted &&
     (enteredDeepUnit as any).data?.fullEffectSilencedTurn === deepState.turnCount;
 
-  const thoughts = cloneScriptCard(prConveyedThoughts as Card, 'PLAY');
+  const thoughts = cloneScriptCard(prConveyedThoughts as Card, 'HAND');
   const greenDiscard = testCard({ id: 'PR_THOUGHTS_DISCARD', color: 'GREEN', cardlocation: 'HAND' });
   const boostTarget = testCard({ id: 'PR_THOUGHTS_TARGET', fullName: 'Boost Target', color: 'GREEN', power: 1000, basePower: 1000, cardlocation: 'UNIT' });
   const thoughtsState = game({
-    hand: [greenDiscard],
-    playZone: [thoughts],
+    hand: [thoughts, greenDiscard],
     unitZone: [boostTarget, null, null, null, null, null],
   });
-  await thoughts.effects?.[0]?.execute?.(thoughts, thoughtsState, thoughtsState.players.BOT);
-  if (thoughtsState.pendingQuery?.context?.step === 'MODE') {
-    await answerPendingQuery(thoughtsState, 'BOT', [optionIdByValue(thoughtsState, 'BOOST_GREEN')]);
-  }
-  if (thoughtsState.pendingQuery?.context?.step === 'TARGET') {
-    await answerPendingQuery(thoughtsState, 'BOT', [boostTarget.gamecardId]);
-  }
-  if (thoughtsState.pendingQuery?.context?.step === 'DISCARD') {
-    await answerPendingQuery(thoughtsState, 'BOT', [greenDiscard.gamecardId]);
-  }
+  await playModeWithDiscard(thoughtsState, thoughts, 'BOOST_GREEN', greenDiscard, boostTarget);
   const thoughtsResolved = boostTarget.power === 1500 && boostTarget.isAnnihilation === true;
-  const protectThoughts = cloneScriptCard(prConveyedThoughts as Card, 'PLAY', { gamecardId: 'PR_THOUGHTS_PROTECT' });
+  const protectThoughts = cloneScriptCard(prConveyedThoughts as Card, 'HAND', { gamecardId: 'PR_THOUGHTS_PROTECT' });
   const protectDiscard = testCard({ id: 'PR_THOUGHTS_PROTECT_DISCARD', cardlocation: 'HAND' });
   const protectedA = testCard({ id: 'PR_THOUGHTS_PROTECTED_A', fullName: 'Protected A', cardlocation: 'UNIT' });
   const protectedB = testCard({ id: 'PR_THOUGHTS_PROTECTED_B', fullName: 'Protected B', cardlocation: 'UNIT' });
@@ -1011,20 +1008,13 @@ async function testPrFantasyStories(): Promise<ScenarioResult> {
   const drawA = testCard({ id: 'PR_THOUGHTS_DRAW_A', cardlocation: 'DECK' });
   const drawB = testCard({ id: 'PR_THOUGHTS_DRAW_B', cardlocation: 'DECK' });
   const protectState = game({
-    hand: [protectDiscard],
+    hand: [protectThoughts, protectDiscard],
     deck: [drawA, drawB],
-    playZone: [protectThoughts],
     unitZone: [protectedA, protectedB, null, null, null, null],
   }, {
     unitZone: [destroySource, null, null, null, null, null],
   });
-  await protectThoughts.effects?.[0]?.execute?.(protectThoughts, protectState, protectState.players.BOT);
-  if (protectState.pendingQuery?.context?.step === 'MODE') {
-    await answerPendingQuery(protectState, 'BOT', [optionIdByValue(protectState, 'PROTECT_DESTROY_DRAW')]);
-  }
-  if (protectState.pendingQuery?.context?.step === 'DISCARD') {
-    await answerPendingQuery(protectState, 'BOT', [protectDiscard.gamecardId]);
-  }
+  await playModeWithDiscard(protectState, protectThoughts, 'PROTECT_DESTROY_DRAW', protectDiscard);
   protectState.currentProcessingItem = {
     type: 'EFFECT',
     card: destroySource,
@@ -1367,8 +1357,10 @@ async function testBlueMahoragaMeditationAndTenkoOrder(): Promise<ScenarioResult
   const name = 'BT07-B06/B07/B08 Mahoraga Meditation and Tenko Order resolve';
   const mahoraga = cloneScriptCard(bt07B06 as Card, 'UNIT');
   const nonGodTarget = testCard({ id: 'B06_TARGET', fullName: 'Non God Target', type: 'ITEM', godMark: false, cardlocation: 'ITEM' });
+  const payers = [0, 1].map(index => testCard({ id: `B06_PAY_${index}`, color: 'BLUE', cardlocation: 'UNIT' }));
   const state = game({
-    unitZone: [mahoraga, null, null, null, null, null],
+    unitZone: [mahoraga, ...payers, null, null, null],
+    erosionFront: deckCards(8, 'B06_FRONT').map(card => ({ ...card, cardlocation: 'EROSION_FRONT' })),
     erosionBack: [testCard({ id: 'B06_BACK_0', cardlocation: 'EROSION_BACK' }), testCard({ id: 'B06_BACK_1', cardlocation: 'EROSION_BACK' })],
     isGoddessMode: true,
   }, {
@@ -1377,10 +1369,12 @@ async function testBlueMahoragaMeditationAndTenkoOrder(): Promise<ScenarioResult
   (state.players.BOT as any).drawnByEffectTurn = state.turnCount;
   const destroyIndex = mahoraga.effects?.findIndex(effect => effect.id === '104000309_draw_effect_destroy') ?? -1;
   await ServerGameService.activateEffect(state, 'BOT', mahoraga.gamecardId, destroyIndex);
+  expectTarget(state, mahoraga, '104000309_draw_effect_destroy');
+  await answerPendingQuery(state, 'BOT', [nonGodTarget.gamecardId]);
+  if (state.pendingQuery?.type !== 'SELECT_PAYMENT') return fail(name, 'expected Mahoraga payment');
+  await answerPendingQuery(state, 'BOT', [JSON.stringify({ exhaustUnitIds: payers.map(card => card.gamecardId) })]);
   await ServerGameService.passConfrontation(state, state.priorityPlayerId);
-  if (state.pendingQuery?.context?.effectId === '104000309_draw_effect_destroy') {
-    await answerPendingQuery(state, 'BOT', [nonGodTarget.gamecardId]);
-  }
+  if (!payers.every(card => card.isExhausted)) return fail(name, 'expected both payment units exhausted');
   const destroyed = state.players.P1.grave.some((card: Card) => card.gamecardId === nonGodTarget.gamecardId);
 
   const ohTarget = testCard({ id: 'B06_OH_TARGET', fullName: 'OH Target', cardlocation: 'UNIT' });
@@ -1395,10 +1389,9 @@ async function testBlueMahoragaMeditationAndTenkoOrder(): Promise<ScenarioResult
   const ohSource = ohState.players.BOT.unitZone[0] as Card;
   const ohIndex = ohSource.effects?.findIndex(effect => effect.id === '104000309_oh_exhaust_mill') ?? -1;
   await ServerGameService.activateEffect(ohState, 'BOT', ohSource.gamecardId, ohIndex);
+  expectTarget(ohState, ohSource, '104000309_oh_exhaust_mill');
+  await answerPendingQuery(ohState, 'BOT', [ohTarget.gamecardId]);
   await ServerGameService.passConfrontation(ohState, ohState.priorityPlayerId);
-  if (ohState.pendingQuery?.context?.effectId === '104000309_oh_exhaust_mill') {
-    await answerPendingQuery(ohState, 'BOT', [ohTarget.gamecardId]);
-  }
   const ohResolved = ohTarget.isExhausted &&
     ohState.players.P1.deck.length === 2 &&
     ohState.players.P1.grave.length === 2 &&
@@ -1548,17 +1541,15 @@ async function testBlueWealthCoreAndEquipment(): Promise<ScenarioResult> {
   });
   const equipIndex = sword.effects?.findIndex(effect => effect.id === '304010051_revive_and_equip') ?? -1;
   await ServerGameService.activateEffect(equipState, 'BOT', sword.gamecardId, equipIndex);
-  if (equipState.pendingQuery?.callbackKey === 'ACTIVATE_COST_RESOLVE') {
-    await answerPendingQuery(equipState, 'BOT', [equipDiscard.gamecardId]);
+  expectTarget(equipState, sword, '304010051_revive_and_equip');
+  const equipOptions = (equipState.pendingQuery.options || []).map((option: any) => option.card.gamecardId);
+  if (!equipOptions.includes(target.gamecardId) || !equipOptions.includes(swordSage.gamecardId) || equipOptions.includes(nonGodMomose.gamecardId)) {
+    return fail(name, `sword target options=${equipOptions.join(',')}`);
   }
+  await answerPendingQuery(equipState, 'BOT', [target.gamecardId]);
+  if (equipState.pendingQuery?.callbackKey !== 'ACTIVATE_COST_RESOLVE') return fail(name, 'expected equipment cost');
+  await answerPendingQuery(equipState, 'BOT', [equipDiscard.gamecardId]);
   await ServerGameService.passConfrontation(equipState, equipState.priorityPlayerId);
-  if (equipState.pendingQuery?.context?.effectId === '304010051_revive_and_equip') {
-    const optionIds = (equipState.pendingQuery.options || []).map((option: any) => option.card.gamecardId);
-    if (!optionIds.includes(target.gamecardId) || !optionIds.includes(swordSage.gamecardId) || optionIds.includes(nonGodMomose.gamecardId)) {
-      return fail(name, `sword target options=${optionIds.join(',')}`);
-    }
-    await answerPendingQuery(equipState, 'BOT', [target.gamecardId]);
-  }
   EventEngine.recalculateContinuousEffects(equipState);
   const equipped = equipState.players.BOT.itemZone.some((item: Card | null) => item?.gamecardId === sword.gamecardId && item.equipTargetId === target.gamecardId);
   const targetDamage = target.damage;
@@ -1649,10 +1640,9 @@ async function testGreenResonanceAndCubTigerChain(): Promise<ScenarioResult> {
   });
   const resonanceIndex = elder.effects?.findIndex(effect => effect.id === '103090311_resonance') ?? -1;
   await ServerGameService.activateEffect(state, 'BOT', elder.gamecardId, resonanceIndex);
+  expectTarget(state, elder, '103090311_resonance');
+  await answerPendingQuery(state, 'BOT', [graveCost.gamecardId]);
   await ServerGameService.passConfrontation(state, state.priorityPlayerId);
-  if (state.pendingQuery?.context?.effectId === '103090311_resonance') {
-    await answerPendingQuery(state, 'BOT', [graveCost.gamecardId]);
-  }
   await confirmTrigger(state, 'BOT');
   if (state.pendingQuery?.context?.effectId === '103090311_mill_sernobu_after_grave_exile') {
     await answerPendingQuery(state, 'BOT', [sernobuDeck.gamecardId]);
@@ -1730,10 +1720,9 @@ async function testGreenAwakenSnowRabbitAndCliffRescue(): Promise<ScenarioResult
   });
   const monkeyAwakenIndex = monkey.effects?.findIndex(effect => effect.id === '103080314_awaken') ?? -1;
   await ServerGameService.activateEffect(monkeyState, 'BOT', monkey.gamecardId, monkeyAwakenIndex);
+  expectTarget(monkeyState, monkey, '103080314_awaken');
+  await answerPendingQuery(monkeyState, 'BOT', [ally.gamecardId]);
   await ServerGameService.passConfrontation(monkeyState, monkeyState.priorityPlayerId);
-  if (monkeyState.pendingQuery?.context?.effectId === '103080314_awaken') {
-    await answerPendingQuery(monkeyState, 'BOT', [ally.gamecardId]);
-  }
   const boostedAndMarked = ally.power === 2000 && (ally as any).data?.returnToDeckBottomAtTurnEnd === monkeyState.turnCount;
 
   const selfMonkey = cloneScriptCard(bt07G04 as Card, 'UNIT', { gamecardId: 'G04_SELF_MONKEY' });
@@ -1772,18 +1761,21 @@ async function testGreenAwakenSnowRabbitAndCliffRescue(): Promise<ScenarioResult
     effectSourceCardId: snowRabbit.gamecardId,
   });
   await confirmTrigger(rabbitState, 'BOT');
-  const rabbitOptions = (rabbitState.pendingQuery?.options || []).map((option: any) => option.card?.gamecardId || option.id);
-  const rabbitTargetLockedBeforeCost = rabbitOptions.includes(revive.gamecardId) && !rabbitOptions.includes(discard.gamecardId);
-  if (rabbitState.pendingQuery?.context?.effectId === '103080315_unit_to_deck_put_grave_unit' &&
-    rabbitState.pendingQuery?.context?.step === 'TARGET') {
-    await answerPendingQuery(rabbitState, 'BOT', [revive.gamecardId]);
+
+  async function resolveRabbitRevival(state: any, target: Card, handCost: Card) {
+    const query = state.pendingQuery;
+    const options = (query?.options || []).map((option: any) => option.card?.gamecardId || option.id);
+    if (query?.callbackKey !== 'DECLARE_EFFECT_TARGETS' || query.context?.effectId !== '103080315_unit_to_deck_put_grave_unit' ||
+        query.context?.step !== 'TARGET' || !options.includes(target.gamecardId) || options.includes(handCost.gamecardId)) {
+      throw new Error('Expected grave target before paying Snow Rabbit cost');
+    }
+    await answerPendingQuery(state, 'BOT', [target.gamecardId]);
+    if (state.pendingQuery?.context?.step !== 'DISCARD_COST') throw new Error('Expected Snow Rabbit discard');
+    await answerPendingQuery(state, 'BOT', [handCost.gamecardId]);
+    return state.players.BOT.unitZone.some((unit: Card | null) => unit?.gamecardId === target.gamecardId) &&
+      state.players.BOT.grave.some((card: Card) => card.gamecardId === handCost.gamecardId);
   }
-  if (rabbitState.pendingQuery?.context?.step === 'DISCARD') {
-    await answerPendingQuery(rabbitState, 'BOT', [discard.gamecardId]);
-  }
-  const rabbitRevived = rabbitTargetLockedBeforeCost &&
-    rabbitState.players.BOT.unitZone.some((unit: Card | null) => unit?.gamecardId === revive.gamecardId) &&
-    rabbitState.players.BOT.grave.some((card: Card) => card.gamecardId === discard.gamecardId);
+  const rabbitRevived = await resolveRabbitRevival(rabbitState, revive, discard);
 
   const selfRabbit = cloneScriptCard(bt07G05 as Card, 'UNIT', { gamecardId: 'G05_SELF_RABBIT' });
   const selfRabbitRevive = testCard({ id: 'G05_SELF_REVIVE', type: 'UNIT', godMark: false, cardlocation: 'GRAVE' });
@@ -1797,51 +1789,31 @@ async function testGreenAwakenSnowRabbitAndCliffRescue(): Promise<ScenarioResult
   awakenUnit(selfRabbitState, 'BOT', selfRabbit, selfRabbit);
   markReturnToDeckBottomAtEnd(selfRabbit, selfRabbit, selfRabbitState, 'BOT');
   await processTurnEndDelayedEffects(selfRabbitState, 'BOT');
-  const selfRabbitAsked = selfRabbitState.pendingQuery?.callbackKey === 'TRIGGER_CHOICE' &&
-    selfRabbitState.pendingQuery?.context?.effectId === '103080315_unit_to_deck_put_grave_unit';
-  if (selfRabbitAsked) {
-    await answerPendingQuery(selfRabbitState, 'BOT', ['YES']);
-  }
-  const selfRabbitOptions = (selfRabbitState.pendingQuery?.options || []).map((option: any) => option.card?.gamecardId || option.id);
-  const selfRabbitTargetLockedBeforeCost = selfRabbitOptions.includes(selfRabbitRevive.gamecardId) &&
-    !selfRabbitOptions.includes(selfRabbitDiscard.gamecardId);
-  if (selfRabbitState.pendingQuery?.context?.effectId === '103080315_unit_to_deck_put_grave_unit' &&
-    selfRabbitState.pendingQuery?.context?.step === 'TARGET') {
-    await answerPendingQuery(selfRabbitState, 'BOT', [selfRabbitRevive.gamecardId]);
-  }
-  if (selfRabbitState.pendingQuery?.context?.step === 'DISCARD') {
-    await answerPendingQuery(selfRabbitState, 'BOT', [selfRabbitDiscard.gamecardId]);
-  }
-  const selfRabbitRevived = selfRabbitTargetLockedBeforeCost &&
-    selfRabbitState.players.BOT.unitZone.some((unit: Card | null) => unit?.gamecardId === selfRabbitRevive.gamecardId) &&
-    selfRabbitState.players.BOT.grave.some((card: Card) => card.gamecardId === selfRabbitDiscard.gamecardId);
+  const selfRabbitRevived = await resolveRabbitRevival(selfRabbitState, selfRabbitRevive, selfRabbitDiscard);
 
-  const rescue = cloneScriptCard(bt07G08 as Card, 'PLAY');
+  const rescue = cloneScriptCard(bt07G08 as Card, 'HAND');
   const graveUnit = testCard({ id: 'G08_GRAVE_UNIT', type: 'UNIT', cardlocation: 'GRAVE' });
   const erosionUnit = testCard({ id: 'G08_EROSION', type: 'UNIT', cardlocation: 'EROSION_FRONT', displayState: 'FRONT_UPRIGHT' });
   const greenDiscard = testCard({ id: 'G08_DISCARD', color: 'GREEN', cardlocation: 'HAND' });
   const rescueState = game({
-    playZone: [rescue],
-    hand: [greenDiscard],
+    hand: [rescue, greenDiscard],
     grave: [graveUnit],
     erosionBack: [testCard({ id: 'G08_BACK', cardlocation: 'EROSION_BACK' })],
     erosionFront: [erosionUnit],
   });
-  const rescueEffect = rescue.effects?.[0];
-  await rescueEffect?.execute?.(rescue, rescueState, rescueState.players.BOT);
-  if (rescueState.pendingQuery?.context?.step === 'TARGET') {
-    await answerPendingQuery(rescueState, 'BOT', [graveUnit.gamecardId]);
-  }
-  if (rescueState.pendingQuery?.context?.step === 'DISCARD') {
-    await answerPendingQuery(rescueState, 'BOT', [greenDiscard.gamecardId]);
-  }
+  await ServerGameService.playCard(rescueState, 'BOT', rescue.gamecardId, {});
+  expectTarget(rescueState, rescue, '203000093_cliff_rescue');
+  await answerPendingQuery(rescueState, 'BOT', [graveUnit.gamecardId]);
+  if (rescueState.pendingQuery?.callbackKey !== 'ACTIVATE_COST_RESOLVE') return fail(name, 'expected rescue discard');
+  await answerPendingQuery(rescueState, 'BOT', [greenDiscard.gamecardId]);
+  await ServerGameService.passConfrontation(rescueState, rescueState.priorityPlayerId);
   const rescued = rescueState.players.BOT.unitZone.some((unit: Card | null) => unit?.gamecardId === graveUnit.gamecardId) &&
     rescueState.players.BOT.erosionFront.some((card: Card | null) => card?.gamecardId === erosionUnit.gamecardId) &&
     rescueState.players.BOT.exile.some((card: Card) => card.gamecardId === rescue.gamecardId);
 
   return recovered && shinbokuDrew && boostedAndMarked && selfMonkeyMilled && rabbitRevived && selfRabbitRevived && rescued
     ? pass(name, `recovered=${recovered}, shinboku=${shinbokuDrew}, boosted=${boostedAndMarked}, monkey=${selfMonkeyMilled}, rabbit=${rabbitRevived}/${selfRabbitRevived}, rescued=${rescued}`)
-    : fail(name, `recovered=${recovered}, shinboku=${shinbokuDrew}/${shinbokuAsked}, boosted=${boostedAndMarked}, monkey=${selfMonkeyMilled}/${selfMonkeyAsked}, rabbit=${rabbitRevived}/${selfRabbitRevived}/${selfRabbitAsked}, rescued=${rescued}`);
+    : fail(name, `recovered=${recovered}, shinboku=${shinbokuDrew}/${shinbokuAsked}, boosted=${boostedAndMarked}, monkey=${selfMonkeyMilled}/${selfMonkeyAsked}, rabbit=${rabbitRevived}/${selfRabbitRevived}, rescued=${rescued}`);
 }
 
 async function testGreenGrienOrderSanctuaryAndMessenger(): Promise<ScenarioResult> {
@@ -2012,13 +1984,26 @@ async function testGreenGrienOrderSanctuaryAndMessenger(): Promise<ScenarioResul
     : fail(name, `grien=${grienRevived}/${grienScar1Put}/${grienFieldCostAndPut}, order=${orderDestroyed}/${orderCountered}, sanctuary=${sanctuaryProtected}/${sanctuaryBuffed}, messenger=${messengerRevived}`);
 }
 
+async function activateSoulDevour(state: any, source: Card, cost: Card) {
+  const index = source.effects?.findIndex(effect => effect.id === `${source.id}_soul_devour_power`) ?? -1;
+  await ServerGameService.activateEffect(state, 'BOT', source.gamecardId, index);
+  if (state.pendingQuery?.callbackKey !== 'ACTIVATE_COST_RESOLVE' || state.pendingQuery.context?.step !== 'SOUL_DEVOUR_COST') {
+    throw new Error('Expected soul devour cost');
+  }
+  await answerPendingQuery(state, 'BOT', [cost.gamecardId]);
+  if (!state.players.BOT.grave.some((card: Card) => card.gamecardId === cost.gamecardId)) {
+    throw new Error('Expected soul devour cost unit in grave');
+  }
+  await ServerGameService.passConfrontation(state, state.priorityPlayerId);
+}
+
 async function testRedShieldSoulDevourAndDiscounts(): Promise<ScenarioResult> {
   const name = 'BT07-R01/R02/R03 shield exile, soul devour and discounts';
   const shield = cloneScriptCard(bt07R01 as Card, 'UNIT');
   const priest = cloneScriptCard(bt07R03 as Card, 'UNIT');
   const goblin = cloneScriptCard(bt07R02 as Card, 'UNIT');
   const deckGoblin = cloneScriptCard(bt07R02 as Card, 'DECK', { gamecardId: 'R02_DECK_COPY' });
-  const redHand = testCard({
+  const redStory = testCard({
     id: 'R03_RED_HAND',
     fullName: 'Red Discount Hand',
     type: 'STORY',
@@ -2027,6 +2012,9 @@ async function testRedShieldSoulDevourAndDiscounts(): Promise<ScenarioResult> {
     acValue: 2,
     baseAcValue: 2,
     godMark: false,
+  });
+  const redUnit = testCard({
+    id: 'R03_RED_UNIT', type: 'UNIT', color: 'RED', godMark: false, cardlocation: 'HAND', acValue: 2, baseAcValue: 2,
   });
   const thunderHand = cloneScriptCard(bt07R02 as Card, 'HAND', {
     gamecardId: 'R03_THUNDER_HAND',
@@ -2037,7 +2025,7 @@ async function testRedShieldSoulDevourAndDiscounts(): Promise<ScenarioResult> {
   const exileSource = testCard({ id: 'R01_SOURCE', fullName: 'Opponent Exile Source', cardlocation: 'UNIT' });
   const destroyTarget = testCard({ id: 'R01_TARGET', fullName: 'Opponent Non-God Target', godMark: false, cardlocation: 'UNIT' });
   const state = game({
-    hand: [redHand, thunderHand],
+    hand: [redStory, redUnit, thunderHand],
     unitZone: [shield, priest, goblin, null, null, null],
     deck: [deckGoblin, ...deckCards(4, 'R02_FILL', 'RED')],
   }, {
@@ -2055,11 +2043,7 @@ async function testRedShieldSoulDevourAndDiscounts(): Promise<ScenarioResult> {
   }
   const shieldDestroyedTarget = state.players.P1.grave.some((card: Card) => card.gamecardId === destroyTarget.gamecardId);
 
-  const soulIndex = priest.effects?.findIndex(effect => effect.id === '102060321_soul_devour_power') ?? -1;
-  await priest.effects?.[soulIndex]?.execute?.(priest, state, state.players.BOT);
-  if (state.pendingQuery?.context?.effectId === '102060321_soul_devour_power') {
-    await answerPendingQuery(state, 'BOT', [goblin.gamecardId]);
-  }
+  await activateSoulDevour(state, priest, goblin);
   await confirmTrigger(state, 'BOT');
   if (state.pendingQuery?.context?.effectId === '102060320_cost_grave_put_copy') {
     await answerPendingQuery(state, 'BOT', [deckGoblin.gamecardId]);
@@ -2070,13 +2054,13 @@ async function testRedShieldSoulDevourAndDiscounts(): Promise<ScenarioResult> {
   const sentCount = totalUnitsSentFromFieldToGraveThisTurn(state) >= 1;
   const copiedGoblin = state.players.BOT.unitZone.find((unit: Card | null) => unit?.gamecardId === deckGoblin.gamecardId);
   const copiedExhausted = !!copiedGoblin?.isExhausted;
-  const discounted = redHand.acValue === 1 && thunderHand.acValue === 1;
+  const discounted = redStory.acValue === 2 && redUnit.acValue === 1 && thunderHand.acValue === 1;
 
   const priestA = cloneScriptCard(bt07R03 as Card, 'UNIT', { gamecardId: 'R03_STACK_PRIEST_A' });
   const priestB = cloneScriptCard(bt07R03 as Card, 'UNIT', { gamecardId: 'R03_STACK_PRIEST_B' });
   const fodderA = cloneScriptCard(bt07R02 as Card, 'UNIT', { gamecardId: 'R03_STACK_FODDER_A' });
   const fodderB = cloneScriptCard(bt07R02 as Card, 'UNIT', { gamecardId: 'R03_STACK_FODDER_B' });
-  const stackRedHand = testCard({
+  const stackRedStory = testCard({
     id: 'R03_STACK_RED_HAND',
     fullName: 'Red Stack Discount Hand',
     type: 'STORY',
@@ -2086,39 +2070,37 @@ async function testRedShieldSoulDevourAndDiscounts(): Promise<ScenarioResult> {
     baseAcValue: 5,
     godMark: false,
   });
+  const stackRedUnit = testCard({
+    id: 'R03_STACK_RED_UNIT', type: 'UNIT', color: 'RED', godMark: false, cardlocation: 'HAND', acValue: 5, baseAcValue: 5,
+  });
   const stackThunderHand = cloneScriptCard(bt07R02 as Card, 'HAND', {
     gamecardId: 'R03_STACK_THUNDER_HAND',
     acValue: 5,
     baseAcValue: 5,
   });
   const stackState = game({
-    hand: [stackRedHand, stackThunderHand],
+    hand: [stackRedStory, stackRedUnit, stackThunderHand],
     unitZone: [priestA, priestB, fodderA, fodderB, null, null],
   });
-  const stackSoulIndex = priestA.effects?.findIndex(effect => effect.id === '102060321_soul_devour_power') ?? -1;
-  await priestA.effects?.[stackSoulIndex]?.execute?.(priestA, stackState, stackState.players.BOT);
-  if (stackState.pendingQuery?.context?.effectId === '102060321_soul_devour_power') {
-    await answerPendingQuery(stackState, 'BOT', [fodderA.gamecardId]);
-  }
-  await priestB.effects?.[stackSoulIndex]?.execute?.(priestB, stackState, stackState.players.BOT);
-  if (stackState.pendingQuery?.context?.effectId === '102060321_soul_devour_power') {
-    await answerPendingQuery(stackState, 'BOT', [fodderB.gamecardId]);
-  }
+  await activateSoulDevour(stackState, priestA, fodderA);
+  await activateSoulDevour(stackState, priestB, fodderB);
   EventEngine.recalculateContinuousEffects(stackState);
 
   const stackedSoulCount = (stackState.players.BOT as any)[`soulDevourActivatedTurn_${stackState.turnCount}`] === 2;
-  const stackedScriptDiscount = stackRedHand.acValue === 1 && stackThunderHand.acValue === 1;
+  const stackedScriptDiscount = stackRedStory.acValue === 5 && stackRedUnit.acValue === 1 && stackThunderHand.acValue === 1;
   const stackedServerDiscount =
-    ServerGameService.getEffectivePlayCost(stackState.players.BOT, stackRedHand, stackState) === 1 &&
+    ServerGameService.getEffectivePlayCost(stackState.players.BOT, stackRedStory, stackState) === 5 &&
+    ServerGameService.getEffectivePlayCost(stackState.players.BOT, stackRedUnit, stackState) === 1 &&
     ServerGameService.getEffectivePlayCost(stackState.players.BOT, stackThunderHand, stackState) === 1;
   const stackedClientDiscount =
-    GameService.getEffectivePlayCostDetails(stackState, stackState.players.BOT, stackRedHand).cost === 1 &&
+    GameService.getEffectivePlayCostDetails(stackState, stackState.players.BOT, stackRedStory).cost === 5 &&
+    GameService.getEffectivePlayCostDetails(stackState, stackState.players.BOT, stackRedUnit).cost === 1 &&
     GameService.getEffectivePlayCostDetails(stackState, stackState.players.BOT, stackThunderHand).cost === 1;
 
   return shieldDestroyedTarget && soulCount && sentCount && copiedExhausted && discounted &&
     stackedSoulCount && stackedScriptDiscount && stackedServerDiscount && stackedClientDiscount
-    ? pass(name, `shield=${shieldDestroyedTarget}, soul=${soulCount}, copy=${copiedExhausted}, discount=${redHand.acValue}/${thunderHand.acValue}, stacked=${stackRedHand.acValue}/${stackThunderHand.acValue}`)
-    : fail(name, `shield=${shieldDestroyedTarget}, soul=${soulCount}, sent=${sentCount}, copy=${!!copiedGoblin}/${copiedGoblin?.isExhausted}, discount=${redHand.acValue}/${thunderHand.acValue}, stacked=${stackedSoulCount}/${stackRedHand.acValue}/${stackThunderHand.acValue}/${stackedServerDiscount}/${stackedClientDiscount}`);
+    ? pass(name, `shield=${shieldDestroyedTarget}, soul=${soulCount}, copy=${copiedExhausted}, discount=${redStory.acValue}/${redUnit.acValue}/${thunderHand.acValue}, stacked=${stackRedStory.acValue}/${stackRedUnit.acValue}/${stackThunderHand.acValue}`)
+    : fail(name, `shield=${shieldDestroyedTarget}, soul=${soulCount}, sent=${sentCount}, copy=${!!copiedGoblin}/${copiedGoblin?.isExhausted}, discount=${redStory.acValue}/${redUnit.acValue}/${thunderHand.acValue}, stacked=${stackedSoulCount}/${stackRedStory.acValue}/${stackRedUnit.acValue}/${stackThunderHand.acValue}/${stackedServerDiscount}/${stackedClientDiscount}`);
 }
 
 async function testRedBatBladeItemAndTamiThresholds(): Promise<ScenarioResult> {
@@ -2134,13 +2116,11 @@ async function testRedBatBladeItemAndTamiThresholds(): Promise<ScenarioResult> {
   });
   const batIndex = bat.effects?.findIndex(effect => effect.id === '102070370_entry_destroy') ?? -1;
   await ServerGameService.activateEffect(batState, 'BOT', bat.gamecardId, batIndex, undefined, { resumeFromQuery: true });
-  if (batState.pendingQuery?.type === 'SELECT_PAYMENT') {
-    await answerPendingQuery(batState, 'BOT', [JSON.stringify({ exhaustUnitIds: [payer.gamecardId] })]);
-  }
-  await ServerGameService.resolveCounterStack(batState);
-  if (batState.pendingQuery?.context?.effectId === '102070370_entry_destroy') {
-    await answerPendingQuery(batState, 'BOT', [batTarget.gamecardId]);
-  }
+  expectTarget(batState, bat, '102070370_entry_destroy');
+  await answerPendingQuery(batState, 'BOT', [batTarget.gamecardId]);
+  if (batState.pendingQuery?.type !== 'SELECT_PAYMENT') return fail(name, 'expected bat payment');
+  await answerPendingQuery(batState, 'BOT', [JSON.stringify({ exhaustUnitIds: [payer.gamecardId] })]);
+  await ServerGameService.passConfrontation(batState, batState.priorityPlayerId);
   const batDestroyed = batState.players.P1.grave.some((card: Card) => card.gamecardId === batTarget.gamecardId);
 
   const blade = cloneScriptCard(bt07R06 as Card, 'UNIT');
@@ -2209,46 +2189,55 @@ async function testSoulDevourTriggersThunderLeaderAndClearsInterruptedBattle(): 
     deck: [thunderSearch, ...deckCards(4, 'LEADER_FILL', 'RED')],
   });
 
-  const soulIndex = warrior.effects?.findIndex(effect => effect.id === '102060369_soul_devour_power') ?? -1;
-  await warrior.effects?.[soulIndex]?.execute?.(warrior, state, state.players.BOT);
-  if (state.pendingQuery?.context?.effectId === '102060369_soul_devour_power') {
-    await answerPendingQuery(state, 'BOT', [cost.gamecardId]);
-  }
+  await activateSoulDevour(state, warrior, cost);
   await confirmTrigger(state, 'BOT');
   const leaderPrompted = state.pendingQuery?.context?.effectId === '102060433_power_search';
 
-  const battleLeader = cloneScriptCard(bt04R07 as Card, 'UNIT', { gamecardId: 'BATTLE_LEADER', power: 3000, basePower: 3000, inAllianceGroup: true, isAttacking: true } as any);
-  const battleWarrior = cloneScriptCard(bt07R04 as Card, 'UNIT', { gamecardId: 'BATTLE_WARRIOR' });
-  const attackCost = testCard({ id: 'SOUL_ATTACK_COST', fullName: 'Soul Attack Cost', type: 'UNIT', color: 'RED', godMark: false, cardlocation: 'UNIT', isDefending: true } as any);
-  const defender = testCard({ id: 'SOUL_DEFENDER', fullName: 'Soul Defender', type: 'UNIT', cardlocation: 'UNIT' });
+  if (!leaderPrompted) return fail(name, 'expected leader search after soul devour');
+  await answerPendingQuery(state, 'BOT', [thunderSearch.gamecardId]);
+  if (!state.players.BOT.hand.some((card: Card) => card.id === thunderSearch.id)) {
+    return fail(name, 'expected searched Thunder card in hand');
+  }
+
+  // 噬魂限主要阶段。战斗中由防守方发动以自身离场为费用的换人能力。
+  const battleLeader = cloneScriptCard(bt04R07 as Card, 'UNIT', { power: 3000, basePower: 3000 });
+  const ally = cloneScriptCard(bt07R04 as Card, 'UNIT');
+  const defender = cloneScriptCard(bt07R06 as Card, 'UNIT');
+  const recruit = cloneScriptCard(bt07R04 as Card, 'DECK');
   const battleState = game({
-    unitZone: [battleLeader, battleWarrior, attackCost, null, null, null],
+    unitZone: [battleLeader, ally, null, null, null, null],
   }, {
     unitZone: [defender, null, null, null, null, null],
-  }, {
-    phase: 'BATTLE_FREE',
-    battleState: {
-      attackers: [battleLeader.gamecardId],
-      defender: attackCost.gamecardId,
-      unitTargetId: attackCost.gamecardId,
-      isAlliance: false,
-    },
-  });
-  const battleSoulIndex = battleWarrior.effects?.findIndex(effect => effect.id === '102060369_soul_devour_power') ?? -1;
-  await battleWarrior.effects?.[battleSoulIndex]?.execute?.(battleWarrior, battleState, battleState.players.BOT);
-  if (battleState.pendingQuery?.context?.effectId === '102060369_soul_devour_power') {
-    await answerPendingQuery(battleState, 'BOT', [attackCost.gamecardId]);
+    deck: [recruit, ...deckCards(3, 'BATTLE_FILL', 'RED')],
+  }, { phase: 'BATTLE_DECLARATION' });
+  await ServerGameService.declareAttack(battleState, 'BOT', [battleLeader.gamecardId, ally.gamecardId], true, 'NO_PROMPT');
+  await ServerGameService.passConfrontation(battleState, battleState.priorityPlayerId);
+  await ServerGameService.declareDefense(battleState, 'P1', defender.gamecardId);
+  if (battleState.phase !== 'BATTLE_FREE' || !battleLeader.inAllianceGroup || !ally.inAllianceGroup ||
+      battleState.battleState?.defender !== defender.gamecardId) {
+    return fail(name, 'expected alliance battle against the declared defender');
   }
+  (battleLeader as any).isAttacking = true;
+  (defender as any).isDefending = true;
+  const bladeIndex = defender.effects?.findIndex(effect => effect.id === '102070371_self_cost_put_soul_devour') ?? -1;
+  await ServerGameService.activateEffect(battleState, 'P1', defender.gamecardId, bladeIndex);
+  await ServerGameService.passConfrontation(battleState, battleState.priorityPlayerId);
+  if (battleState.pendingQuery?.context?.effectId !== '102070371_self_cost_put_soul_devour') {
+    return fail(name, 'expected defender recruit query');
+  }
+  await answerPendingQuery(battleState, 'P1', [recruit.gamecardId]);
   const battleCleared =
+    battleState.players.P1.grave.some((card: Card) => card.gamecardId === defender.gamecardId) &&
+    battleState.players.P1.unitZone.some((card: Card | null) => card?.gamecardId === recruit.gamecardId) &&
     battleState.phase === 'MAIN' &&
     !battleState.battleState &&
-    !battleLeader.inAllianceGroup &&
+    !battleLeader.inAllianceGroup && !ally.inAllianceGroup &&
     !(battleLeader as any).isAttacking &&
-    !(attackCost as any).isDefending;
+    !(defender as any).isDefending;
 
   return leaderPrompted && battleCleared
     ? pass(name, `leaderPrompted=${leaderPrompted}, battleCleared=${battleCleared}`)
-    : fail(name, `leaderPrompted=${leaderPrompted}, pending=${state.pendingQuery?.context?.effectId || 'none'}, phase=${battleState.phase}, battle=${!!battleState.battleState}, attacking=${!!(battleLeader as any).isAttacking}, defending=${!!(attackCost as any).isDefending}`);
+    : fail(name, `leaderPrompted=${leaderPrompted}, pending=${state.pendingQuery?.context?.effectId || 'none'}, phase=${battleState.phase}, battle=${!!battleState.battleState}, attacking=${!!(battleLeader as any).isAttacking}, defending=${!!(defender as any).isDefending}`);
 }
 
 async function testNormalBattleDestroyDoesNotCountAsInterruptedBattle(): Promise<ScenarioResult> {
@@ -2394,52 +2383,36 @@ async function testRedAsuraSacrificeAndHiyeOrder(): Promise<ScenarioResult> {
   });
   const ohIndex = ohAsura.effects?.findIndex(effect => effect.id === '102000372_oh_destroy_non_god') ?? -1;
   await ServerGameService.activateEffect(ohState, 'BOT', ohAsura.gamecardId, ohIndex, undefined, { resumeFromQuery: true });
-  if (ohState.pendingQuery?.callbackKey === 'ACTIVATE_COST_RESOLVE') {
-    await answerPendingQuery(ohState, 'BOT', [ohCost.gamecardId]);
-  }
-  await ServerGameService.resolveCounterStack(ohState);
-  if (ohState.pendingQuery?.context?.effectId === '102000372_oh_destroy_non_god') {
-    await answerPendingQuery(ohState, 'BOT', [ohTarget.gamecardId]);
-  }
+  expectTarget(ohState, ohAsura, '102000372_oh_destroy_non_god');
+  await answerPendingQuery(ohState, 'BOT', [ohTarget.gamecardId]);
+  if (ohState.pendingQuery?.callbackKey !== 'ACTIVATE_COST_RESOLVE') return fail(name, 'expected Asura discard');
+  await answerPendingQuery(ohState, 'BOT', [ohCost.gamecardId]);
+  await ServerGameService.passConfrontation(ohState, ohState.priorityPlayerId);
   const asuraOhDestroyed = ohState.players.P1.grave.some((card: Card) => card.gamecardId === ohTarget.gamecardId);
   const asuraOhDisabled = !!(ohAsura as any).data?.ohEffectDisabledUntilOwnStartUid;
 
-  const damageStory = cloneScriptCard(bt07R08 as Card, 'PLAY');
+  const damageStory = cloneScriptCard(bt07R08 as Card, 'HAND');
   const damageCost = testCard({ id: 'R08_DAMAGE_COST', color: 'RED', cardlocation: 'HAND' });
   const damageTarget = testCard({ id: 'R08_DAMAGE_TARGET', cardlocation: 'UNIT', damage: 1, baseDamage: 1 });
   const damageState = game({
-    hand: [damageCost],
-    playZone: [damageStory],
+    hand: [damageStory, damageCost],
     unitZone: [damageTarget, null, null, null, null, null],
   });
-  await damageStory.effects?.[0]?.execute?.(damageStory, damageState, damageState.players.BOT);
-  if (damageState.pendingQuery?.context?.step === 'MODE') {
-    await answerPendingQuery(damageState, 'BOT', [optionIdByValue(damageState, 'DAMAGE')]);
-  }
-  if (damageState.pendingQuery?.context?.step === 'DAMAGE_TARGET') {
-    await answerPendingQuery(damageState, 'BOT', [damageTarget.gamecardId]);
-  }
-  if (damageState.pendingQuery?.context?.step === 'DAMAGE_COST') {
-    await answerPendingQuery(damageState, 'BOT', [damageCost.gamecardId]);
-  }
+  await playModeWithDiscard(damageState, damageStory, 'DAMAGE', damageCost, damageTarget);
   const sacrificeDamage = damageTarget.damage === 3;
 
-  const retaliationStory = cloneScriptCard(bt07R08 as Card, 'PLAY', { gamecardId: 'R08_RETALIATION' });
+  const retaliationStory = cloneScriptCard(bt07R08 as Card, 'HAND', { gamecardId: 'R08_RETALIATION' });
   const retaliationCost = testCard({ id: 'R08_RET_COST', color: 'BLUE', cardlocation: 'HAND' });
   const victim = testCard({ id: 'R08_VICTIM', type: 'UNIT', cardlocation: 'UNIT' });
   const retaliationSource = testCard({ id: 'R08_SOURCE', type: 'UNIT', cardlocation: 'UNIT' });
   const retaliationState = game({
-    hand: [retaliationCost],
-    playZone: [retaliationStory],
+    hand: [retaliationStory, retaliationCost],
     unitZone: [victim, null, null, null, null, null],
     deck: deckCards(4, 'R08_DRAW'),
   }, {
     unitZone: [retaliationSource, null, null, null, null, null],
   });
-  await retaliationStory.effects?.[0]?.execute?.(retaliationStory, retaliationState, retaliationState.players.BOT);
-  if (retaliationState.pendingQuery?.context?.step === 'RETALIATION_COST') {
-    await answerPendingQuery(retaliationState, 'BOT', [retaliationCost.gamecardId]);
-  }
+  await playModeWithDiscard(retaliationState, retaliationStory, 'RETALIATION', retaliationCost);
   ServerGameService.moveCard(retaliationState, 'BOT', 'UNIT', 'BOT', 'EXILE', victim.gamecardId, {
     isEffect: true,
     effectSourcePlayerUid: 'P1',
@@ -2587,6 +2560,8 @@ async function testYellowGuardRawStoneAndStories(): Promise<ScenarioResult> {
     effectSourceCardId: reviveSource.gamecardId,
   });
   await confirmTrigger(guardState, 'BOT');
+  if (guardState.pendingQuery?.type !== 'SELECT_PAYMENT') return fail(name, 'expected guard payment');
+  await answerPendingQuery(guardState, 'BOT', [JSON.stringify({})]);
   if (guardState.pendingQuery?.context?.effectId === '105110382_opponent_grave_entry_recruit') {
     await answerPendingQuery(guardState, 'BOT', [recruit.gamecardId]);
   }
@@ -2711,21 +2686,22 @@ async function testYellowFortressBlueprintAnalysisAndImmortalStone(): Promise<Sc
   }, {
     unitZone: [opponentNonGodA, null, null, null, null, null],
     itemZone: [opponentNonGodB],
-  });
-  const blueprintEffect = fortressBlueprint.effects?.find(effect => effect.id === '305110061_end_fortress_blueprint');
-  await blueprintEffect?.execute?.(fortressBlueprint, blueprintState, blueprintState.players.BOT);
-  if (blueprintState.pendingQuery?.context?.effectId === '305110061_end_fortress_blueprint') {
-    await answerPendingQuery(blueprintState, 'BOT', [defenseEngine.gamecardId]);
-  }
+  }, { phase: 'END' });
+  EventEngine.dispatchEvent(blueprintState, { type: 'TURN_END' as any, playerUid: 'BOT' });
   await confirmTrigger(blueprintState, 'BOT');
-  if (blueprintState.pendingQuery?.context?.effectId === '105110386_blueprint_entry_destroy') {
-    if (blueprintState.pendingQuery.context.step === 'MODE') {
-      await answerPendingQuery(blueprintState, 'BOT', [optionIdByValue(blueprintState, 'DESTROY_OPPONENT_NON_GOD')]);
-    }
+  if (blueprintState.pendingQuery?.context?.effectId !== '305110061_end_fortress_blueprint') {
+    return fail(name, 'expected fortress blueprint recruit query');
   }
+  await answerPendingQuery(blueprintState, 'BOT', [defenseEngine.gamecardId]);
+  await confirmTrigger(blueprintState, 'BOT');
+  if (blueprintState.pendingQuery?.callbackKey !== 'DECLARE_EFFECT_TARGET_MODE') {
+    return fail(name, 'expected defense engine mode');
+  }
+  await answerPendingQuery(blueprintState, 'BOT', [optionIdByValue(blueprintState, 'DESTROY_OPPONENT_NON_GOD')]);
   EventEngine.recalculateContinuousEffects(blueprintState);
   const defenseOnField = blueprintState.players.BOT.unitZone.find((unit: Card | null) => unit?.gamecardId === defenseEngine.gamecardId) as Card | undefined;
   const blueprintResolved = !!defenseOnField &&
+    blueprintState.players.BOT.grave.some((card: Card) => card.gamecardId === fortressBlueprint.gamecardId) &&
     blueprintState.players.BOT.exile.filter((card: Card) => card.displayState === 'FRONT_FACEDOWN').length === 0 &&
     blueprintState.players.P1.grave.some((card: Card) => card.gamecardId === opponentNonGodA.gamecardId) &&
     blueprintState.players.P1.grave.some((card: Card) => card.gamecardId === opponentNonGodB.gamecardId) &&
@@ -2797,18 +2773,18 @@ async function testYellowFortressBlueprintAnalysisAndImmortalStone(): Promise<Sc
     analysis.effects![analysisIndex],
     'ITEM'
   ).valid;
-  await analysis.effects?.[analysisIndex]?.cost?.(analysisState, analysisState.players.BOT, analysis);
-  await analysis.effects?.[analysisIndex]?.execute?.(analysis, analysisState, analysisState.players.BOT);
-  if (analysisState.pendingQuery?.context?.step === 'TARGET') {
-    await answerPendingQuery(analysisState, 'BOT', [graveTarget.gamecardId]);
-  }
-  if (analysisState.pendingQuery?.context?.step === 'SAME_NAME') {
-    await answerPendingQuery(analysisState, 'P1', [sameHand.gamecardId]);
-  }
+  await ServerGameService.activateEffect(analysisState, 'BOT', analysis.gamecardId, analysisIndex);
+  expectTarget(analysisState, analysis, '305000063_analyze_same_name');
+  await answerPendingQuery(analysisState, 'BOT', [graveTarget.gamecardId]);
+  await ServerGameService.passConfrontation(analysisState, analysisState.priorityPlayerId);
+  if (analysisState.pendingQuery?.context?.step !== 'SAME_NAME') return fail(name, 'expected same-name choice');
+  await answerPendingQuery(analysisState, 'P1', [sameHand.gamecardId]);
+  // 主动分析仅放逐顶牌，入场触发才放逐两张。
   const analysisResolved = analysis.isExhausted &&
     analysisCanActivateAtTotalTwo &&
     analysisState.players.BOT.exile.some((card: Card) => card.gamecardId === analysisTop.gamecardId && card.displayState === 'FRONT_FACEDOWN') &&
-    analysisState.players.BOT.exile.some((card: Card) => card.gamecardId === analysisSecond.gamecardId && card.displayState === 'FRONT_FACEDOWN') &&
+    analysisState.players.BOT.exile.length === 1 &&
+    analysisState.players.BOT.deck.length === 1 && analysisState.players.BOT.deck[0].gamecardId === analysisSecond.gamecardId &&
     analysisState.players.P1.grave.some((card: Card) => card.gamecardId === sameHand.gamecardId);
 
   const enterAnalysis = cloneScriptCard(bt07Y10 as Card, 'ITEM');
@@ -2827,6 +2803,7 @@ async function testYellowFortressBlueprintAnalysisAndImmortalStone(): Promise<Sc
   });
   await ServerGameService.checkTriggeredEffects(enterState);
   const enterMandatoryResolved =
+    enterState.players.BOT.exile.length === 2 && enterState.players.BOT.deck.length === 0 &&
     enterState.pendingQuery?.callbackKey !== 'TRIGGER_CHOICE' &&
     enterState.players.BOT.exile.some((card: Card) => card.gamecardId === enterTop.gamecardId && card.displayState === 'FRONT_FACEDOWN') &&
     enterState.players.BOT.exile.some((card: Card) => card.gamecardId === enterSecond.gamecardId && card.displayState === 'FRONT_FACEDOWN');

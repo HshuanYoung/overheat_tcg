@@ -1164,6 +1164,8 @@ export const ServerGameService = {
           onQueryResolve: originalEffect.onQueryResolve,
           onCostResolve: originalEffect.onCostResolve,
           resolve: originalEffect.resolve,
+          // JSON also strips candidate filters and mode conditions nested in targetSpec.
+          targetSpec: originalEffect.targetSpec,
           applyContinuous: originalEffect.applyContinuous,
           removeContinuous: originalEffect.removeContinuous,
           wealthValue: originalEffect.wealthValue ?? runtimeEffect?.wealthValue,
@@ -11651,9 +11653,10 @@ export const ServerGameService = {
 
   // Helper: Assign unique gamecardId to all cards in a deck
   assignGameCardIds(deck: Card[]): Card[] {
-    return deck.map((card, index) => ({
+    return deck.map(card => ({
       ...card,
-      gamecardId: `${card.id}_${index}_${Math.random().toString(36).substring(2, 7)}`
+      // Instance IDs remain visible for animations even while the card is face down.
+      gamecardId: crypto.randomUUID()
     }));
   },
 

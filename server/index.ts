@@ -30,6 +30,7 @@ import { getHardAiOpeningCardIds, ServerGameService } from './ServerGameService'
 import { PlayerState, Card, GAME_TIMEOUTS, GameState, BattleLogEntry, SandboxFile, SandboxPlayerKey, SandboxPlayerSetup, SandboxCardSetup, GamePhase, TriggerLocation } from '../src/types/game';
 import { EventEngine } from '../src/services/EventEngine';
 import { addBattleLog, battleLogText, normalizeBattleLogs } from '../src/lib/battleLog';
+import { canReceiveGameState, gameViewForViewer, restoreQuerySelections } from './gameView';
 import { clearBattlefieldState, shouldClearBattlefieldStateOnMove } from '../src/lib/cardState';
 import fs from 'fs';
 import path from 'path';
@@ -1597,8 +1598,21 @@ type SyncStateOptions = {
     persist?: boolean;
 };
 
-function cloneStateForEmit(gameState: any) {
+function cloneStateForEmit(gameState: GameState): GameState {
     return JSON.parse(JSON.stringify(gameState));
+}
+
+function sendGameViews(gameId: string, gameState: GameState) {
+    const members = io.sockets.adapter.rooms.get(gameId);
+    if (!members?.size) return;
+    const snapshot = cloneStateForEmit(gameState);
+    for (const socketId of members) {
+        const recipient = io.sockets.sockets.get(socketId);
+        const uid = (recipient as any)?.user?.userId?.toString();
+        if (!recipient || !uid) continue;
+        const view = gameViewForViewer(snapshot, uid);
+        if (view) recipient.emit('gameStateUpdate', view);
+    }
 }
 
 async function syncAndSaveState(gameId: string, gameState: any, options: SyncStateOptions = {}) {
@@ -1633,12 +1647,9 @@ async function syncAndSaveState(gameId: string, gameState: any, options: SyncSta
         lastSyncedLogIndex.set(gameId, history.length);
     }
 
-    // 3. Emit full state to clients (they need logs for display)
+    // 3. Only the server and persistence layer retain the complete state.
     const emitStart = process.hrtime.bigint();
-    const emitState = cloneStateForEmit(gameState);
-    if (emitState.animationHint) {
-    }
-    io.to(gameId).emit('gameStateUpdate', emitState);
+    sendGameViews(gameId, gameState);
     timings.emitMs = elapsedMs(emitStart);
 
     if (options.persist === false) {
@@ -5077,13 +5088,6 @@ io.on('connection', (socket) => {
             return;
         }
 
-        socket.join(gameId);
-        // console.log(`[Socket] User ${userIdStr} attempting to join game ${gameId}`);
-        
-        // Remove from match results once joined
-        matchmakingResults.delete(userIdStr);
-
-
         try {
             await withGameLock(gameId, async () => {
                 const rows = await pool.query('SELECT state FROM games WHERE id = ?', [gameId]);
@@ -5105,13 +5109,17 @@ io.on('connection', (socket) => {
                 if (isBugCupGame && (gameState.playerIds || []).map((uid: any) => uid?.toString()).includes(userIdStr)) seat = 'player';
 
                 if (isFriendGame) {
+                    if (!gameState.participantIds.includes(userIdStr)) {
+                        socket.emit('error', '请先加入好友房间');
+                        return;
+                    }
                     try {
                         if (seat === 'spectator' || !(gameState.playerIds || []).includes(userIdStr)) {
                             setFriendSeat(gameState, userIdStr, seat);
+                            seat = gameState.spectatorIds.includes(userIdStr) ? 'spectator' : 'player';
                         }
                     } catch (err: any) {
                         socket.emit('error', err.message || '无法加入该席位');
-                        socket.emit('gameStateUpdate', cloneStateForEmit(gameState));
                         return;
                     }
                 }
@@ -5123,12 +5131,8 @@ io.on('connection', (socket) => {
                     }
                 }
 
-                const initializedPlayers = Object.keys(gameState.players);
-                // console.log(`[Socket] joinGame for ${userIdStr} in ${gameId}. Current players: ${initializedPlayers.join(',')}`);
-
-                // Initialize human player if they haven't been initialized yet
-                if (seat === 'player' && isSandboxGame && !gameState.playerIds.map((id: any) => id?.toString()).includes(userIdStr)) {
-                    socket.emit('error', '你不在该沙盒对局中');
+                if (!canReceiveGameState(gameState, userIdStr)) {
+                    socket.emit('error', '你不在该对局中');
                     return;
                 }
 
@@ -5214,8 +5218,14 @@ io.on('connection', (socket) => {
                     await syncAndSaveState(gameId, gameState);
                 }
 
-                // Always emit current state to the joining socket so they don't get stuck on "Syncing Battlefield"
-                socket.emit('gameStateUpdate', cloneStateForEmit(gameState));
+                // Reconnects can load snapshots saved before private hand logs were removed.
+                const snapshot = cloneStateForEmit(gameState);
+                normalizeBattleLogs(snapshot);
+                const view = gameViewForViewer(snapshot, userIdStr);
+                if (!view) return;
+                await socket.join(gameId);
+                matchmakingResults.delete(userIdStr);
+                socket.emit('gameStateUpdate', view);
             });
         } catch (err) {
             console.error('[Socket] joinGame exception:', err);
@@ -5448,7 +5458,8 @@ io.on('connection', (socket) => {
                     }
                 } else if (action === 'SUBMIT_QUERY_CHOICE') {
                     const { queryId, selections } = payload;
-                    await ServerGameService.handleQueryChoice(gameState, myUid, queryId, selections, syncCallback);
+                    const choices = restoreQuerySelections(gameState.pendingQuery, myUid, queryId, selections);
+                    await ServerGameService.handleQueryChoice(gameState, myUid, queryId, choices, syncCallback);
                 } else if (action === 'CONFIRM_SHENYI' || action === 'DECLINE_SHENYI') {
                     await advancePhase(gameState, gameId, myUid, socket, action);
                 } else if (action === 'MOVE_CARD') {

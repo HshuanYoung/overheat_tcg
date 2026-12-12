@@ -105,7 +105,9 @@ const cardEffects: CardEffect[] = [{
         gameState.logs.push(`[${instance.fullName}] ${card.fullName} 因同专用名已存在，改为送入墓地。`);
         continue;
       }
-      moveCard(gameState, entry.ownerUid, card, returnZone, instance, { targetIndex: entry.slotIndex });
+      const returned = moveCard(gameState, entry.ownerUid, card, returnZone, instance, { targetIndex: entry.slotIndex });
+      // 单位区满时移卡会改送墓地，保留移卡流程设置的竖置状态。
+      if (!returned) continue;
       if (returnZone === 'UNIT') card.isExhausted = true;
       card.displayState = 'FRONT_UPRIGHT';
     }

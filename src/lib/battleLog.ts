@@ -133,6 +133,9 @@ export function inferLogCategory(text?: string): BattleLogCategory {
 
 export function shouldKeepBattleLog(log: BattleLogEntry) {
   if (log.category === 'CHAT') return true;
+  // Older saved games may contain a hand passive in the shared log.
+  if (log.category === 'CONTINUOUS_EFFECT' && log.sourceCard?.zone === 'HAND') return false;
+  if (log.text.startsWith('[永续效果]') && log.text.includes('|手牌]')) return false;
   if (log.category === 'CONFRONTATION') return true;
   if (log.category === 'TRIGGERED_EFFECT') {
     return log.text.startsWith('【诱发效果】') || log.text === '诱发效果结算完成。';

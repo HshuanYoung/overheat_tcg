@@ -324,7 +324,88 @@ const testAlchemyBeastsArePlayerOngoingEffects = () => {
   assert((lost as any).data?.exileWhenLeavesFieldSourceCardId === crow.gamecardId, 'Crow Queen should mark opponent field cards for exile replacement');
 };
 
+const defenseGame = (strategy: PlayerState['confrontationStrategy'], defender?: Card) => {
+  const attacker = testCard({ cardlocation: 'UNIT', playedTurn: 1 });
+  const state = makeGame({
+    unitZone: [attacker, null, null, null, null, null],
+    confrontationStrategy: 'ON'
+  }, {
+    deck: [testCard(), testCard(), testCard()],
+    confrontationStrategy: strategy,
+    unitZone: [defender ?? null, null, null, null, null, null]
+  }, {
+    phase: 'DEFENSE_DECLARATION',
+    battleState: { attackers: [attacker.gamecardId], isAlliance: false, battleId: nextId('battle') }
+  });
+  // Keep the real attack and counter resolution path without waiting for animations.
+  Object.assign(state, { skipResolutionDelay: true });
+  return state;
+};
+
+const countDeclines = (state: GameState) => state.logs.filter(
+  entry => typeof entry !== 'string' && entry.metadata?.declinedDefense
+).length;
+
+const testAutomaticDefense = async () => {
+  for (const strategy of ['AUTO', 'OFF'] as const) {
+    const state = defenseGame(strategy);
+    const attacker = state.players.BOT.unitZone[0]!;
+    state.phase = 'MAIN';
+    state.battleState = undefined;
+    await ServerGameService.declareAttack(state, 'BOT', [attacker.gamecardId], false);
+    assert(String(state.phase) === 'COUNTERING', 'Attack should enter countering');
+    await ServerGameService.applyConfrontationStrategy(state);
+    assert(String(state.phase) === 'BATTLE_FREE', `${strategy}: unopposed attack should advance without a client request`);
+    await ServerGameService.applyConfrontationStrategy(state);
+    assert(countDeclines(state) === 1, `${strategy}: only one decline per attack`);
+    state.players.BOT.confrontationStrategy = 'OFF';
+    await ServerGameService.applyConfrontationStrategy(state);
+    await ServerGameService.applyConfrontationStrategy(state);
+    assert(!state.battleState && state.players.P1.deck.length === 2, `${strategy}: apply damage exactly once`);
+  }
+
+  for (const strategy of ['AUTO', 'OFF'] as const) {
+    const state = defenseGame(strategy, testCard({ cardlocation: 'UNIT' }));
+    await ServerGameService.applyConfrontationStrategy(state);
+    assert(state.phase === 'DEFENSE_DECLARATION' && !countDeclines(state), 'A legal defender keeps the choice');
+    state.players.P1.unitZone[0]!.isExhausted = true;
+    await ServerGameService.applyConfrontationStrategy(state);
+    assert(countDeclines(state) === 1, 'An exhausted unit cannot defend');
+  }
+
+  const manual = defenseGame('ON');
+  await ServerGameService.applyConfrontationStrategy(manual);
+  assert(manual.phase === 'DEFENSE_DECLARATION' && !countDeclines(manual), 'ON must wait even on an empty field');
+  const id = manual.battleState!.battleId!;
+  assert(ServerGameService.isCurrentDefenseRequest(manual, 'P1', id), 'The defending player can respond to this battle');
+  assert(!ServerGameService.isCurrentDefenseRequest(manual, 'BOT', id), 'The attacker cannot answer for the defender');
+  await ServerGameService.declareDefense(manual, 'P1');
+  assert(countDeclines(manual) === 1, 'Manual decline must remain available');
+  assert(!ServerGameService.isCurrentDefenseRequest(manual, 'P1', id), 'Late duplicate must be ignored');
+
+  const next = defenseGame('ON');
+  assert(!ServerGameService.isCurrentDefenseRequest(next, 'P1', id), 'A previous reply cannot skip another attack this turn');
+  next.gameStatus = 2;
+  assert(!ServerGameService.isCurrentDefenseRequest(next, 'P1', next.battleState!.battleId), 'Never respond after game over');
+  next.players.P1.confrontationStrategy = 'AUTO';
+  await ServerGameService.applyConfrontationStrategy(next);
+  assert(!countDeclines(next), 'Do not automatically defend after game over');
+
+  const paused = defenseGame('AUTO');
+  paused.pendingQuery = { id: 'choice' } as GameState['pendingQuery'];
+  await ServerGameService.applyConfrontationStrategy(paused);
+  assert(!countDeclines(paused), 'Never skip a pending choice');
+  paused.pendingQuery = undefined;
+  paused.isResolvingStack = true;
+  await ServerGameService.applyConfrontationStrategy(paused);
+  assert(!countDeclines(paused), 'Never skip while resolving a stack');
+  paused.isResolvingStack = false;
+  await ServerGameService.applyConfrontationStrategy(paused);
+  assert(countDeclines(paused) === 1, 'A resumed defense must progress without a new client action');
+};
+
 const run = async () => {
+  await testAutomaticDefense();
   testThunderPriestDiscount();
   testErosionChoiceLogsCardNames();
   await testFinalizeBattleAfterPendingQueryClearsMarkers();

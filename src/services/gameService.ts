@@ -293,8 +293,8 @@ export const GameService = {
     socket.emit('gameAction', { gameId, action: 'ATTACK', payload: { attackerIds, isAlliance, targetId, skipDefense } });
   },
 
-  async declareDefense(gameId: string, playerId: string, defenderId?: string) {
-    socket.emit('gameAction', { gameId, action: 'DEFEND', payload: { defenderId } });
+  async declareDefense(gameId: string, playerId: string, defenderId?: string, battleId?: string) {
+    socket.emit('gameAction', { gameId, action: 'DEFEND', payload: { defenderId, battleId } });
   },
 
   async passConfrontation(gameId: string) {

@@ -1862,6 +1862,19 @@ setInterval(async () => {
                     activePlayerUid = getActiveTimerPlayerUid(gameState);
                 }
 
+                // Recover an unresolved defense saved before a reconnect or deployment.
+                // A real choice (ON or a legal defender) must still use the normal timer.
+                if (gameState.phase === 'DEFENSE_DECLARATION') {
+                    await ServerGameService.applyConfrontationStrategy(gameState, async (state) => {
+                        await syncGameStateForCallback(gameId, state, 'timer:defense');
+                    });
+                    if (gameState.phase !== 'DEFENSE_DECLARATION') {
+                        await syncAndSaveState(gameId, gameState, { source: 'defenseResume' });
+                        triggerBotIfNeeded(gameState, gameId);
+                        return;
+                    }
+                }
+
                 if (activePlayerUid && gameState.players[activePlayerUid]) {
                     const player = gameState.players[activePlayerUid];
                     const runtimeRemaining = getRuntimeTimedState(gameState, now)[activePlayerUid]?.timeRemaining ?? player.timeRemaining;
@@ -5399,8 +5412,9 @@ io.on('connection', (socket) => {
                     const { attackerIds, isAlliance, targetId, skipDefense } = payload;
                     await ServerGameService.declareAttack(gameState, myUid, attackerIds, isAlliance, targetId, skipDefense, syncCallback);
                 } else if (action === 'DEFEND') {
-                    const { defenderId } = payload;
-                    await ServerGameService.declareDefense(gameState, myUid, defenderId);
+                    // Ignore late replies before charging time or advancing a different battle.
+                    if (!ServerGameService.isCurrentDefenseRequest(gameState, myUid, payload?.battleId)) return;
+                    await ServerGameService.declareDefense(gameState, myUid, payload?.defenderId);
                 } else if (action === 'RESOLVE_DAMAGE') {
                     await ServerGameService.resolveDamage(gameState);
                 } else if (action === 'EROSION_CHOICE') {
@@ -5453,9 +5467,6 @@ io.on('connection', (socket) => {
                             await ServerGameService.checkTriggeredEffects(gameState);
                         }
                         if (!gameState.pendingQuery) {
-                            await ServerGameService.applyDefenseStrategy(gameState, syncCallback);
-                        }
-                        if (!gameState.pendingQuery) {
                             await ServerGameService.applyConfrontationStrategy(gameState, syncCallback);
                         }
                         actionTimings.executeActionMs = elapsedMs(executeStart);
@@ -5481,18 +5492,12 @@ io.on('connection', (socket) => {
 
                 const postActionStart = process.hrtime.bigint();
                 if (!gameState.pendingQuery) {
-                    await ServerGameService.applyDefenseStrategy(gameState, syncCallback);
-                }
-                if (!gameState.pendingQuery) {
                     await ServerGameService.applyConfrontationStrategy(gameState, syncCallback);
                 }
 
                 // Ensure any dangling triggers are checked before saving state (Skip if game is over)
                 if (gameState.gameStatus !== 2 && !gameState.pendingQuery) {
                     await ServerGameService.checkTriggeredEffects(gameState);
-                    if (!gameState.pendingQuery) {
-                        await ServerGameService.applyDefenseStrategy(gameState, syncCallback);
-                    }
                     if (!gameState.pendingQuery) {
                         await ServerGameService.applyConfrontationStrategy(gameState, syncCallback);
                     }

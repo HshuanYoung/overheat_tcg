@@ -609,7 +609,7 @@ export const BattleField: React.FC = () => {
   const isDebugEnabled = !!game?.debugMode?.enabled && !!myUid && game.debugMode.controllerUid === myUid.toString();
   const isDebugIdle = !!game && !game.pendingQuery && !game.isResolvingStack && !game.currentProcessingItem;
   const handleToggleLogs = () => {
-    if (typeof window !== 'undefined' && window.matchMedia('(min-width: 768px)').matches) {
+    if (typeof window !== 'undefined' && window.matchMedia('(min-width: 80rem)').matches) {
       setShowLogSidebar(current => !current);
       return;
     }
@@ -948,17 +948,7 @@ export const BattleField: React.FC = () => {
     // OFF Strategy: Always auto-pass
     // AUTO Strategy: Auto-pass ONLY if no cards/effects available
     const shouldAutoPass = localStrategy === 'OFF' || (localStrategy === 'AUTO' && !canConfront);
-    const shouldAutoDeclineDefense =
-      (localStrategy === 'OFF' || localStrategy === 'AUTO') &&
-      game.phase === 'DEFENSE_DECLARATION' &&
-      !me.isTurn &&
-      !me.unitZone.some(unit => canCardDefendInCurrentBattle(unit, game));
-
-    if (shouldAutoDeclineDefense) {
-      handleDeclareDefense(undefined);
-      return;
-    }
-
+    // Empty-field defense is resolved by the server, including during bot turns.
     if (shouldAutoPass) {
       if (game.phase === 'COUNTERING' && game.priorityPlayerId === myUid) {
         handleResolve();
@@ -1978,9 +1968,9 @@ export const BattleField: React.FC = () => {
 
 
   const handleDeclareDefense = async (defenderId?: string) => {
-    if (!gameId) return;
+    if (!gameId || game?.phase !== 'DEFENSE_DECLARATION' || !game.battleState || me.isTurn) return;
     try {
-      await GameService.declareDefense(gameId, myUid, defenderId);
+      await GameService.declareDefense(gameId, myUid, defenderId, game.battleState.battleId);
       setSelectedDefender(null);
     } catch (error: any) {
       setLastError(error.message);
@@ -3564,7 +3554,7 @@ export const BattleField: React.FC = () => {
           </div>
         </div>
         {game && showLogSidebar && (
-          <div className="hidden md:block">
+          <div className="hidden xl:block">
             <BattleLogPanel
               game={game}
               onClose={() => setShowLogSidebar(false)}

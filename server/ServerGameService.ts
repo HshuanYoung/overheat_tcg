@@ -2485,6 +2485,12 @@ export const ServerGameService = {
   },
 
   async applyConfrontationStrategy(gameState: GameState, onUpdate?: (state: GameState) => Promise<void>) {
+    if (gameState.gameStatus === 2) return gameState;
+    // Socket actions, bot moves and animation resumes all run this strategy.
+    if (gameState.phase === 'DEFENSE_DECLARATION') {
+      await ServerGameService.applyDefenseStrategy(gameState, onUpdate);
+    }
+
     if (
       gameState.phase === 'BATTLE_FREE' &&
       gameState.battleState &&
@@ -2558,12 +2564,27 @@ export const ServerGameService = {
 
     if (strategy === 'AUTO' && hasAction) return gameState;
 
-    await ServerGameService.resolveCounterStack(gameState, onUpdate);
+    const resolved = await ServerGameService.resolveCounterStack(gameState, onUpdate);
+    // An ATTACK can open a new defense window as the last item resolves.
+    if (resolved?.phase === 'DEFENSE_DECLARATION') {
+      return ServerGameService.applyConfrontationStrategy(gameState, onUpdate);
+    }
     return gameState;
+  },
+
+  isCurrentDefenseRequest(gameState: GameState, playerId: string, battleId?: string) {
+    return gameState.gameStatus !== 2 &&
+      gameState.phase === 'DEFENSE_DECLARATION' &&
+      !!gameState.battleState &&
+      playerId === gameState.playerIds[gameState.currentTurnPlayer === 0 ? 1 : 0] &&
+      // Existing tabs opened before deployment do not send a battle ID.
+      (battleId === undefined || battleId === gameState.battleState.battleId);
   },
 
   async applyDefenseStrategy(gameState: GameState, onUpdate?: (state: GameState) => Promise<void>) {
     if (
+      gameState.gameStatus === 2 ||
+      !gameState.battleState ||
       gameState.phase !== 'DEFENSE_DECLARATION' ||
       gameState.pendingQuery ||
       gameState.isResolvingStack ||

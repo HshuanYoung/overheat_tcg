@@ -1,8 +1,13 @@
 import defaultCardBackUrl from '../../assets/card_bg/default_card_bg.jpg';
-import cardBack1Url from '../../assets/card_bg/card_bg_1.jpg';
-import cardBack2Url from '../../assets/card_bg/card_bg_2.jpg';
-import cardBack3Url from '../../assets/card_bg/card_bg_3.jpg';
-import cardBack4Url from '../../assets/card_bg/card_bg_4.jpg';
+
+// Deployments can mount the optional artwork separately from the Git checkout.
+const cardBackImages = import.meta.glob<string>('../../assets/card_bg/card_bg_[1-4].jpg', {
+  eager: true, query: '?url', import: 'default'
+});
+const cardBackUrl = (number: number) => {
+  const path = `/assets/card_bg/card_bg_${number}.jpg`;
+  return cardBackImages[`../..${path}`] ?? path;
+};
 
 export const RAY_CARDS = [
   { id: 'fav_card', name: '默认雷亚卡', url: '/assets/fav_card/fav_card.jpg' },
@@ -15,10 +20,10 @@ export const RAY_CARDS = [
 
 export const CARD_BACKS = [
   { id: 'default', name: '经典', url: defaultCardBackUrl },
-  { id: 'back_1', name: '萨拉拉', url: cardBack1Url },
-  { id: 'back_2', name: '小天使', url: cardBack2Url },
-  { id: 'back_3', name: '真理', url: cardBack3Url },
-  { id: 'back_4', name: '万圣节', url: cardBack4Url },
+  { id: 'back_1', name: '萨拉拉', url: cardBackUrl(1) },
+  { id: 'back_2', name: '小天使', url: cardBackUrl(2) },
+  { id: 'back_3', name: '真理', url: cardBackUrl(3) },
+  { id: 'back_4', name: '万圣节', url: cardBackUrl(4) },
 ];
 
 export const DEFAULT_CARD_BACK_URL = defaultCardBackUrl;

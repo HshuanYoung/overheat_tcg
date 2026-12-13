@@ -13,8 +13,8 @@ $tools = "$root\build\p1-godot"
 $game = "$PSScriptRoot\godot"
 $editor = "$tools\standalone\Godot_v4.5.1-stable_win64_console.exe"
 $settings = "$tools\standalone\editor_data\editor_settings-4.5.tres"
-$out = "$tools\out-p4"
-$reports = "$root\reports\P4"
+$out = "$tools\out-p4-cloud"
+$reports = "$root\reports\P4-cloud"
 $utf8 = [Text.UTF8Encoding]::new($false)
 if (-not (Test-Path "$tools\standalone\_sc_")) { throw 'Use a self-contained editor only' }
 if (-not $SkipBuild) {
@@ -97,6 +97,11 @@ try {
     if (-not (Select-String -Path "$tools\verify-full.log" -Pattern 'FULL UI passed' -Quiet)) {
         throw "Full-library UI checks incomplete. See $tools\verify-full.log"
     }
+    $cloudTest = [IO.Path]::GetFullPath("$PSScriptRoot\verify_cloud.gd")
+    Invoke-TrainingEditor 'verify-cloud' @('--script',$cloudTest,'--quit-after','3000')
+    if (-not (Select-String -Path "$tools\verify-cloud.log" -Pattern 'CLOUD MOCK passed' -Quiet)) {
+        throw "Sign-in checks incomplete. See $tools\verify-cloud.log"
+    }
     if ($Capture) {
         $editorArgs = @('--path', ('"' + $game + '"'), '--windowed', '--resolution', '1280x720',
             '--position', '-2600,20', '--script', 'res://verify_duel.gd', '--quit-after', '6000', '--', '--capture')
@@ -120,12 +125,12 @@ try {
     }
     Copy-Item -LiteralPath "$game\NOTICES.txt" -Destination "$out\Windows\NOTICES.txt"
     $files = 'Overheat.exe', 'liboverheat.dll', 'NOTICES.txt' | ForEach-Object { "$out\Windows\$_" }
-    Compress-Archive -LiteralPath $files -DestinationPath "$reports\Overheat-P4-Windows.zip" -Force
-    Get-FileHash -Algorithm SHA256 -LiteralPath "$reports\Overheat-P4-Windows.zip"
+    Compress-Archive -LiteralPath $files -DestinationPath "$reports\Overheat-P4-cloud-Windows.zip" -Force
+    Get-FileHash -Algorithm SHA256 -LiteralPath "$reports\Overheat-P4-cloud-Windows.zip"
     if (-not $WindowsOnly) {
         Invoke-TrainingEditor 'export-android' @('--export-debug', 'Android', "$out\Overheat.apk")
-        Copy-Item -LiteralPath "$out\Overheat.apk" -Destination "$reports\Overheat-P4-Android.apk"
-        Get-FileHash -Algorithm SHA256 -LiteralPath "$reports\Overheat-P4-Android.apk"
+        Copy-Item -LiteralPath "$out\Overheat.apk" -Destination "$reports\Overheat-P4-cloud-Android.apk"
+        Get-FileHash -Algorithm SHA256 -LiteralPath "$reports\Overheat-P4-cloud-Android.apk"
     }
 } finally {
     foreach ($key in $previous.Keys) {

@@ -1,6 +1,7 @@
 extends Node
 
 const Host := preload("res://online_host.gd")
+const Cloud := preload("res://cloud_auth.gd")
 const DEVICE_FILE := "user://p4-device"
 signal changed
 signal board_ready
@@ -8,6 +9,8 @@ signal ended
 signal problem(text: String)
 
 var codec: Object
+var cloud := Cloud.new()
+var _ticket := ""
 var socket: WebSocketPeer
 var address := "ws://10.0.2.2:19771" if OS.has_feature("android") else "ws://127.0.0.1:19771"
 var identity := ""
@@ -28,6 +31,10 @@ var _owner: Host
 
 func _ready() -> void:
 	codec = ClassDB.instantiate("OverheatFullSession")
+	add_child(cloud)
+	cloud.authorized.connect(_cloud_ready)
+	cloud.failed.connect(_lost)
+	cloud.signed_out.connect(_signed_out)
 
 func _device_id() -> String:
 	if device:
@@ -63,7 +70,7 @@ static func valid_address(url: String) -> bool:
 		octet[0]=="172" and int(octet[1]) >= 16 and int(octet[1]) <= 31)
 
 func login() -> void:
-	if socket:
+	if socket or stage!="login" or cloud.has_session():
 		return
 	if not valid_address(address):
 		_problem("请填写本机或局域网 ws 地址，远程连接请使用 wss。")
@@ -75,11 +82,38 @@ func login() -> void:
 	if not device or not codec.has_method("pack_version"):
 		_problem("无法读取设备标识或规则版本，请检查安装文件。")
 		return
+	_open_wire(address)
+
+func account_login(username: String, password: String) -> void:
+	if socket or stage!="login":
+		return
+	if not cloud.has_session() and (not username or not password):
+		_problem("请输入备用站测试账号和密码。")
+		return
+	device = _device_id()
+	if not device or not codec.has_method("pack_version"):
+		_problem("无法读取设备标识或规则版本，请检查安装文件。")
+		return
+	identity = ""
+	feedback = ""
+	_stage("requesting")
+	if cloud.has_session():
+		cloud.refresh(device)
+	else:
+		cloud.login(username,password,device)
+
+func _cloud_ready(ticket: String) -> void:
+	if stage != "requesting":
+		return
+	_ticket = ticket
+	_open_wire(Cloud.BATTLE)
+
+func _open_wire(endpoint: String) -> void:
 	socket = WebSocketPeer.new()
 	socket.inbound_buffer_size = 16 * 1024 * 1024
 	socket.outbound_buffer_size = 8 * 1024 * 1024
 	socket.heartbeat_interval = 8.0
-	if socket.connect_to_url(address) != OK:
+	if socket.connect_to_url(endpoint,TLSOptions.client() if endpoint.begins_with("wss://") else null) != OK:
 		_lost("连接失败，请检查服务器地址。")
 		return
 	feedback = ""
@@ -110,14 +144,32 @@ func _lost(text: String, forget := false) -> void:
 	_forget_match()
 	listings = []
 	user = ""
+	_ticket = ""
 	if forget:
 		identity = ""
+		cloud.forget()
 	feedback = text
 	_deadline = 0
 	_stage("login")
 
 func logout() -> void:
-	_lost("",true)
+	if stage=="signing_out":
+		return
+	if not cloud.has_session():
+		_lost("",true)
+		return
+	if socket:
+		socket.close()
+		socket = null
+	_forget_match()
+	user = ""
+	_ticket = ""
+	feedback = ""
+	_stage("signing_out")
+	cloud.logout(device)
+
+func _signed_out(confirmed: bool) -> void:
+	_lost("" if confirmed else "已清除本机凭据，备用站未确认退出。",true)
 
 func _exit_tree() -> void:
 	if socket:
@@ -134,6 +186,12 @@ func _send(text: String) -> bool:
 func send(data: Dictionary) -> bool:
 	return _send(JSON.stringify(data))
 
+func _authenticate() -> void:
+	var token := _ticket if cloud.has_session() else identity
+	_ticket = ""
+	_stage("authenticating")
+	send({"op":"login","token":token,"device":device,"pack":codec.pack_version()})
+
 func _process(_delta: float) -> void:
 	if _thread and not _thread.is_alive():
 		var reply: String = _thread.wait_to_finish()
@@ -146,8 +204,8 @@ func _process(_delta: float) -> void:
 	socket.poll()
 	var ready := socket.get_ready_state()
 	if ready == WebSocketPeer.STATE_OPEN and stage=="connecting":
-		_stage("authenticating")
-		if not send({"op":"login","token":identity,"device":device,"pack":codec.pack_version()}):
+		_authenticate()
+		if not socket:
 			return
 	while socket and socket.get_available_packet_count():
 		var packet: Variant = JSON.parse_string(socket.get_packet().get_string_from_utf8())
@@ -162,13 +220,13 @@ func _process(_delta: float) -> void:
 		# in the same poll. The server also identifies these cases in Close.
 		var reason := socket.get_close_reason()
 		if reason=="KICKED" or (reason=="session ended" and user):
-			_lost("此身份已在其他设备登录。请重新输入令牌。",true)
+			_lost("此身份已在其他设备登录，请重新登录。",true)
 		elif reason=="PACK":
 			_lost("本机规则与服务器不一致，请更新客户端。",true)
 		elif reason=="ORIGINAL_DEVICE":
 			_lost("好友对局仅支持原设备重连。",true)
 		elif reason in ["AUTH","DEVICE","session ended"]:
-			_lost("登录失败，请检查令牌、规则版本和设备。",true)
+			_lost("对战凭据已失效，请重新连接。" if cloud.has_session() else "登录失败，请检查令牌、规则版本和设备。",not cloud.has_session())
 		else:
 			_lost("连接已断开，使用原测试身份重新连接可恢复未结束的对局。")
 	elif _deadline and Time.get_ticks_msec() > _deadline:
@@ -186,17 +244,23 @@ func _process(_delta: float) -> void:
 func _receive(message: Dictionary) -> void:
 	var op: String = message.get("op","")
 	if op == "kicked":
-		_lost("此身份已在其他设备登录。请重新输入令牌。",true)
+		_lost("此身份已在其他设备登录，请重新登录。",true)
 		return
 	if op == "error":
 		var text := str(message.get("message","操作未完成"))
 		if not user:
-			_lost(text,true)
+			if cloud.has_session() and message.get("code")=="AUTH":
+				_lost("对战凭据已失效，请重新连接。")
+			else:
+				_lost(text,true)
 		else:
 			_deadline = 0
 			_problem(text)
 		return
 	if op == "welcome":
+		if cloud.has_session() and message.get("user") != cloud.account:
+			_lost("对战账号不一致，已停止连接。",true)
+			return
 		if message.pack != codec.pack_version():
 			_lost("本机规则与服务器不一致，请更新客户端。",true)
 			return

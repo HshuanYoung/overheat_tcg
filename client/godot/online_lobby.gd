@@ -16,6 +16,9 @@ var list_page := 0
 var status: Label
 var deck_field: LineEdit
 var token_field: LineEdit
+var name_field: LineEdit
+var password_field: LineEdit
+var cloud_mode := true
 var room_field: LineEdit
 var managing := false
 var _countdown: Label
@@ -53,6 +56,9 @@ func back() -> void:
 		return
 	match link.stage:
 		"login":
+			if link.cloud.has_session():
+				link.logout()
+				return
 			link.identity = ""
 			hide()
 			UI.clear(self)
@@ -79,7 +85,8 @@ func _input_box(box: Rect2, text: String, hint: String, update: Callable, limit:
 	edit.secret = secret
 	edit.text = text
 	edit.clear_button_enabled = true
-	edit.text_changed.connect(update)
+	if update.is_valid():
+		edit.text_changed.connect(update)
 	UI.place(self,edit,box)
 	return edit
 
@@ -99,26 +106,83 @@ func _screen() -> void:
 	UI.panel(self,UI.SCREEN.grow(4),Color("061420f8"))
 	UI.picture(self,preload("res://mark.svg"),Rect2(54,31,53,53))
 	UI.text(self,"联机对战",Rect2(127,21,245,73),40,UI.ICE,true)
-	var subtitle := "局域网测试" if not link.user else "已连接   /   " + link.user
+	var subtitle := "备用站测试" if cloud_mode else "本机测试"
+	if link.user:
+		subtitle += "    /    " + link.user
 	UI.text(self,subtitle,Rect2(376,24,612,71),23,UI.GREEN,true)
 	var exit_label := "退出登录" if link.user else ("首页" if link.stage=="login" else "取消连接")
+	if link.stage=="login" and link.cloud.has_session():
+		exit_label="退出登录"
 	if link.stage == "queued":
 		exit_label = "取消匹配"
 	if link.stage == "room":
 		exit_label = "离开房间"
 	var back_button := UI.button(self,exit_label,Rect2(1332,27,202,63),back)
+	if link.stage=="signing_out":
+		back_button.hide()
 	if link.stage == "room" and int(link.room.seat) < 2 and link.room.state != "waiting":
 		back_button.hide()
 	status = UI.text(self,"",Rect2(67,791,1470,81),24,UI.PALE,false,true)
 	match link.stage:
-		"login","connecting","authenticating": _login()
+		"login","requesting","connecting","authenticating","signing_out": _login()
 		"lobby": _lobby()
 		"queued": _queue()
 		"room": _room()
 
 func _login() -> void:
 	UI.panel(self,Rect2(62,133,985,598),UI.INK,UI.LINE,23)
-	UI.text(self,"连接测试服务器",Rect2(107,181,830,78),38,UI.ICE,true)
+	var locked := link.stage!="login" or link.cloud.has_session()
+	for i in range(2):
+		var active := cloud_mode == (i==0)
+		var action := UI.button(self,"备用站账号" if i==0 else "本机测试",Rect2(107+455*i,173,437,72),
+			_switch_login.bind(i==0),UI.GREEN if active else Color.TRANSPARENT,26)
+		action.disabled = locked and not active
+	UI.picture(self,UI.art("103090327"),Rect2(1123,125,359,497))
+	if cloud_mode:
+		_cloud_login()
+	else:
+		_local_login()
+	if link.feedback:
+		_error(link.feedback)
+
+func _switch_login(value: bool) -> void:
+	if cloud_mode==value or link.stage!="login" or link.cloud.has_session():
+		return
+	cloud_mode = value
+	link.identity = ""
+	link.feedback = ""
+	_screen()
+
+func _cloud_login() -> void:
+	UI.text(self,"hsyoung.icu\n备用站测试环境",Rect2(1062,636,480,110),23,UI.ICE,true,true)
+	status.text = "请使用备用站测试账号。正式站账号暂不通用。"
+	if link.stage!="login" or link.cloud.has_session():
+		var tip := "登录状态已保留，可重新连接。" if link.cloud.has_session() else "正在验证备用站账号…"
+		if link.stage=="signing_out":
+			tip="正在退出登录…"
+		elif link.stage in ["connecting","authenticating","requesting"] and link.cloud.has_session():
+			tip="正在连接对战服务器…"
+		UI.text(self,tip,Rect2(109,321,886,130),31,UI.ICE,true,true)
+		if link.stage=="login":
+			UI.button(self,"重新连接",Rect2(107,565,892,84),link.account_login.bind("",""),UI.GOLD,30)
+		return
+	UI.text(self,"备用站测试账号",Rect2(109,272,840,45),22,UI.PALE)
+	name_field = _input_box(Rect2(107,318,892,70),"","请输入备用站用户名或邮箱",Callable(),255)
+	UI.text(self,"密码",Rect2(109,409,840,45),22,UI.PALE)
+	password_field = _input_box(Rect2(107,458,892,70),"","密码仅用于本次登录",Callable(),256,true)
+	password_field.virtual_keyboard_type = LineEdit.KEYBOARD_TYPE_PASSWORD
+	name_field.text_submitted.connect(func(_t): password_field.grab_focus())
+	password_field.text_submitted.connect(func(_t): _submit_login())
+	UI.button(self,"登录备用站",Rect2(107,592,892,84),_submit_login,UI.GOLD,30)
+
+func _submit_login() -> void:
+	var username := name_field.text.strip_edges()
+	var password := password_field.text
+	password_field.clear()
+	password_field.release_focus()
+	link.account_login(username,password)
+
+func _local_login() -> void:
 	UI.text(self,"服务地址",Rect2(109,275,840,45),22,UI.PALE)
 	var url := _input_box(Rect2(107,326,892,70),link.address,"ws://127.0.0.1:19771",func(t): link.address=t.strip_edges(),240)
 	UI.text(self,"测试令牌",Rect2(109,419,850,48),22,UI.PALE)
@@ -131,11 +195,8 @@ func _login() -> void:
 	token_field.text_submitted.connect(func(_t): link.login())
 	var label := "重新连接" if link.identity else "连接"
 	UI.button(self,"正在连接…" if busy else label,Rect2(107,597,892,84),link.login,UI.GOLD,30).disabled = busy
-	UI.picture(self,UI.art("103090327"),Rect2(1123,125,359,497))
 	UI.text(self,"使用原测试身份重新连接，\n可恢复尚未结束的对局。",Rect2(1062,635,480,112),23,UI.ICE,false,true)
 	status.text = "仅使用测试令牌。局域网 ws 连接未加密，请在可信网络测试。"
-	if link.feedback:
-		_error(link.feedback)
 
 func _deck(box: Rect2) -> void:
 	UI.text(self,"出战牌组",Rect2(box.position,Vector2(340,58)),29,UI.ICE,true)

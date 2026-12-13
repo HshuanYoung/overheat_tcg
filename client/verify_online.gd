@@ -37,7 +37,7 @@ func _shot(game, label: String) -> void:
 			g.hud.visible = g==game
 		await create_timer(.35).timeout
 		await RenderingServer.frame_post_draw
-		var path := ProjectSettings.globalize_path("res://../../reports/P4/verification/")
+		var path := ProjectSettings.globalize_path("res://../../reports/P4-cloud/verification/")
 		DirAccess.make_dir_recursive_absolute(path)
 		check(root.get_texture().get_image().save_png(path+"online-"+label+".png")==OK,"save "+label)
 
@@ -57,6 +57,7 @@ func _new(player: int):
 	root.add_child(g)
 	g.hud.visible=games.size()==1
 	_press(g.home,"联机对战   ↗")
+	_press(g.online,"本机测试")
 	var net=g.online.link
 	net.address=url
 	net.device=Crypto.new().generate_random_bytes(32).hex_encode()

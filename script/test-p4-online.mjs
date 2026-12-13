@@ -23,7 +23,8 @@ const devices = Object.fromEntries(accounts.map(user => [user,random()]));
 const scratch = mkdtempSync(join(tmpdir(),'overheat-room-'));
 const file = join(scratch,'tickets.json');
 writeFileSync(file, JSON.stringify(tickets), {mode:0o600});
-const server = spawn(exe('online'),['--port','0'], {env:{...process.env,OVERHEAT_TICKETS:file},windowsHide:true});
+const server = spawn(exe('online'),['--port','0'], {env:{...process.env,OVERHEAT_TICKETS:file,
+  OVERHEAT_TICKET_DIR:'',OVERHEAT_STATE_DIR:''},windowsHide:true});
 server.stderr.pipe(process.stderr);
 let url;
 const clients = new Set();

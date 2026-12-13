@@ -1,0 +1,26 @@
+[Unit]
+Description=Overheat P4 C++ battle service (staging)
+After=network.target
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/home/ubuntu/overheat-p4
+UMask=0077
+Environment=OVERHEAT_TICKET_DIR=/home/ubuntu/overheat-p4/tickets
+Environment=OVERHEAT_STATE_DIR=/home/ubuntu/overheat-p4/state
+Environment=OVERHEAT_MATCH_CAP=50
+ExecStart=/home/ubuntu/overheat-p4/overheat_online --bind 127.0.0.1 --port 19774
+Restart=on-failure
+RestartSec=4
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+ReadWritePaths=/home/ubuntu/overheat-p4/tickets /home/ubuntu/overheat-p4/state
+LimitCORE=0
+MemoryMax=1050M
+
+[Install]
+WantedBy=multi-user.target

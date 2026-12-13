@@ -171,7 +171,8 @@ async function finish(pair) {
 async function run() {
   writeFileSync(file,JSON.stringify(tickets),{mode:0o600});
   service=spawn(binary,['--bind','127.0.0.1','--port','0'],{
-    env:{...process.env,OVERHEAT_TICKETS:file},windowsHide:true,stdio:['ignore','pipe','inherit']
+    env:{...process.env,OVERHEAT_TICKETS:file,OVERHEAT_TICKET_DIR:'',OVERHEAT_STATE_DIR:''},
+    windowsHide:true,stdio:['ignore','pipe','inherit']
   });
   service.once('error',()=>fail('server launch failed'));
   service.once('exit',()=>{if (!stopping) fail('unexpected server exit');});

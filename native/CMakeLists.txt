@@ -103,7 +103,10 @@ if(PROJECT_IS_TOP_LEVEL)
                 "$<TARGET_FILE_DIR:overheat_online>" --pack "${CMAKE_CURRENT_BINARY_DIR}/full/pack_version.hpp")
             add_test(NAME p4_views COMMAND "${OVERHEAT_NODE}" --import tsx "${_test_dir}/test-p4-views.mts"
                 --lua "$<TARGET_FILE:overheat_full>")
-            set_tests_properties(p4_online p4_views PROPERTIES
+            add_test(NAME p4_restart COMMAND "${OVERHEAT_NODE}" "${_test_dir}/test-p4-restart.mjs"
+                "$<TARGET_FILE_DIR:overheat_online>")
+            set_tests_properties(p4_restart PROPERTIES ENVIRONMENT "OVERHEAT_MATCH_CAP=50")
+            set_tests_properties(p4_online p4_views p4_restart PROPERTIES
                 WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/.." TIMEOUT 180)
         endif()
     endif()

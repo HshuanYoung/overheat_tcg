@@ -1,6 +1,7 @@
 #include "rooms.hpp"
 #include "wire.hpp"
 #include "session_pool.hpp"
+#include "checkpoints.hpp"
 #include <overheat/full.hpp>
 
 #include <array>
@@ -29,6 +30,7 @@ struct User {
     DeckRefs deck;
     Json receipt;
     Millis window = 0;
+    Millis recent_until = 0;
     int count = 0;
 };
 
@@ -50,6 +52,7 @@ struct Room {
     std::size_t history_bytes = 0;
     Millis host_due = 0;
     bool restoring = false;
+    Epoch began = 0;
 
     int seat(const string& user) const {
         if (user == players[0]) return 0;
@@ -103,6 +106,8 @@ std::map<string,string> read_tickets() {
 } // namespace
 
 struct Rooms::State {
+    Checkpoints disk;
+    fs::path ticket_dir;
     std::map<string,string> tickets;
     std::map<Id,string> connections;
     std::map<string,User> users;
@@ -111,11 +116,28 @@ struct Rooms::State {
     std::random_device entropy;
     SessionPool pool;
     Millis now = 0;
+    Millis next_warm = 0;
+    std::size_t match_cap = 0;
     std::vector<Delivery> out;
 
-    explicit State(std::ostream* demo) {
+    explicit State(std::ostream* demo) : disk(demo != nullptr) {
         if (!demo) {
-            tickets = read_tickets();
+            if (const auto* raw = std::getenv("OVERHEAT_MATCH_CAP")) {
+                const string value(raw);
+                require(!value.empty() && value.size() <= 2 &&
+                        value.find_first_not_of("0123456789") == string::npos);
+                match_cap = std::stoul(value);
+                require(match_cap > 0 && match_cap <= 80);
+            }
+            ticket_dir = private_dir("OVERHEAT_TICKET_DIR");
+            if (ticket_dir.empty()) tickets = read_tickets();
+            if (disk.enabled()) {
+                now = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now().time_since_epoch()).count();
+                disk.load([this](const Json& data, Epoch pulse) { restore(data,pulse); });
+                // Pin interruption deadlines before accepting new connections.
+                for (const auto& [code,r] : rooms) checkpoint(r);
+            }
             return;
         }
         *demo << "Loopback only. Use a different test token for each client.\n";
@@ -126,6 +148,59 @@ struct Rooms::State {
                 token += "0123456789abcdef"[std::uniform_int_distribution<int>(0,15)(entropy)];
             if (!tickets.emplace(token,name).second) throw std::runtime_error("duplicate ticket");
             *demo << name << " " << token << '\n';
+        }
+    }
+
+    void checkpoint(const Room& r) {
+        if (!disk.enabled() || !r.started) return;
+        const Epoch wall = epoch();
+        Json deadlines = Json::object(), devices = Json::object();
+        for (const auto& [user,due] : r.missing) deadlines[user] = wall + (due - now);
+        for (const auto& p : r.players) devices[p] = users.at(p).device;
+        const bool owner_watches = r.spectators.count(r.owner) != 0;
+        if (owner_watches) devices[r.owner] = users.at(r.owner).device;
+        disk.save(r.code,{{"schema",1},{"room",r.code},{"pack",string(FullSession::pack_version())},
+            {"began",r.began},{"saved",wall},{"players",r.players},{"owner",r.owner},{"host",r.host},
+            {"match",r.match},{"open",r.open},{"listed",r.listed},{"ownerWatches",owner_watches},
+            {"revision",r.revision},{"actor",r.actor},{"devices",devices},{"missing",deadlines},
+            {"start",r.start},{"history",r.history}});
+    }
+    void restore(const Json& data, Epoch pulse) {
+        require(data.at("schema") == 1 && data.at("pack") == string(FullSession::pack_version()),
+                "PACK","未结束的对局需要原版本规则");
+        const auto code = str(data,"room",6);
+        auto& r = rooms[code];
+        r.code = code;
+        r.players = data.at("players").get<std::array<string,2>>();
+        r.owner = data.at("owner").get<string>();
+        r.host = data.at("host").get<string>();
+        r.match = data.at("match").get<bool>();
+        r.open = data.at("open").get<bool>();
+        r.listed = data.at("listed").get<bool>();
+        r.began = data.at("began").get<Epoch>();
+        r.started = r.restoring = true;
+        r.revision = integer(data.at("revision"));
+        r.actor = integer(data.at("actor"),0,1);
+        r.start = data.at("start");
+        r.history = data.at("history");
+        r.history_bytes = r.history.dump().size();
+        require(r.history.is_array() && r.start.at("op") == "start" && r.start.at("auto") == false);
+        require(r.players[0] != r.players[1] && (r.match ? r.host.empty() : r.seat(r.host) < 2));
+        if (data.at("ownerWatches").get<bool>()) r.spectators.insert(r.owner);
+        const auto wall = epoch();
+        const auto last_seen = std::max(pulse,data.at("saved").get<Epoch>());
+        for (const auto& p : r.members()) {
+            auto& u = users[p];
+            require(!p.empty() && u.room.empty());
+            u.room = r.code;
+            u.device = str(data.at("devices"),p.c_str(),128);
+            require(hex(u.device));
+            const int seat = r.seat(p);
+            if (seat == 2) continue;
+            u.deck = r.start.at(seat == 0 ? "deck" : "opponent").get<DeckRefs>();
+            require(validate_deck(u.deck) == DeckIssue::None);
+            const Epoch due = data.at("missing").value(p,last_seen + grace);
+            r.missing[p] = now + std::clamp<Epoch>(due-wall,0,grace);
         }
     }
 
@@ -171,6 +246,11 @@ struct Rooms::State {
         u.deck.clear();
     }
     void finish(Room& r, int winner, const string& reason) {
+        if (disk.enabled() && r.started) {
+            disk.finish(r.code,{{"schema",1},{"room",r.code},{"ended",epoch()},{"began",r.began},
+                {"players",r.players},{"match",r.match},{"winner",winner},{"reason",reason},
+                {"rated",false},{"revision",r.revision},{"pack",string(FullSession::pack_version())}});
+        }
         Json msg = {{"op","end"},{"room",r.code},{"winner",winner},{"reason",reason},{"rated",false}};
         for (const auto& name : r.members()) {
             msg["seat"] = r.seat(name);
@@ -205,6 +285,7 @@ struct Rooms::State {
         r.revision = revision;
         r.host_due = 0;
         r.restoring = false;
+        if (!done) checkpoint(r);
         if (refresh) status(r);
         for (const auto& name : r.members()) view(r,name);
         if (done) finish(r,winner,reason);
@@ -214,10 +295,14 @@ struct Rooms::State {
             auto result = r.resolving.get();
             r.engine = std::move(result.engine);
             if (result.views.empty()) {
-                if (!r.revision) finish(r,-1,"RULE_ERROR");
+                r.pending = nullptr;
+                if (!r.revision || r.restoring) finish(r,-1,"RULE_ERROR");
                 else tell(r.players[r.actor],error("ILLEGAL","操作不符合当前局面，请重新选择"));
                 return;
             }
+            if (r.restoring && r.revision)
+                require(result.views.at(0).at("revision") == r.revision &&
+                        result.views.at(0).at("rawActor") == r.actor && result.views.at(0).at("done") == false);
             publish(r,result.views);
         } catch (...) {
             finish(r,-1,"RULE_ERROR");
@@ -233,17 +318,19 @@ struct Rooms::State {
     }
     void begin(Room& r) {
         r.started = true;
+        r.began = epoch();
         Json init = {{"op","start"},{"auto",false},
             {"seed",std::uniform_int_distribution<int>(1,2147483646)(entropy)},
             {"order",std::uniform_int_distribution<int>(0,1)(entropy) ? "first" : "second"},
             {"deck",users.at(r.players[0]).deck},{"opponent",users.at(r.players[1]).deck}};
         r.start = std::move(init);
+        if (!r.match) r.host = r.seat(r.owner) == 2 ? r.players[0] : r.owner;
+        checkpoint(r);
         if (r.match) {
             status(r);
             try { r.resolving = pool.resolve(nullptr,r.start); }
             catch (...) { finish(r,-1,"RULE_ERROR"); }
         } else {
-            r.host = r.seat(r.owner) == 2 ? r.players[0] : r.owner;
             bootstrap(r);
         }
     }
@@ -251,12 +338,16 @@ struct Rooms::State {
     void login(Id id, const Json& request) {
         require(!connections.count(id),"LOGIN","此连接已经登录");
         const auto token = str(request,"token");
-        const auto found = tickets.find(token);
-        require(found != tickets.end(),"AUTH","测试令牌无效");
         require(str(request,"pack") == FullSession::pack_version(),"PACK","两端规则版本不一致");
         const string device = str(request,"device",128);
         require(hex(device),"DEVICE","设备标识无效");
-        const auto& name = found->second;
+        string name;
+        if (!ticket_dir.empty()) name = redeem(ticket_dir,token,device);
+        else {
+            const auto found = tickets.find(token);
+            require(found != tickets.end(),"AUTH","测试令牌无效");
+            name = found->second;
+        }
         auto& u = users[name];
         if (!u.room.empty()) {
             const auto& r = rooms.at(u.room);
@@ -277,10 +368,20 @@ struct Rooms::State {
         } else if (!u.room.empty()) {
             auto& r = rooms.at(u.room);
             r.missing.erase(name);
+            checkpoint(r);
+            // Rebuild a public VM lazily. Never allocate all inactive VMs
+            // in a burst after a restart on the two-core staging server.
+            if (r.match && r.restoring && !r.resolving.valid()) {
+                try { r.resolving = pool.resolve(nullptr,r.start,r.history); }
+                catch (...) { finish(r,-1,"RULE_ERROR"); return; }
+            }
             if (r.started && r.host == name) bootstrap(r);
             else { status(r); view(r,name); }
         } else if (waiting == name) tell(name,{{"op","queued"}});
-        else tell(name,{{"op","lobby"}});
+        else {
+            u.recent_until = now + 45000;
+            tell(name,{{"op","lobby"}});
+        }
     }
     void enter(Room& r, const string& name, bool watch) {
         if (watch) {
@@ -293,12 +394,15 @@ struct Rooms::State {
             slot = name;
         }
         users.at(name).room = r.code;
+        users.at(name).recent_until = 0;
         status(r);
         view(r,name);
     }
     void queue(const string& name, const Json& request) {
+        require(!match_cap || matches() < match_cap,"BUSY","对战席已满，请稍后重试");
         auto& user = users.at(name);
         user.deck = locked_deck(request);
+        user.recent_until = 0;
         if (waiting.empty()) {
             waiting = name;
             tell(name,{{"op","queued"}});
@@ -330,6 +434,7 @@ struct Rooms::State {
         if (seat == 2) r.spectators.erase(name);
         else r.players[seat].clear();
         release(name);
+        checkpoint(r);
         tell(name,{{"op","lobby"}});
         status(r);
     }
@@ -350,6 +455,7 @@ struct Rooms::State {
             remove(r,name);
         } else if (r.seat(name) < 2) {
             r.missing.emplace(name,now + grace);
+            checkpoint(r);
             if (r.host == name) {
                 r.host_due = 0;
                 r.pending = nullptr;
@@ -385,16 +491,16 @@ struct Rooms::State {
         require(r.seat(name) == r.actor,"TURN","还没轮到你操作");
         const auto command = action(req);
         require(command.at("revision") == r.revision,"STALE","操作已过期，请按最新局面操作");
+        if (r.history_bytes + command.dump().size() > history_limit) {
+            finish(r,-1,"RULE_ERROR");
+            return;
+        }
+        if (!r.match || disk.enabled()) r.pending = command;
         if (r.match) {
             try { r.resolving = pool.resolve(std::move(r.engine),command); }
             catch (...) { finish(r,-1,"RULE_ERROR"); }
             return;
         }
-        if (r.history_bytes + command.dump().size() > history_limit) {
-            finish(r,-1,"RULE_ERROR");
-            return;
-        }
-        r.pending = command;
         r.host_due = now + host_limit;
         tell(r.host,{{"op","host_act"},{"room",r.code},{"action",command}});
     }
@@ -481,8 +587,22 @@ struct Rooms::State {
             } else throw Rejected{"ACTIVE","正在对战，无法执行此操作"};
         }
     }
+    std::size_t matches() const {
+        return std::count_if(rooms.begin(),rooms.end(),[](const auto& entry) {return entry.second.match;});
+    }
     void expire(Millis time) {
+        if (disk.failed()) throw std::runtime_error("storage unavailable");
         now = std::max(now,time);
+        if (match_cap && now >= next_warm) {
+            next_warm = now + 250;
+            std::size_t lobby = 0;
+            for (const auto& [id,name] : connections) {
+                const auto& u = users.at(name);
+                if (u.room.empty() && u.recent_until > now) ++lobby;
+            }
+            pool.reserve(std::min(lobby/2,match_cap-std::min(matches(),match_cap)));
+        }
+        if (disk.enabled() && !rooms.empty()) disk.pulse(epoch());
         for (auto it = rooms.begin(); it != rooms.end();) {
             auto& room = (it++)->second;
             const auto deadline = room.deadline();
@@ -493,7 +613,10 @@ struct Rooms::State {
                 resolved(room);
         }
     }
-    std::vector<Delivery> collect() { return std::exchange(out,{}); }
+    std::vector<Delivery> collect() {
+        if (disk.failed()) throw std::runtime_error("storage unavailable");
+        return std::exchange(out,{});
+    }
 };
 
 Rooms::Rooms() : state_(std::make_unique<State>(nullptr)) {}

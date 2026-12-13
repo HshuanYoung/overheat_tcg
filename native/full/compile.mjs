@@ -306,5 +306,6 @@ for(const [key,code] of chunks) {
   if(testOnly)header+='#endif\n';
 }
 const digest=hash.digest('hex');
+writeFileSync(join(out,'pack_version.hpp'),'#pragma once\ninline constexpr char overheat_pack_version[] = "'+digest+'";\n');
 writeFileSync(join(out,'pack.inc'),header+'{ "@version", "PACK_VERSION=\\"'+digest+'\\"" },\n');
 console.log(cards.length+' cards / '+modules.size+' modules / '+digest);

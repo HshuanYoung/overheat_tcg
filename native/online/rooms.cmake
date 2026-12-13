@@ -1,0 +1,23 @@
+# Optional online service only. Offline clients have no transport dependencies.
+set(OVERHEAT_JSON_HEADER "${CMAKE_CURRENT_SOURCE_DIR}/../build/p4-deps/json.hpp" CACHE FILEPATH
+    "Optional offline copy of nlohmann/json v3.12.0 single header")
+set(_json_hash "aaf127c04cb31c406e5b04a63f1ae89369fccde6d8fa7cdda1ed4f32dfc5de63")
+set(_json_dir "${CMAKE_CURRENT_BINARY_DIR}/online-deps")
+file(MAKE_DIRECTORY "${_json_dir}")
+if(EXISTS "${OVERHEAT_JSON_HEADER}")
+    configure_file("${OVERHEAT_JSON_HEADER}" "${_json_dir}/json.hpp" COPYONLY)
+elseif(NOT EXISTS "${_json_dir}/json.hpp")
+    file(DOWNLOAD "https://raw.githubusercontent.com/nlohmann/json/v3.12.0/single_include/nlohmann/json.hpp"
+        "${_json_dir}/json.hpp" EXPECTED_HASH SHA256=${_json_hash} TLS_VERIFY ON)
+endif()
+file(SHA256 "${_json_dir}/json.hpp" _actual)
+if(NOT _actual STREQUAL _json_hash)
+    message(FATAL_ERROR "Incorrect nlohmann/json v3.12.0 checksum")
+endif()
+target_compile_definitions(overheat_core PRIVATE OVERHEAT_SERVER_CACHE)
+add_library(overheat_rooms STATIC online/rooms.cpp)
+target_include_directories(overheat_rooms PUBLIC online PRIVATE "${_json_dir}")
+target_link_libraries(overheat_rooms PUBLIC overheat_core)
+if(NOT MSVC)
+    target_compile_options(overheat_rooms PRIVATE -Wall -Wextra -Wpedantic)
+endif()

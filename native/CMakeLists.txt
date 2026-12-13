@@ -22,6 +22,7 @@ file(GLOB _rule_inputs CONFIGURE_DEPENDS
     ../server/ServerGameService.ts)
 set(_full_pack "${CMAKE_CURRENT_BINARY_DIR}/full/pack.inc")
 add_custom_command(OUTPUT "${_full_pack}"
+    BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/full/pack_version.hpp"
     COMMAND "${OVERHEAT_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/full/compile.mjs" "${CMAKE_CURRENT_BINARY_DIR}/full"
     DEPENDS ${_rule_inputs} VERBATIM)
 target_sources(overheat_core PRIVATE full/session.cpp "${_full_pack}")
@@ -37,9 +38,17 @@ else()
 endif()
 if(PROJECT_IS_TOP_LEVEL)
     enable_testing()
-    target_compile_definitions(overheat_core PRIVATE OVERHEAT_PROBE)
-    add_executable(overheat_full tests/full.cpp)
+    # Test probes must never be linked into the online adjudicator or a client.
+    add_executable(overheat_full tests/full.cpp full/session.cpp "${_full_pack}")
+    target_compile_definitions(overheat_full PRIVATE OVERHEAT_PROBE)
+    target_include_directories(overheat_full PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/full")
+    target_link_libraries(overheat_full PRIVATE overheat_full_libraries)
     target_link_libraries(overheat_full PRIVATE overheat_core)
+    option(OVERHEAT_ONLINE "Build the standalone C++ room service" OFF)
+    if(OVERHEAT_ONLINE)
+        include(online/rooms.cmake)
+        include(online/transport.cmake)
+    endif()
     add_executable(overheat_verify tests/verify.cpp)
     target_link_libraries(overheat_verify PRIVATE overheat_core overheat_lua)
     target_include_directories(overheat_verify PRIVATE src)
@@ -88,5 +97,14 @@ if(PROJECT_IS_TOP_LEVEL)
         add_test(NAME p3_support_replay COMMAND overheat_duel --support)
         add_test(NAME p3_support COMMAND overheat_support)
         add_test(NAME p3_share COMMAND overheat_share --self-test)
+        if(OVERHEAT_ONLINE)
+            set(_test_dir "${CMAKE_CURRENT_SOURCE_DIR}/../script")
+            add_test(NAME p4_online COMMAND "${OVERHEAT_NODE}" "${_test_dir}/test-p4-online.mjs"
+                "$<TARGET_FILE_DIR:overheat_online>" --pack "${CMAKE_CURRENT_BINARY_DIR}/full/pack_version.hpp")
+            add_test(NAME p4_views COMMAND "${OVERHEAT_NODE}" --import tsx "${_test_dir}/test-p4-views.mts"
+                --lua "$<TARGET_FILE:overheat_full>")
+            set_tests_properties(p4_online p4_views PROPERTIES
+                WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/.." TIMEOUT 180)
+        endif()
     endif()
 endif()

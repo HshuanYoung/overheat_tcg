@@ -1,4 +1,5 @@
 #include <overheat/full.hpp>
+#include "pack_version.hpp"
 extern "C" {
 #include <lua.h>
 #include <lauxlib.h>
@@ -6,6 +7,7 @@ extern "C" {
 }
 #include <cstdlib>
 #include <stdexcept>
+#include <vector>
 
 namespace overheat {
 namespace {
@@ -38,6 +40,34 @@ void tick(lua_State* L,lua_Debug*) {
     lua_getallocf(L,&data);
     if(--static_cast<Budget*>(data)->ticks<=0) luaL_error(L,"card instruction limit reached");
 }
+#ifdef OVERHEAT_SERVER_CACHE
+// Compile embedded, checksum-pinned source once per server process. Bytecode
+// never comes from the wire or disk. Every match still has a separate Lua heap,
+// per-state globals and a fresh RNG. Do not retain a cache on mobile.
+int append_bytecode(lua_State*,const void* data,std::size_t size,void* out) {
+    try {
+        static_cast<std::string*>(out)->append(static_cast<const char*>(data),size);
+        return 0;
+    } catch (...) { return 1; }
+}
+const std::vector<std::string>& cached_rules() {
+    static const auto chunks=[] {
+        std::unique_ptr<lua_State,decltype(&lua_close)> compiler(luaL_newstate(),lua_close);
+        auto* L=compiler.get();
+        if(!L) throw std::bad_alloc();
+        std::vector<std::string> cache;
+        for(const auto& item:pack) {
+            if(luaL_loadbufferx(L,item.source,std::char_traits<char>::length(item.source),item.label,"t")!=LUA_OK)
+                throw std::runtime_error("invalid embedded rule");
+            cache.emplace_back();
+            if(lua_dump(L,append_bytecode,&cache.back(),1)) throw std::bad_alloc();
+            lua_pop(L,1);
+        }
+        return cache;
+    }();
+    return chunks;
+}
+#endif
 int init(lua_State* L) {
     const luaL_Reg libs[]={{"_G",luaopen_base},{"math",luaopen_math},{"string",luaopen_string},
         {"table",luaopen_table},{"utf8",luaopen_utf8}};
@@ -51,11 +81,21 @@ int init(lua_State* L) {
     lua_getglobal(L,"string");
     lua_pushnil(L); lua_setfield(L,-2,"dump");
     lua_pop(L,1);
+#ifdef OVERHEAT_SERVER_CACHE
+    lua_gc(L,LUA_GCSTOP);
+    for(const auto& code:cached_rules()) {
+        if(luaL_loadbufferx(L,code.data(),code.size(),"@embedded","b")!=LUA_OK)
+            return lua_error(L);
+        lua_call(L,0,0);
+    }
+    lua_gc(L,LUA_GCRESTART);
+#else
     for(const auto& item:pack) {
         if(luaL_loadbufferx(L,item.source,std::char_traits<char>::length(item.source),item.label,"t")!=LUA_OK)
             return lua_error(L);
         lua_call(L,0,0);
     }
+#endif
     // Rule closures live for the entire session. Collect the short-lived
     // candidate lists and transaction snapshots separately.
     lua_gc(L,LUA_GCGEN,0,0);
@@ -95,9 +135,13 @@ struct FullSession::State {
 };
 FullSession::FullSession():state_(std::make_unique<State>()) {
     if(!state_->L) throw std::bad_alloc();
+#ifdef OVERHEAT_SERVER_CACHE
+    cached_rules(); // Handle compiler errors outside the Lua callback.
+#endif
     state_->run(init);
 }
 FullSession::~FullSession()=default;
+std::string_view FullSession::pack_version() noexcept { return overheat_pack_version; }
 std::string FullSession::dispatch(std::string_view request) {
     if(request.size()>request_limit) throw std::length_error("request too large");
     state_->run(call,&request);

@@ -11,6 +11,7 @@ class FullSession {
 public:
     FullSession();
     ~FullSession();
+    static std::string_view pack_version() noexcept;
     std::string dispatch(std::string_view request_json);
 private:
     struct State;

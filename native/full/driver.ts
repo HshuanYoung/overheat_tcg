@@ -28,9 +28,16 @@ function rng() {
 function restoreRng(value: number) {
   if ((globalThis as any).__setRng) (globalThis as any).__setRng(value);
 }
-function event(s: any, message: string) {
+function event(s: any, message: string, side?: number, announcement?: string) {
   s.events.push(message);
   if (s.events.length > 50) s.events.shift();
+  // Only explicit public announcements travel to a room. Never forward the
+  // offline history, query text, card names or the engine's diagnostic logs.
+  if (!s.auto && side !== undefined && announcement) {
+    if (!s.announcements) s.announcements = [];
+    s.announcements.push({ side, announcement });
+    if (s.announcements.length > 50) s.announcements.shift();
+  }
 }
 function numberFor(s: any, uuid: string) {
   if (!uuid) return 0;
@@ -111,7 +118,7 @@ function chooseOrder(s: any, first: boolean) {
   g.currentTurnPlayer = first ? 0 : 1;
   g.players.A.isFirst = first;
   g.players.B.isFirst = !first;
-  event(s, first ? '我方先手。' : '对手先手。');
+  event(s, first ? '我方先手。' : '对手先手。', g.currentTurnPlayer, '先手。');
 }
 async function start(request: any) {
   const refs = request.deck || defaultDeck();
@@ -200,15 +207,32 @@ function queryMenu(m: any, s: any, q: any) {
     option(m, choice('发动效果', q.description || q.title, m.actor), 'query', 'YES');
     option(m, choice('放弃发动', q.description || q.title, m.actor), 'query', 'NO');
   }
-  for (const o of q.options || []) {
+  const choices = q.options || [];
+  // An authorised search offers cards, not their draw positions. Sort before
+  // assigning command numbers, so even those numbers cannot encode deck order.
+  const fromDeck = (o: any) => o.source === 'DECK' || o.card?.cardlocation === 'DECK';
+  const search = !s.auto && choices.some(fromDeck);
+  const options = search ? [...choices].sort((a: any, b: any) => {
+    const left = fromDeck(a) ? a.card?.uniqueId || a.card?.id || '' : '';
+    const right = fromDeck(b) ? b.card?.uniqueId || b.card?.id || '' : '';
+    return left.localeCompare(right);
+  }) : choices;
+  for (const o of options) {
     if (o.disabled) continue;
     const key = o.selectionId ?? o.id ?? o.value ?? o.card?.gamecardId;
     if (key === undefined) continue;
     const side = o.isMine === false ? 1 - m.actor : m.actor;
-    const entry = o.card ? face(s, o.card, side, 'query') : choice(o.label || String(key), o.detail || '', side);
-    if (o.label) entry.name = o.label;
-    if (o.detail) entry.desc = o.detail;
-    entry.label = o.label || entry.name;
+    const hidden = !s.auto && (o.source === 'EROSION_BACK' || o.card?.cardlocation === 'EROSION_BACK' ||
+      (side !== m.actor && (o.source === 'HAND' || o.card?.cardlocation === 'HAND' || o.card?.displayState === 'FRONT_FACEDOWN')));
+    const deckChoice = search && fromDeck(o);
+    const card = deckChoice && o.card ? { ...o.card, gamecardId: '' } : o.card;
+    const entry = hidden ? choice('背面卡牌 ' + (m.options.length + 1), '', side) :
+      card ? face(s, card, side, 'query') : choice(o.label || String(key), o.detail || '', side);
+    if (!hidden && !deckChoice) {
+      if (o.label) entry.name = o.label;
+      if (o.detail) entry.desc = o.detail;
+    }
+    entry.label = entry.name;
     entry.source = o.source || '';
     option(m, entry, 'query', String(key));
   }
@@ -527,7 +551,7 @@ async function pay(s: any, m: any, p: any, values: string[]) {
   if (play) {
     const c = web.findCardById(g, play.id);
     await web.playCard(g, p.uid, play.id, payload, undefined, { paymentSelectionResolved: true });
-    event(s, p.displayName + '打出「' + c.fullName + '」。');
+    event(s, p.displayName + '打出「' + c.fullName + '」。', m.actor, '打出了卡牌。');
   } else await web.handleQueryChoice(g, p.uid, g.pendingQuery.id, [JSON.stringify(payload)]);
 }
 async function apply(s: any, m: any, ids: number[]) {
@@ -540,7 +564,7 @@ async function apply(s: any, m: any, ids: number[]) {
   const who = p.displayName;
   if (n === 9999) {
     await web.surrender(g, uid);
-    event(s, who + '认输。');
+    event(s, who + '认输。', m.actor, '认输。');
   } else if (n === 1006) {
     s.payment = null;
     s.crystal = undefined;
@@ -549,7 +573,7 @@ async function apply(s: any, m: any, ids: number[]) {
   else if (m.step === 'order') chooseOrder(s, n === 1001);
   else if (m.step === 'mulligan') {
     check(web.applyMulligan(p, values), '换牌失败');
-    event(s, who + '更换了 ' + values.length + ' 张手牌。');
+    event(s, who + '更换了 ' + values.length + ' 张手牌。', m.actor, '完成换牌。');
     if (g.players.A.mulliganDone && g.players.B.mulliganDone) {
       const first = g.players[seats[g.currentTurnPlayer]];
       first.isTurn = true;
@@ -572,18 +596,18 @@ async function apply(s: any, m: any, ids: number[]) {
   } else if (m.step === 'attack') {
     const attackers = values.map(id => web.findCardById(g, id).fullName);
     await web.declareAttack(g, uid, values, values.length === 2);
-    event(s, who + '用' + attackers.join('和') + '攻击。');
+    event(s, who + '用' + attackers.join('和') + '攻击。', m.actor, '宣言攻击。');
   } else if (m.step === 'defense') {
     const name = values.length ? web.findCardById(g, values[0]).fullName : '';
     await web.declareDefense(g, uid, values[0]);
-    event(s, who + (name ? '用' + name + '防御。' : '不防御。'));
+    event(s, who + (name ? '用' + name + '防御。' : '不防御。'), m.actor, name ? '宣言防御。' : '不防御。');
   } else if (m.entries[n].command === 'play') {
     const c = web.findCardById(g, values[0]);
     const preselect = c.type === 'STORY' && c.effects.some((e: any) => web.hasPreselectTargetSpec(e));
     if (!preselect && web.getEffectivePlayCost(p, c, g) !== 0) s.payment = { id: c.gamecardId };
     else {
       await web.playCard(g, uid, values[0], {});
-      event(s, who + '使用「' + c.fullName + '」。');
+      event(s, who + '使用「' + c.fullName + '」。', m.actor, preselect ? '' : '使用了卡牌。');
     }
   } else {
     s.menu = '';
@@ -596,7 +620,8 @@ async function apply(s: any, m: any, ids: number[]) {
   if (g.turnCount !== s.turn) {
     s.turn = g.turnCount;
     s.attempts = {};
-    if (s.turn) event(s, '第 ' + s.turn + ' 回合，' + g.players[seats[g.currentTurnPlayer]].displayName + '行动。');
+    if (s.turn) event(s, '第 ' + s.turn + ' 回合，' + g.players[seats[g.currentTurnPlayer]].displayName + '行动。',
+      g.currentTurnPlayer, '开始第 ' + s.turn + ' 回合。');
   } else if (m.step === 'main' && n && m.entries[n]) s.attempts[n] = true;
   if (g.logs.length > 150) g.logs = g.logs.slice(-150);
 }
@@ -630,6 +655,82 @@ function view(s: any, m: any) {
   v.suggested = suggest(v, m, s.attempts);
   return v;
 }
+// A room calls this once per recipient. Construct a view from the recipient's
+// seat, never from the other player's action response. Menu checks may touch
+// card data, and numberFor() lazily allocates IDs, so neither uses live state.
+function project(state: any, seat: number, openHands: boolean) {
+  check(seat === 0 || seat === 1 || seat === 2, '无效座位');
+  const actor = acting(state.game);
+  const done = state.game.gameStatus === 2;
+  const controls = actor === seat && !done;
+  const both = seat === 2 && openHands === true;
+  const s = controls ? recover(checkpoint(state)) : { ...state, ids: { ...state.ids } };
+  const g = s.game;
+  const m = controls ? menu(s) : {
+    actor, step: done ? 'done' : 'waiting', phase: phases[g.phase] || g.phase, prompt: '', action: '',
+    min: 0, max: 0, options: [], buttons: [], pending: null, query: ''
+  };
+  // A stack item may be an ability whose source is still in a hidden zone.
+  // Use the current zone membership as well as the stack's copy of the card.
+  const hidden: any = {};
+  for (let side = 0; side < 2; side++) {
+    const p = g.players[seats[side]];
+    for (const c of [...p.deck, ...live(p.erosionBack)]) hidden[c.gamecardId] = true;
+    if (side !== seat) {
+      for (const c of p.hand) hidden[c.gamecardId] = true;
+      for (const c of p.exile) if (c.displayState === 'FRONT_FACEDOWN') hidden[c.gamecardId] = true;
+    }
+  }
+  const stack = g.counterStack.filter((item: any) => {
+    const c = item.card;
+    return c && !hidden[c.gamecardId] && c.cardlocation !== 'DECK' && c.cardlocation !== 'EROSION_BACK' &&
+      c.cardlocation !== 'HAND' && c.displayState !== 'FRONT_FACEDOWN';
+  });
+  s.game = { ...g, counterStack: stack };
+  const v = publicView(s, m, seat);
+  const restricted: any = {};
+  for (const id of Object.keys(hidden)) if (s.ids[id]) restricted[s.ids[id]] = true;
+  if (both && g.phase !== 'FIRST_PLAYER_CHOICE') {
+    for (let side = 0; side < 2; side++) {
+      v.players[side].hand = zoneCards(s, g.players[seats[side]].hand, side, 'hand', m);
+    }
+  }
+  const local = (side: number) => seat === 1 && side >= 0 ? 1 - side : side;
+  const localCard = (c: any) => ({ ...c, owner: local(c.owner) });
+  for (let side = 0; side < 2; side++) {
+    const p = v.players[side];
+    if (g.phase === 'FIRST_PLAYER_CHOICE') p.hand = [];
+    p.exile = p.exile.map((c: any) => restricted[c.id]
+      ? { ...choice('背面放逐卡', '', side), zone: 'exile', usable: false } : c);
+    if (seat === 1) {
+      for (const zone of ['hand', 'units', 'items', 'front', 'grave', 'exile']) p[zone] = p[zone].map(localCard);
+    }
+  }
+  if (!controls || (v.pending && restricted[v.pending.cardId])) v.pending = null;
+  const query = g.pendingQuery;
+  if (controls && query?.type === 'ASK_TRIGGER' && (hidden[query.context?.sourceCardId] ||
+      query.context?.sourceCardSnapshot?.cardlocation === 'EROSION_BACK')) {
+    // The engine repeats the source name in the question and both answers.
+    v.prompt = '是否发动诱发效果？';
+    v.action = '确认选择';
+    for (const option of v.options) option.desc = v.prompt;
+  }
+  // Keep the valid menu command, not a raw instance, name, label or detail.
+  v.options = v.options.map((c: any, i: number) => restricted[c.cardId] || c.zone === 'back' || hidden[c.name] || s.ids[c.name]
+    ? { ...choice('背面卡牌 ' + (i + 1), '', c.owner), id: c.id, kind: c.kind } : c);
+  v.practice = '';
+  if (controls) v.suggested = suggest(v, m, s.attempts);
+  v.events = (s.announcements || []).map((e: any) =>
+    (seat === 2 ? (e.side === 0 ? '甲方' : '乙方') : (e.side === seat ? '我方' : '对手')) + e.announcement);
+  if (seat === 1) {
+    v.players = [v.players[1], v.players[0]];
+    v.options = v.options.map(localCard);
+    v.chain = v.chain.map(localCard);
+    if (v.pending) v.pending = localCard(v.pending);
+  }
+  return { ...v, rawActor: actor, rawWinner: v.winner,
+    actor: local(actor), active: local(v.active), winner: local(v.winner) };
+}
 async function advance(s: any) {
   for (let i = 0; i < 180; i++) {
     const m = menu(s);
@@ -658,6 +759,17 @@ async function advance(s: any) {
 export async function dispatch(request: any): Promise<any> {
   const before = session;
   const initialRng = rng();
+  if (request.op === 'project') {
+    try {
+      if (!session) return { error: '请先开始对局' };
+      return project(session, request.seat, request.openHands);
+    } catch {
+      // The general error response contains the acting player's private menu.
+      return { error: '无法生成对局视图' };
+    } finally {
+      restoreRng(initialRng);
+    }
+  }
   let backup: any = null;
   try {
     if (request.op === 'catalog') return catalog();

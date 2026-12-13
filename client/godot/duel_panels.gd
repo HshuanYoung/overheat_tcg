@@ -99,14 +99,15 @@ func menu(reduced: bool) -> void:
 		var tint := UI.GREEN if i == 0 else (UI.RED if i == 5 else Color.TRANSPARENT)
 		UI.button(self, labels[i], Rect2(540,208+98*i,520,76), handlers[i], tint, 26)
 
-func online_menu(room: Dictionary, user: String) -> void:
+func online_menu(room: Dictionary, user: String, reduced := false) -> void:
 	_open(Rect2(398,122,804,646),"联机对局    /    " + str(room.room))
 	var observer := int(room.seat)==2
 	var role := "观战" if observer else ("A 席" if int(room.seat)==0 else "B 席")
 	var host := "服务器裁决" if room.mode=="match" else "托管玩家   " + str(room.host)
 	UI.text(self,user+"   ·   "+role+"     /     "+host,Rect2(442,228,714,87),22,UI.PALE,false,true)
 	UI.text(self,"A 席   %s      对阵      B 席   %s" % [room.players[0].user,room.players[1].user],Rect2(440,321,718,87),25,UI.ICE,true,true)
-	UI.button(self,"返回牌桌",Rect2(455,451,690,80),dismiss,UI.GREEN,28)
+	UI.button(self,"返回牌桌",Rect2(455,451,334,80),dismiss,UI.GREEN,28)
+	UI.button(self,"开启动态效果" if reduced else "减少动态效果",Rect2(811,451,334,80),request.emit.bind("motion"),Color.TRANSPARENT,25)
 	var label := "离开观战" if observer else "认输"
 	UI.button(self,label,Rect2(455,553,690,80),request.emit.bind("leave" if observer else "surrender"),UI.RED,27)
 	var tip := "公开匹配允许换机重连" if room.mode=="match" else "好友房断线后请在原设备重连"

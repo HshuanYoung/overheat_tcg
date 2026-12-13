@@ -2,6 +2,8 @@ extends Control
 
 const UI := preload("res://duel_theme.gd")
 const Piece := preload("res://duel_piece.gd")
+const Changes := preload("res://duel_changes.gd")
+const Motion := preload("res://duel_motion.gd")
 const PAGE := 7
 const ZONES := {"hand": "手牌", "unit": "单位区", "erosion": "正面侵蚀", "grave": "墓地", "exile": "放逐区", "stack": "对抗中",
 	"item":"道具", "deck":"牌库", "choice":"选项", "play":"使用中", "back":"背面侵蚀", "query":"候选", "payment":"待支付"}
@@ -33,12 +35,86 @@ var message: Label
 var option_tiles: Array[Button] = []
 var options_row := false
 var button_page := 0
+var flights: Array[Motion] = []
 
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	size = Vector2(1600, 900)
+	hidden.connect(stop_motion)
 
-func present(data: Dictionary, previous: Dictionary, reduced: bool) -> void:
+func stop_motion() -> void:
+	for flight in flights:
+		if is_instance_valid(flight):
+			flight.finish()
+	flights.clear()
+
+func _visible_cards() -> Dictionary:
+	var cards := {}
+	for piece in pieces:
+		var info: Dictionary = piece.get("card")
+		if info.zone in ["hand","unit"] and int(info.id) == int(info.get("cardId",info.id)):
+			cards[int(info.id)] = piece
+	for button in option_tiles:
+		var choice: Dictionary = options_by_id.get(int(button.get_meta("choice_id")), {})
+		if choice.get("kind") == "play" and choice.zone == "hand":
+			cards[int(choice.cardId)] = button
+	return cards
+
+func _anchor(slot: Dictionary, button: Button) -> Rect2:
+	if is_instance_valid(button) and slot.zone in ["hand","unit"]:
+		if button is Piece:
+			return button.get_global_rect()
+		return Rect2(button.global_position + Vector2(9,9), Vector2(84,112))
+	# Keep the endpoint on the matching pile. Never imply which hidden
+	# zone supplied (or received) a card when the projection omits it.
+	var y := 374 if slot.owner == 0 else 99
+	var point := Vector2(722, 620 if slot.owner == 0 else 98)
+	match slot.zone:
+		"hand": point = Vector2(84, y+100)
+		"item": point = Vector2(171, y+81)
+		"erosion": point = Vector2(116, y+146)
+		"grave": point = Vector2(71, y+217)
+		"exile": point = Vector2(160, y+217)
+		"stack": point = Vector2(710, 41)
+	return Rect2(point - Motion.SMALL*.5, Motion.SMALL)
+
+func _animate(events: Array[Dictionary], before: Dictionary) -> void:
+	var after := _visible_cards()
+	var featured: Motion
+	# Both seats see the same featured card even when their row order is
+	# reversed. Other marked cards still get their own smaller effects.
+	var feature := -1
+	var best := -1
+	for event in events:
+		if event.kind in ["shift","move"] or not event.card.get("godMark",false):
+			continue
+		var rank := 0 if event.kind == "leave" else 1
+		if Motion.Signature.profile(event.card):
+			rank += 2
+		if rank > best or (rank == best and event.id < feature):
+			feature = event.id
+			best = rank
+	for event in events:
+		var button: Button = after.get(event.id) if event.target.zone in ["hand","unit"] else null
+		var flight := Motion.new()
+		add_child(flight)
+		var from := _anchor(event.source, before.get(event.id))
+		var to := _anchor(event.target, button)
+		var printed: Dictionary = faces.get(event.card.get("uniqueId",event.card.ref),{})
+		flight.start(event, from, to, button, event.id == feature, minf(.09, flights.size()*.025), printed)
+		if event.id == feature:
+			featured = flight
+		flights.append(flight)
+		flight.tree_exiting.connect(flights.erase.bind(flight), CONNECT_ONE_SHOT)
+	if featured:
+		move_child(featured,-1)
+
+func present(data: Dictionary, previous: Dictionary, reduced: bool, played_id := 0) -> void:
+	stop_motion()
+	var events: Array[Dictionary] = []
+	if not reduced and previous and not data.done:
+		events = Changes.plan(previous, data, played_id)
+	var before := _visible_cards() if events else {}
 	state = data
 	quiet = reduced
 	selected.clear()
@@ -62,11 +138,13 @@ func present(data: Dictionary, previous: Dictionary, reduced: bool) -> void:
 	_header()
 	for owner in [0, 1]:
 		_summary(owner)
-		_units(owner, previous)
+		_units(owner)
 	_timeline(previous)
 	_hand()
 	actions = UI.layer(self)
 	_refresh()
+	if events:
+		_animate(events,before)
 
 func _seat_name(owner: int) -> String:
 	if state.get("watching"):
@@ -132,13 +210,9 @@ func _summary(owner: int) -> void:
 	UI.button(self, "墓地 %d" % int(player.grave_count), Rect2(29, y + 193, 84, 48), pile.emit.bind(name_tag + "墓地", player.grave), Color.TRANSPARENT, 18)
 	UI.button(self, "放逐 %d" % exiled.size(), Rect2(118, y + 193, 84, 48), pile.emit.bind(name_tag + "放逐区", exiled), Color.TRANSPARENT, 18)
 
-func _units(owner: int, previous: Dictionary) -> void:
+func _units(owner: int) -> void:
 	var units: Array = state.players[owner].units
 	var y := 393 if owner == 0 else 116
-	var before := {}
-	if previous.has("players"):
-		for old in previous.players[owner].units:
-			before[int(old.id)] = true
 	for i in range(6):
 		var box := Rect2(234 + i * 165, y, 150, 200)
 		if i >= units.size():
@@ -146,13 +220,7 @@ func _units(owner: int, previous: Dictionary) -> void:
 			UI.text(self, "%02d" % (i + 1), box, 27, Color("507782"), false, true)
 			continue
 		var info: Dictionary = units[i]
-		var tile := _spawn(self, info, box, false)
-		if not quiet and not previous.is_empty() and not before.has(int(info.id)):
-			tile.scale = Vector2(.68,.68)
-			tile.modulate = Color(1.4,1.4,1.4,.4)
-			var effect := tile.create_tween().set_parallel()
-			effect.tween_property(tile, "scale", Vector2.ONE, .27).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-			effect.tween_property(tile, "modulate", Color.WHITE, .3)
+		_spawn(self, info, box, false)
 
 func _timeline(previous: Dictionary) -> void:
 	var latest := "等待行动"
@@ -215,6 +283,7 @@ func _hand() -> void:
 	_show_page(0)
 
 func _show_page(index: int) -> void:
+	stop_motion()
 	option_tiles.clear()
 	for child in row.get_children():
 		if child is Piece:
@@ -271,6 +340,7 @@ func _mark_options() -> void:
 		badge.visible = rank > 0
 
 func _pick(card: Dictionary) -> void:
+	stop_motion()
 	var id := int(card.id)
 	if not legal.has(id):
 		focus = card

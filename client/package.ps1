@@ -14,8 +14,8 @@ $tools = "$root\build\p1-godot"
 $game = "$PSScriptRoot\godot"
 $editor = "$tools\standalone\Godot_v4.5.1-stable_win64_console.exe"
 $settings = "$tools\standalone\editor_data\editor_settings-4.5.tres"
-$out = "$tools\out-p4-editor"
-$reports = "$root\reports\P4-editor"
+$out = "$tools\out-p4-motion"
+$reports = "$root\reports\P4-motion"
 $utf8 = [Text.UTF8Encoding]::new($false)
 if (-not (Test-Path "$tools\standalone\_sc_")) { throw 'Use a self-contained editor only' }
 if (-not $SkipBuild) {
@@ -130,6 +130,18 @@ try {
     if ((Select-String -Path "$tools\verify.log" -Pattern 'GDExtension .* step=done').Count -ne 5) {
         throw 'Missing scenario completions'
     }
+    $motionChecks = [ordered]@{
+        changes = '^duel_changes checks=[0-9]+ failures=0$'
+        motion = '^duel_motion checks=[0-9]+ submissions=[0-9]+ failures=0$'
+        signatures = '^SIGNATURES .* failures=0$'
+    }
+    foreach ($check in $motionChecks.Keys) {
+        $scriptPath = [IO.Path]::GetFullPath("$PSScriptRoot\verify_$check.gd")
+        Invoke-TrainingEditor "verify-$check" @('--script', $scriptPath, '--quit-after', '3000')
+        if (-not (Select-String -Path "$tools\verify-$check.log" -Pattern $motionChecks[$check] -Quiet)) {
+            throw "Duel $check checks incomplete. See $tools\verify-$check.log"
+        }
+    }
     foreach ($stage in 'verify-p4', 'verify-p4-bundled') {
         $verifyArgs = @('--script', 'res://verify_duel.gd', '--quit-after', '3000')
         if ($stage -eq 'verify-p4-bundled') { $verifyArgs += @('--', '--bundled') }
@@ -172,8 +184,8 @@ try {
     }
     Copy-Item -LiteralPath "$game\NOTICES.txt" -Destination "$out\Windows\NOTICES.txt"
     $files = 'Overheat.exe', 'liboverheat.dll', 'NOTICES.txt' | ForEach-Object { "$out\Windows\$_" }
-    $win = "$reports\Overheat-P4-editor-Windows.zip"
-    $apk = "$reports\Overheat-P4-editor-Android.apk"
+    $win = "$reports\Overheat-P4-motion-Windows.zip"
+    $apk = "$reports\Overheat-P4-motion-Android.apk"
     Compress-Archive -LiteralPath $files -DestinationPath $win -Force
     $checks = @("Rule pack $(@($hashes)[0])", "Lua backend $backend")
     $checks += Test-PackagedLibrary $win 'win64' 'liboverheat.dll'
@@ -190,7 +202,7 @@ try {
         $checks += "$([IO.Path]::GetFileName($archive)) SHA256 $((Get-FileHash -LiteralPath $archive).Hash)"
     }
     New-Item -ItemType Directory -Force -Path "$reports\verification" | Out-Null
-    foreach ($name in 'verify','verify-p4','verify-p4-bundled','verify-full','verify-cloud') {
+    foreach ($name in 'verify','verify-changes','verify-motion','verify-signatures','verify-p4','verify-p4-bundled','verify-full','verify-cloud') {
         Copy-Item -LiteralPath "$tools\$name.log" -Destination "$reports\verification\client-$name.log"
     }
     $checks | Set-Content -LiteralPath "$reports\verification\client-package.log" -Encoding utf8

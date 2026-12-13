@@ -135,6 +135,15 @@ func _draw() -> void:
 		draw_string(UI.bold, Vector2(94, 179), str(int(card.damage)), HORIZONTAL_ALIGNMENT_CENTER, 43, 22, UI.GOLD)
 	else:
 		draw_string(UI.bold, Vector2(0, 179), "道具" if card.type == "ITEM" else "故事", HORIZONTAL_ALIGNMENT_CENTER, 144, 20, tone)
+	if card.get("godMark",false) and not marked:
+		# Preserve the selection number and the status labels.
+		var seal := Vector2(123,21)
+		draw_circle(seal, 17, Color("071329ed"))
+		draw_arc(seal, 15.5, 0, TAU, 32, UI.GOLD, 1.3, true)
+		draw_circle(seal, 10, Color("ffd886"), true, -1, true)
+		draw_circle(seal + Vector2(4,-3), 9, Color("071329"), true, -1, true)
+		draw_colored_polygon(PackedVector2Array([seal+Vector2(4,-10),seal+Vector2(7,-3),
+			seal+Vector2(4,4),seal+Vector2(1,-3)]), Color("fff5cb"))
 	if marked:
 		draw_circle(Vector2(125, 19), 22, UI.DEEP)
 		draw_circle(Vector2(125, 19), 19, UI.GOLD)

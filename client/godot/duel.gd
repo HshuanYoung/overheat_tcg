@@ -20,6 +20,7 @@ var session: Object
 var state: Dictionary
 var order := "first"
 var quiet := false
+var played_id := 0
 var save_error := ""
 var home: Control
 var board := Board.new()
@@ -57,6 +58,7 @@ func _ready() -> void:
 	online.play.connect(_online_view)
 	online.link.changed.connect(_online_room)
 	online.link.board_ready.connect(_online_view)
+	online.link.problem.connect(func(_message): played_id = 0)
 	online.link.ended.connect(_online_end)
 	if not ClassDB.class_exists("OverheatSession"):
 		UI.text(home, "未能加载对战内核，请检查安装包。", UI.SCREEN, 32, UI.RED, true, true)
@@ -71,6 +73,8 @@ func _ready() -> void:
 		var settings: Variant = JSON.parse_string(FileAccess.get_file_as_string(slot + ".json"))
 		if settings is Dictionary and DECKS.has(settings.get("deck", "")):
 			deck = settings.deck
+			quiet = settings.get("quiet",false) == true
+			$Arena.set_motion(not quiet)
 			if settings.get("orders") is Dictionary:
 				orders = settings.orders
 	_load_deck(deck)
@@ -82,7 +86,7 @@ func _preferences() -> void:
 	orders[deck] = order
 	var file := FileAccess.open(slot + ".json", FileAccess.WRITE)
 	if file:
-		file.store_string(JSON.stringify({"deck": deck, "orders": orders}))
+		file.store_string(JSON.stringify({"deck": deck, "orders": orders, "quiet": quiet}))
 		file.close()
 
 func _switch(key: String) -> void:
@@ -243,8 +247,8 @@ func _online_view() -> void:
 	var net := online.link
 	if not connected_game or net.stage != "room" or net.room.state != "playing" or not net.view:
 		return
+	var previous := state if board.visible and not online.visible else {}
 	online.hide()
-	var previous := state
 	state = net.view.duplicate()
 	var observer := int(net.room.seat)==2
 	state.remote = net.room.room
@@ -314,15 +318,35 @@ func _resume(previous: Dictionary = {}) -> void:
 	home.hide()
 	$Arena.set_lobby(false)
 	board.show()
-	board.present(state, previous, quiet)
+	if not previous or state.error:
+		played_id = 0
+	board.present(state, previous, quiet, played_id)
+	if state.step not in ["query","payment"]:
+		played_id = 0
 	if state.done:
 		panels.outcome(state)
 	if save_error:
 		panels.problem(save_error)
 
-func _submit(ids: Array) -> void:
-	if thinking:
+# A story can resolve entirely inside one response after selecting its
+# target or paying. Only an explicit play may connect those snapshots.
+func _remember_play(ids: Array) -> void:
+	if state.scenario != "full":
 		return
+	var selected := PackedInt64Array(ids)
+	for button in state.buttons:
+		if button.kind == "cancel" and int(button.id) in selected:
+			played_id = 0
+	for choice in state.options:
+		if choice.kind == "play" and choice.type == "STORY" and int(choice.id) in selected:
+			played_id = int(choice.cardId)
+			return
+
+func _submit(ids: Array) -> void:
+	if thinking or (connected_game and not online.link.can_act()):
+		return
+	board.stop_motion()
+	_remember_play(ids)
 	if connected_game:
 		online.link.act(ids)
 		return
@@ -355,17 +379,24 @@ func _submit(ids: Array) -> void:
 func _page(page: String) -> void:
 	if thinking:
 		return
+	board.stop_motion()
+	if page == "motion":
+		quiet = not quiet
+		$Arena.set_motion(not quiet)
+		board.quiet = quiet
+		_preferences()
+		page = "menu"
 	if connected_game:
 		var net := online.link
 		match page:
 			"menu":
 				if board.visible:
-					panels.online_menu(net.room,net.user)
+					panels.online_menu(net.room,net.user,quiet)
 				else:
 					panels.dismiss()
 			"auto":
 				if net.can_act():
-					net.act(state.suggested)
+					_submit(state.suggested)
 			"surrender": panels.confirm()
 			"concede":
 				panels.dismiss()
@@ -393,11 +424,6 @@ func _page(page: String) -> void:
 				panels.catalog(board.deck_title, catalog, previous)
 		"menu": panels.menu(quiet)
 		"practice": _practice()
-		"motion":
-			quiet = not quiet
-			$Arena.set_motion(not quiet)
-			board.quiet = quiet
-			panels.menu(quiet)
 		"surrender": panels.confirm()
 		"concede": _submit([9999])
 		"home": _home()

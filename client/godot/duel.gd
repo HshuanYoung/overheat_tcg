@@ -4,6 +4,7 @@ const UI := preload("res://duel_theme.gd")
 const Board := preload("res://duel_board.gd")
 const Panels := preload("res://duel_panels.gd")
 const FullLobby := preload("res://full_lobby.gd")
+const OnlineLobby := preload("res://online_lobby.gd")
 const Training := preload("res://table.tscn")
 const DECKS := {
 	"offline": {"title":"黄蓝绿", "hint":"熟悉出牌、菲晶支付与联军进攻", "cover":["103090076","105120265","104010219"]},
@@ -24,6 +25,8 @@ var home: Control
 var board := Board.new()
 var panels := Panels.new()
 var full := FullLobby.new()
+var online := OnlineLobby.new()
+var connected_game := false
 var playing_full := false
 var thinking := false
 var training: Node3D
@@ -34,6 +37,8 @@ func _ready() -> void:
 	home = UI.layer(hud)
 	hud.add_child(board)
 	hud.add_child(full)
+	hud.add_child(online)
+	add_child(online.link)
 	hud.add_child(panels)
 	board.command.connect(_submit)
 	board.page_requested.connect(_page)
@@ -44,6 +49,12 @@ func _ready() -> void:
 	full.leave.connect(_close_full)
 	full.problem.connect(panels.problem)
 	full.details.connect(panels.inspect)
+	online.leave.connect(_close_online)
+	online.notice.connect(panels.problem)
+	online.play.connect(_online_view)
+	online.link.changed.connect(_online_room)
+	online.link.board_ready.connect(_online_view)
+	online.link.ended.connect(_online_end)
 	if not ClassDB.class_exists("OverheatSession"):
 		UI.text(home, "未能加载对战内核，请检查安装包。", UI.SCREEN, 32, UI.RED, true, true)
 		push_error("Missing OverheatSession extension")
@@ -108,6 +119,8 @@ func _load_deck(key: String) -> void:
 	_home()
 
 func _save() -> void:
+	if connected_game:
+		return
 	save_error = ""
 	var path := checkpoint("full" if playing_full else deck)
 	if state.done:
@@ -148,6 +161,7 @@ func _home() -> void:
 	UI.picture(home, preload("res://mark.svg"), Rect2(92,44,60,60))
 	UI.text(home, "OVERHEAT", Rect2(163,36,470,75), 42, UI.GOLD, true).add_theme_font_override("font", UI.crest)
 	UI.text(home, "离线对战", Rect2(92,121,520,108), 70, UI.ICE, true)
+	UI.button(home, "联机对战   ↗", Rect2(1245,36,285,71), _open_online, UI.GREEN, 26)
 	UI.text(home, "人机对局     /     双方使用同一预组", Rect2(99,226,566,45), 23, UI.GREEN)
 	var i := 0
 	for key in DECKS:
@@ -197,6 +211,71 @@ func _close_full() -> void:
 	full.hide()
 	_home()
 
+func _open_online() -> void:
+	if save_error and state and not state.done:
+		_save()
+		if save_error:
+			panels.problem(save_error)
+			return
+	connected_game = true
+	state = {}
+	save_error = ""
+	home.hide()
+	$Arena.set_lobby(false)
+	online.open(session.share_code("offline-plain"))
+
+func _close_online() -> void:
+	connected_game = false
+	panels.watching = false
+	_load_deck(deck)
+
+func _online_room() -> void:
+	if connected_game and online.visible:
+		board.hide()
+		panels.dismiss()
+		if not online.link.view:
+			state = {}
+
+func _online_view() -> void:
+	var net := online.link
+	if not connected_game or net.stage != "room" or net.room.state != "playing" or not net.view:
+		return
+	online.hide()
+	var previous := state
+	state = net.view.duplicate()
+	var observer := int(net.room.seat)==2
+	state.remote = net.room.room
+	state.watching = observer
+	state.mode = net.room.mode
+	panels.watching = observer
+	if not net.can_act():
+		state.options = []
+		state.buttons = []
+		state.action = ""
+		state.suggested = []
+		state.min = 0
+		state.max = 0
+		state.step = "waiting"
+		state.prompt = "等待结算…" if state.done else ("等待对方操作" if not observer else ("A 席正在操作" if int(state.rawActor)==0 else "B 席正在操作"))
+	# The final, authoritative reason (including timeouts) comes from end.
+	state.done = false
+	board.faces = full.cards
+	panels.faces = full.cards
+	_resume(previous)
+
+func _online_end() -> void:
+	if not connected_game:
+		return
+	var net := online.link
+	var outcome := net.result
+	var spectator := int(net.room.seat)==2
+	var winner := int(outcome.winner)
+	if not spectator and winner>=0:
+		winner = 0 if winner == int(net.room.seat) else 1
+	panels.watching = spectator
+	panels.outcome({"scenario":"full","online":true,"winner":winner,"reason":outcome.reason,
+		"turn":net.view.get("turn",0),"events":net.view.get("events",[])})
+
 func _enter_full(view: Dictionary) -> void:
 	playing_full = true
 	state = view
@@ -241,6 +320,9 @@ func _resume(previous: Dictionary = {}) -> void:
 func _submit(ids: Array) -> void:
 	if thinking:
 		return
+	if connected_game:
+		online.link.act(ids)
+		return
 	var result: Variant
 	if playing_full:
 		thinking = true
@@ -269,6 +351,29 @@ func _submit(ids: Array) -> void:
 
 func _page(page: String) -> void:
 	if thinking:
+		return
+	if connected_game:
+		var net := online.link
+		match page:
+			"menu":
+				if board.visible:
+					panels.online_menu(net.room,net.user)
+				else:
+					panels.dismiss()
+			"auto":
+				if net.can_act():
+					net.act(state.suggested)
+			"surrender": panels.confirm()
+			"concede":
+				panels.dismiss()
+				net.surrender()
+			"leave": net.send({"op":"leave"})
+			"home":
+				if net.stage=="finished":
+					net.lobby()
+			"rules": panels.rules()
+			"history": panels.history(state.events)
+			"prompt": panels.instructions(str(state.prompt))
 		return
 	match page:
 		"auto":
@@ -325,6 +430,8 @@ func _back() -> void:
 		panels.back()
 	elif full.visible:
 		_close_full()
+	elif online.visible:
+		online.back()
 	elif board.visible:
 		_page("menu")
 	elif OS.has_feature("android"):

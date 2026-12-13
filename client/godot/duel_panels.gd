@@ -17,6 +17,10 @@ const WIN_REASONS := {
 	"EROSION_BACK_FULL": "{loser}的背面侵蚀达到 10 张",
 	"SURRENDER": "{loser}认输",
 	"TIMEOUT_LOSS": "{loser}操作超时",
+	"TIMEOUT": "{loser}未能在限定时间内重连",
+	"HOST_LEFT": "托管玩家已离开房间",
+	"CLOSED": "房间已关闭",
+	"RULE_ERROR": "规则结算中断，本局已关闭",
 	"CARD_EFFECT_SPECIAL_WIN": "{winner}因卡牌效果获得特殊胜利",
 	"KATHERINE_BACKLASH": "{loser}未能用「凯萨琳」的效果击败对手，因而败北",
 	"BT06_R01_SPECIAL_WIN": "{winner}因「迪凯」的效果获得特殊胜利",
@@ -53,6 +57,7 @@ const RULES := """初次对战
 牌面下方数字依次是力量与伤害。点卡牌后，再点右侧预览可查看完整牌面。点已选卡牌可取消。点侵蚀或墓地可查看对应卡牌。代打一步会直接执行当前一步，动作无法撤回。"""
 signal request(page: String)
 var on_back: Callable
+var watching := false
 var share_code := ""
 var faces: Dictionary
 var write_clipboard: Callable = _write_share
@@ -94,6 +99,19 @@ func menu(reduced: bool) -> void:
 		var tint := UI.GREEN if i == 0 else (UI.RED if i == 5 else Color.TRANSPARENT)
 		UI.button(self, labels[i], Rect2(540,208+98*i,520,76), handlers[i], tint, 26)
 
+func online_menu(room: Dictionary, user: String) -> void:
+	_open(Rect2(398,122,804,646),"联机对局    /    " + str(room.room))
+	var observer := int(room.seat)==2
+	var role := "观战" if observer else ("A 席" if int(room.seat)==0 else "B 席")
+	var host := "服务器裁决" if room.mode=="match" else "托管玩家   " + str(room.host)
+	UI.text(self,user+"   ·   "+role+"     /     "+host,Rect2(442,228,714,87),22,UI.PALE,false,true)
+	UI.text(self,"A 席   %s      对阵      B 席   %s" % [room.players[0].user,room.players[1].user],Rect2(440,321,718,87),25,UI.ICE,true,true)
+	UI.button(self,"返回牌桌",Rect2(455,451,690,80),dismiss,UI.GREEN,28)
+	var label := "离开观战" if observer else "认输"
+	UI.button(self,label,Rect2(455,553,690,80),request.emit.bind("leave" if observer else "surrender"),UI.RED,27)
+	var tip := "公开匹配允许换机重连" if room.mode=="match" else "好友房断线后请在原设备重连"
+	UI.text(self,tip,Rect2(441,650,718,70),22,UI.PALE,false,true)
+
 func confirm() -> void:
 	_open(Rect2(470,280,660,340), "确认认输", request.emit.bind("menu"))
 	UI.text(self, "本局将立即结束，无法继续。", Rect2(511,403,578,59), 26, UI.PALE, false, true)
@@ -107,15 +125,30 @@ func problem(description: String) -> void:
 func outcome(state: Dictionary) -> void:
 	_open(Rect2(409,151,782,598), "", request.emit.bind("home"))
 	var won := int(state.winner) == 0
+	var winner := "我方" if won else "对方"
+	var loser := "对方" if won else "我方"
+	if watching:
+		winner = "A 席" if won else "B 席"
+		loser = "B 席" if won else "A 席"
 	var reason := str(state.reason)
 	if state.scenario == "full":
 		reason = str(WIN_REASONS.get(reason, "本局已结束，详情请查看行动记录")).format({
-			"winner": "我方" if won else "对方",
-			"loser": "对方" if won else "我方",
+			"winner": winner, "loser": loser,
 		})
+	var title := "胜 利" if won else "败 北"
+	if watching:
+		title = winner+"获胜"
+	if int(state.winner)<0:
+		title="对局中止"
+		if state.reason=="TIMEOUT":
+			reason="重连等待超时"
 	UI.text(self, "第 %d 回合     /     对局结束" % int(state.turn), Rect2(410,205,780,57), 24, UI.PALE, false, true)
-	UI.text(self, "胜 利" if won else "败 北", Rect2(410,257,780,147), 86, UI.GOLD if won else UI.RED, true, true)
+	UI.text(self, title, Rect2(410,257,780,147), 86, UI.GOLD if won or watching else UI.RED, true, true)
 	UI.text(self, reason, Rect2(450,406,700,70), 29, UI.ICE, false, true)
+	if state.get("online"):
+		UI.button(self,"返回联机大厅",Rect2(482,509,636,86),request.emit.bind("home"),UI.GOLD,30)
+		UI.button(self,"行动记录",Rect2(482,619,636,74),history.bind(state.events,outcome.bind(state)),Color.TRANSPARENT,25)
+		return
 	UI.button(self, "再来一局", Rect2(482,509,636,86), request.emit.bind("again"), UI.GOLD, 30)
 	UI.button(self, "行动记录", Rect2(482,619,301,74), history.bind(state.events, outcome.bind(state)), Color.TRANSPARENT, 25)
 	UI.button(self, "返回首页", Rect2(817,619,301,74), request.emit.bind("home"), Color.TRANSPARENT, 25)
@@ -253,6 +286,8 @@ func inspect(card: Dictionary, previous := Callable()) -> void:
 		heading = "预组牌面    /    收录 %d 张" % int(card.copies)
 	else:
 		heading = "我方" if int(card.owner) == 0 else "对方"
+		if watching:
+			heading = "A 席" if int(card.owner) == 0 else "B 席"
 		heading += "    /    %s    #%d" % [Board.zone_name(card), int(card.get("cardId",card.id))]
 		if card.zone == "exile" and card.get("exiled_by", 0):
 			heading += "    /    放逐来源 #%d" % int(card.exiled_by)

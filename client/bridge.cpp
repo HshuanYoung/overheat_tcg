@@ -85,6 +85,7 @@ class OverheatFullSession final : public RefCounted {
 protected:
     static void _bind_methods() {
         ClassDB::bind_method(D_METHOD("dispatch", "request"), &OverheatFullSession::dispatch);
+        ClassDB::bind_method(D_METHOD("pack_version"), &OverheatFullSession::pack_version);
         ClassDB::bind_method(D_METHOD("decode_code", "code"), &OverheatFullSession::decode_code);
         ClassDB::bind_method(D_METHOD("encode_code", "refs"), &OverheatFullSession::encode_code);
         ClassDB::bind_method(D_METHOD("last_error"), &OverheatFullSession::last_error);
@@ -92,6 +93,10 @@ protected:
 
 public:
     String last_error() const { return error; }
+    String pack_version() const {
+        const auto digest = overheat::FullSession::pack_version();
+        return String::utf8(digest.data(), static_cast<int64_t>(digest.size()));
+    }
     String dispatch(const String &request) {
         error = String();
         try {

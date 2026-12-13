@@ -68,22 +68,32 @@ func present(data: Dictionary, previous: Dictionary, reduced: bool) -> void:
 	actions = UI.layer(self)
 	_refresh()
 
+func _seat_name(owner: int) -> String:
+	if state.get("watching"):
+		return "A 席" if owner == 0 else "B 席"
+	return "我方" if owner == 0 else ("对方" if state.has("remote") else "电脑")
+
 func _header() -> void:
 	UI.panel(self, Rect2(-9,-10,1618,93), Color("06141ff5"), Color("274550"))
 	UI.button(self, "菜单", Rect2(26,12,116,58), page_requested.emit.bind("menu"))
 	var when := "第 %02d 回合" % int(state.turn) if state.turn else "对局准备"
 	UI.text(self, when, Rect2(174,10,161,63), 25, UI.ICE, true)
 	var mine := int(state.active) == 0
-	var side := "我方回合" if mine else "电脑回合"
-	if not state.turn:
-		side = "我方先手" if mine else "电脑先手"
+	var side := _seat_name(int(state.active)) + ("回合" if state.turn else "先手")
 	UI.text(self, side, Rect2(333,10,131,63), 24, UI.GREEN if mine else UI.RED, true)
 	var stack: Array = state.get("chain",[]) if state.scenario == "full" else []
 	UI.text(self, " /   " + str(state.phase), Rect2(465,10,185 if stack else 265,63), 25, UI.PALE)
 	if stack:
 		UI.button(self,"对抗 %d" % stack.size(),Rect2(653,12,114,58),pile.emit.bind("对抗中 · 后发先结算",stack),UI.GOLD,19)
-	UI.button(self, deck_title + "牌表", Rect2(780,12,195,58), page_requested.emit.bind("catalog"), Color.TRANSPARENT, 21)
-	UI.button(self, "代打一步", Rect2(995,12,177,58), page_requested.emit.bind("auto"))
+	if state.has("remote"):
+		var title := "匹配" if state.mode=="match" else "好友"
+		UI.text(self,title+" "+str(state.remote),Rect2(780,12,195,58),22,UI.GREEN,true,true)
+	else:
+		UI.button(self, deck_title + "牌表", Rect2(780,12,195,58), page_requested.emit.bind("catalog"), Color.TRANSPARENT, 21)
+	if state.get("watching"):
+		UI.text(self,"观战中",Rect2(995,12,177,58),24,UI.GOLD,true,true)
+	else:
+		UI.button(self, "代打一步", Rect2(995,12,177,58), page_requested.emit.bind("auto")).disabled = state.step == "waiting"
 	UI.button(self, "行动记录", Rect2(1192,12,181,58), page_requested.emit.bind("history"))
 	UI.button(self, "玩法说明", Rect2(1393,12,181,58), page_requested.emit.bind("rules"))
 
@@ -91,14 +101,14 @@ func _summary(owner: int) -> void:
 	var player: Dictionary = state.players[owner]
 	var y := 374 if owner == 0 else 99
 	var color := UI.GREEN if owner == 0 else UI.RED
-	var name_tag := "我方" if owner == 0 else "电脑"
+	var name_tag := _seat_name(owner)
 	UI.panel(self, Rect2(22, y, 188, 252), UI.GLASS, Color(color, .46))
 	UI.text(self, name_tag, Rect2(38, y + 9, 86, 43), 26, color, true)
 	if player.goddess:
 		UI.text(self, "女神化", Rect2(109, y + 12, 91, 40), 18, UI.GOLD, true, true)
 	UI.text(self, "牌库 %d" % int(player.deck_count), Rect2(37, y + 48, 114, 37), 22)
-	if state.scenario == "full" and owner == 0:
-		UI.button(self, "手牌 %d" % int(player.hand_count), Rect2(31,y+80,105,41),pile.emit.bind("我的手牌",player.hand), Color.TRANSPARENT,19)
+	if state.scenario == "full" and ((owner == 0 and not state.get("watching")) or player.hand):
+		UI.button(self, "手牌 %d" % int(player.hand_count), Rect2(31,y+80,105,41),pile.emit.bind(name_tag+"手牌",player.hand), Color.TRANSPARENT,19)
 	else:
 		UI.text(self, "手牌 %d" % int(player.hand_count), Rect2(37, y + 83, 114, 37), 22)
 	var sleeve := "res://art/default_card_bg.jpg"
@@ -186,7 +196,7 @@ func _spawn(parent: Node, info: Dictionary, box: Rect2, hand: bool) -> Button:
 
 func _hand() -> void:
 	row_cards = state.players[0].hand
-	row_caption = "我的手牌"
+	row_caption = "A 席手牌" if state.get("watching") else "我的手牌"
 	options_row = false
 	if state.step == "effect" and state.options and state.options[0].zone == "hand":
 		row_caption = "弃牌支付"
@@ -222,7 +232,8 @@ func _show_page(index: int) -> void:
 		UI.button(row, "上页", Rect2(33,652,90,54), _show_page.bind(page - 1), Color.TRANSPARENT, 18).disabled = page == 0
 		UI.button(row, "下页", Rect2(33,816,90,54), _show_page.bind(page + 1), Color.TRANSPARENT, 18).disabled = page == pages - 1
 	if not count:
-		UI.text(row, "暂无手牌", Rect2(180,720,960,75), 26, UI.PALE, false, true)
+		var hidden: bool = state.get("watching",false) and int(state.players[0].hand_count)>0
+		UI.text(row, "本房间未公开手牌" if hidden else "暂无手牌", Rect2(180,720,960,75), 26, UI.PALE, false, true)
 	if options_row:
 		for n in range(count):
 			_option(row_cards[first+n], 676-count*107+6+n*214)
@@ -302,6 +313,8 @@ func _refresh() -> void:
 				desc += "也可选择手牌发动「逃脱」。" if state.step == "counter" else "也可选择手牌打出新单位。"
 		if legal.is_empty():
 			desc = "暂无可选的牌。\n请选择下方行动。"
+		if state.step == "waiting":
+			desc = "观战时可以查看公开卡牌和行动记录。" if state.get("watching") else "轮到你时，可用操作会出现在这里。"
 		UI.picture(actions, preload("res://mark.svg"), Rect2(1349,253,123,123))
 		UI.text(actions, desc, Rect2(1278,395,265,124), 21, UI.PALE, false, true)
 	var hint := "已选 %d / %d" % [selected.size(), int(state.max)]
@@ -375,7 +388,7 @@ func _preview(card: Dictionary) -> void:
 			details += "\n" + str(card.desc)
 		UI.text(actions, details, Rect2(1261,247,298,267), 22, UI.ICE, true, true)
 		return
-	var heading := "我方" if int(card.owner) == 0 else "对方"
+	var heading := _seat_name(int(card.owner)) if state.get("watching") else ("我方" if int(card.owner) == 0 else "对方")
 	var zone := zone_name(card)
 	if state.step == "reaction" and state.pending is Dictionary and card.id == state.pending.id:
 		zone = "待响应"

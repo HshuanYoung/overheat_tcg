@@ -77,7 +77,9 @@ class Transport {
             if (it == peers_.end()) continue;
             auto &peer = it->second;
             if (!message.text.empty() && peer.reserve(message.text.size())) {
-                if (peer.socket->send(message.text, websocketpp::frame::opcode::text))
+                const auto type = message.binary ? websocketpp::frame::opcode::binary
+                                                 : websocketpp::frame::opcode::text;
+                if (peer.socket->send(message.text, type))
                     peer.close(status::internal_endpoint_error, "send failed");
             }
             if (message.close)

@@ -3,6 +3,8 @@
 // or retries with a consumed ticket.
 import { randomBytes } from 'node:crypto';
 import { createRequire } from 'node:module';
+import { setTimeout as delay } from 'node:timers/promises';
+import { inflateSync } from 'node:zlib';
 import http from 'node:http';
 import https from 'node:https';
 
@@ -48,6 +50,51 @@ function summarize(samples) {
   const at=p=>round(samples[Math.ceil(p*samples.length)-1]);
   return {samples:samples.length,p50:at(.5),p95:at(.95),p99:at(.99),max:at(1)};
 }
+export const playOptions={
+  turns:{type:'string'}, actions:{type:'string'}, 'think-ms':{type:'string'}, compressed:{type:'boolean'}
+};
+export function configurePlay(report,args) {
+  const {turns,actions,'think-ms':think}=args;
+  const uint=(s,min,max)=>/^\d+$/.test(s) && Number(s)>=min && Number(s)<=max;
+  verify(turns===undefined || actions===undefined,'choose either --turns or --actions');
+  if (turns!==undefined) verify(uint(turns,1,40),'--turns must be 1..40');
+  if (actions!==undefined) verify(uint(actions,1,500),'--actions must be 1..500');
+  if (think!==undefined) verify((turns || actions) && uint(think,0,5000),
+    '--think-ms requires a long run and must be 0..5000');
+  report.compressed=!!args.compressed;
+  if (!turns && !actions) return;
+  report.goal={turns:Number(turns||0),actions:Number(actions||0),thinkMs:Number(think??120)};
+  report.scope=report.scope.replace('synchronized surrender.',
+    'concurrent independent games until natural end or surrender at target.');
+  report.method+=' Action counts start after first main. A turn target counts complete turns. '+
+    'Think delay varies between 50% and 150% of its setting and is excluded from action latency.';
+}
+
+const maxBytes=2*1024*1024;
+const decoder=new TextDecoder('utf-8',{fatal:true});
+function decode(data,binary,compressed,wire) {
+  ++wire.rxFrames;
+  wire.rxBytes+=data.length;
+  let bytes=data;
+  if (binary) {
+    verify(compressed && data.length>4,'unexpected binary frame');
+    const size=data.readUInt32LE(0);
+    verify(size>0 && size<=maxBytes,'invalid compressed view length');
+    const result=inflateSync(data.subarray(4),{maxOutputLength:size,info:true});
+    bytes=result.buffer;
+    verify(bytes.length===size && result.engine.bytesWritten===data.length-4,'compressed length mismatch');
+  }
+  const msg=JSON.parse(decoder.decode(bytes));
+  verify(!binary || msg.op==='view','binary non-view frame');
+  if (msg.op==='view') {
+    ++wire.views;
+    if (binary) ++wire.binaryViews;
+    wire.viewRawBytes+=bytes.length;
+    wire.viewWireBytes+=data.length;
+  }
+  return msg;
+}
+
 export function matchReport(mode,count,pack=packVersion) {
   const wan=mode==='wan';
   return {
@@ -62,7 +109,7 @@ export function matchReport(mode,count,pack=packVersion) {
 }
 
 export async function playMatches(users,report,{sample,signal}={}) {
-  const {mode,pack,clients:count,totals,errors,phaseMs:phases}=report;
+  const {mode,pack,clients:count,totals,errors,phaseMs:phases,goal,compressed}=report;
   const wan=mode==='wan', tls=mode!=='local';
   verify(['local','nginx','wan'].includes(mode) && validKey(pack),'invalid mode or pack');
   if (wan) verify([2,100].includes(count) && pack===packVersion,'invalid WAN test profile');
@@ -71,7 +118,14 @@ export async function playMatches(users,report,{sample,signal}={}) {
   const address=wan?host:'127.0.0.1';
   const url=tls?'wss://'+address+'/battle/':'ws://127.0.0.1:19774/';
   const networkTimeout=wan?45000:30000;
-  const timings={}, players=[];
+  const timings={}, players=[], perStep=Object.create(null);
+  const wire=report.wire={txFrames:0,txBytes:0,rxFrames:0,rxBytes:0,
+    views:0,binaryViews:0,viewRawBytes:0,viewWireBytes:0};
+  report.method+=' Wire counts cover WebSocket application payloads, including any 4-byte length prefix. HTTP, framing, TLS and control traffic are excluded.';
+  if (goal) {
+    report.games=[];
+    Object.assign(totals,{attempted:0,actions:0,violations:0,illegal:0,natural:0,target:0});
+  }
   let phase='login',timer,deadline,failure,stopping=false;
   const agent=tls?new https.Agent({keepAlive:true,servername:host,rejectUnauthorized:true}):
     new http.Agent({keepAlive:true});
@@ -152,7 +206,7 @@ export async function playMatches(users,report,{sample,signal}={}) {
       check();
       const opening=now();
       const ws=this.ws=new WebSocket(url,{
-        agent,followRedirects:false,perMessageDeflate:false,maxPayload:2*1024*1024,handshakeTimeout:networkTimeout,
+        agent,followRedirects:false,perMessageDeflate:false,maxPayload:maxBytes,handshakeTimeout:networkTimeout,
         ...(tls?{servername:host,headers:{Host:host},rejectUnauthorized:true}:{})
       });
       ws.on('error',error=>{if (!stopping) abort(error);});
@@ -161,13 +215,13 @@ export async function playMatches(users,report,{sample,signal}={}) {
         if (stopping) return;
         const at=now();
         try {
-          verify(!binary && this.inbox.length<32,'invalid frame or inbox overflow');
-          const msg=JSON.parse(data.toString());
-          if (msg.op==='error') {
+          verify(this.inbox.length<32,'inbox overflow');
+          const msg=decode(data,binary,compressed,wire);
+          if (msg.op==='error' && !(phase==='play' && msg.code==='ILLEGAL')) {
             const code=/^[A-Z_]{1,32}$/.test(msg.code)?msg.code:'REJECTED';
             throw new TestError('server error '+code);
           }
-          verify(msg.op!=='end' || msg.reason==='SURRENDER','premature match end');
+          verify(msg.op!=='end' || msg.reason==='SURRENDER' || (phase==='play' && msg.reason!=='RULE_ERROR'),'premature match end');
           if (msg.op==='room') {
             const other=msg.players?.[1-msg.seat]?.user;
             verify(this.queued!==undefined && msg.mode==='match' && /^[0-9]{6}$/.test(msg.room) &&
@@ -189,7 +243,8 @@ export async function playMatches(users,report,{sample,signal}={}) {
           verify(expectedPeer(ws._socket),'unexpected WebSocket peer');
           this.sent=now();
           record('connect',this.sent-opening);
-          this.send({op:'login',pack,token:auth.token,device:this.device});
+          this.send({op:'login',pack,token:auth.token,device:this.device,
+            ...(compressed?{viewEncoding:'zlib-v1'}:{})});
         } catch(error) {abort(error);}
       });
       const welcome=await this.next('welcome');
@@ -200,27 +255,37 @@ export async function playMatches(users,report,{sample,signal}={}) {
     }
     send(body) {
       check();
-      this.ws.send(JSON.stringify(body));
+      const json=JSON.stringify(body);
+      this.ws.send(json);
+      ++wire.txFrames;
+      wire.txBytes+=Buffer.byteLength(json);
     }
-    async next(op) {
+    async next(op,allowIllegal=false) {
       for (;;) {
         check();
-        if (!this.inbox.length) await new Promise(done=>{this.wake=done;});
+        if (!this.inbox.length) await new Promise(done=>{
+          const timeout=setTimeout(()=>abort(new TestError('timeout waiting for '+op)),wan?120000:90000);
+          this.wake=()=>{clearTimeout(timeout);done();};
+        });
         this.wake=null;
         check();
         const msg=this.inbox.shift();
         if (msg.op==='queued') continue;
+        if (allowIllegal && msg.op==='error' && msg.code==='ILLEGAL') return null;
         if (this.room) verify(msg.room===this.room,'wrong room');
         verify(msg.op===op,'unexpected message while waiting for '+op);
         return msg;
       }
     }
-    async view() {
-      const {view,at}=await this.next('view');
+    async view(allowIllegal=false) {
+      const response=await this.next('view',allowIllegal);
+      if (!response) return false;
+      const {view,at}=response;
       verify(this.room && view.players[1].hand.length===0 && !view.error &&
         (!this.state || view.revision>this.state.revision),'invalid or stale projection');
       this.state=view;
       this.at=at;
+      return true;
     }
   }
 
@@ -265,11 +330,107 @@ export async function playMatches(users,report,{sample,signal}={}) {
     ++totals.finished;
   }
 
+  function validChoice(v) {
+    const ids=v.suggested;
+    if (!Array.isArray(ids) || ids.length>128 || new Set(ids).size!==ids.length ||
+      !ids.every(id=>Number.isInteger(id) && id>=0 && id<=100000000 && id!==9999)) return false;
+    if (ids.length===1 && v.buttons.some(b=>b.id===ids[0])) return true;
+    return !!v.action && ids.length>=v.min && ids.length<=v.max &&
+      ids.every(id=>v.options.some(c=>c.id===id));
+  }
+
+  function inspect(pair) {
+    const [a,b]=pair.map(p=>p.state);
+    verify(a.revision===b.revision && a.rawActor===b.rawActor && a.turn===b.turn &&
+      a.done===b.done && a.phaseKey===b.phaseKey && a.active===1-b.active &&
+      [0,1].includes(a.rawActor),'inconsistent game state');
+    for (const p of pair) {
+      const v=p.state;
+      const other=pair[1-p.seat].state;
+      verify(v.players[0].hand.length===v.players[0].hand_count &&
+        v.players[0].hand_count===other.players[1].hand_count,'inconsistent hand count');
+      if (v.rawActor!==p.seat || v.done) {
+        verify(!v.options.length && !v.buttons.length && !v.suggested.length && !v.pending,
+          'private controls exposed');
+      } else verify(v.actor===0,'unexpected active seat');
+    }
+    return a;
+  }
+
+  async function play(pair,index) {
+    const start=now();
+    const game={index,actions:0,turn:1,result:'incomplete'};
+    report.games.push(game);
+    const {actions,turns,thinkMs}=goal;
+    while (true) {
+      check();
+      const base=inspect(pair);
+      game.turn=base.turn;
+      if (base.done) {
+        const ends=await Promise.all(pair.map(p=>p.next('end')));
+        const {rawWinner,reason}=base;
+        verify([0,1].includes(rawWinner) && /^[A-Z0-9_]{1,64}$/.test(reason) &&
+          !['SURRENDER','RULE_ERROR','TIMEOUT'].includes(reason) &&
+          pair.every(p=>p.state.rawWinner===rawWinner && p.state.reason===reason) &&
+          ends.every(m=>m.winner===rawWinner && m.reason===reason && m.rated===false),
+          'inconsistent natural outcome');
+        game.result='natural';
+        game.reason=reason;
+        ++totals.natural;
+        ++totals.finished;
+        break;
+      }
+      if ((actions && game.actions>=actions) || (turns && base.turn>turns)) {
+        await finish(pair);
+        game.result='target';
+        ++totals.target;
+        break;
+      }
+      const active=pair[base.rawActor],other=pair[1-base.rawActor];
+      const v=active.state;
+      const step=/^[a-z_]{1,32}$/.test(v.step)?v.step:'other';
+      if (game.actions>=600 || !validChoice(v)) {
+        game.result=game.actions>=600?'safetyLimit':'invalidSuggestion';
+        ++totals.violations;
+        errors.push('game '+index+' '+step+': '+game.result);
+        await finish(pair);
+        break;
+      }
+      // A game has one outstanding action. Both seats independently timestamp
+      // frames on arrival, including when the peer receives its frame first.
+      if (thinkMs) await delay(Math.round(thinkMs*(.5+Math.random())));
+      check();
+      const sent=now();
+      active.send({op:'act',room:active.room,revision:v.revision,ids:v.suggested});
+      ++totals.attempted;
+      if (!await active.view(true)) {
+        ++totals.violations;
+        ++totals.illegal;
+        game.result='illegal';
+        errors.push('game '+index+' '+step+': ILLEGAL');
+        await finish(pair);
+        break;
+      }
+      await other.view();
+      inspect(pair);
+      const both=Math.max(active.at,other.at)-sent;
+      record('actionToBothViews',both);
+      record('actionToActorView',active.at-sent);
+      record('actionToPeerView',other.at-sent);
+      (perStep[step]??=[]).push(both);
+      ++totals.actions;
+      ++game.actions;
+    }
+    game.durationMs=round(now()-start);
+    record('gameToEnd',game.durationMs);
+  }
+
   async function run() {
     phase='login';
     sample?.('beforeLogin');
     if (sample) timer=setInterval(()=>{try {sample();} catch(error) {abort(error);}},report.intervalMs);
-    deadline=setTimeout(()=>abort(new TestError('run deadline exceeded')),wan?360000:180000);
+    const allowance=goal?(goal.actions||600)*(1500+1.5*goal.thinkMs):0;
+    deadline=setTimeout(()=>abort(new TestError('run deadline exceeded')),(wan?360000:180000)+allowance);
     const start=now();
     await pool(p=>p.login());
     const ready=now();
@@ -295,10 +456,24 @@ export async function playMatches(users,report,{sample,signal}={}) {
     phases.queueThroughMain=round(now()-queued);
     verify(rooms.size===count/2 && totals.atMain===count/2,'missing matches');
     sample?.('allAtMain');
-    phase='surrender';
-    const ending=now();
-    await Promise.all([...rooms.values()].map(finish));
-    phases.surrender=round(now()-ending);
+    if (goal) {
+      phase='play';
+      const startPlay=now();
+      const before={...wire};
+      try {
+        await Promise.all([...rooms.values()].map((pair,i)=>play(pair,i+1)));
+      } finally {
+        phases.play=round(now()-startPlay);
+        report.playWire=Object.fromEntries(Object.keys(wire).map(k=>[k,wire[k]-before[k]]));
+        report.actionsPerSecond=round(totals.actions*1000/Math.max(1,phases.play));
+        report.actionToBothViewsByStep=Object.fromEntries(Object.entries(perStep).map(([k,v])=>[k,summarize(v)]));
+      }
+    } else {
+      phase='surrender';
+      const ending=now();
+      await Promise.all([...rooms.values()].map(finish));
+      phases.surrender=round(now()-ending);
+    }
     check();
     verify(totals.finished===count/2,'missing results');
     sample?.('afterEnd');

@@ -14,6 +14,7 @@ struct Delivery {
     std::string text;
     bool close = false;
     std::string reason{};
+    bool binary = false;
 };
 
 // A single owner serializes input and expiration. Socket IDs must not be reused.

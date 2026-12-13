@@ -1,6 +1,7 @@
 // Node 22+. Real loopback transport, fresh identities, no external accounts or database.
-// node script/test-p4-online.mjs build/p4 [--timeout]
+// node script/test-p4-online.mjs build/p4 [--timeout] [--compressed]
 import { strict as assert } from 'node:assert';
+import { inflateSync } from 'node:zlib';
 import { randomBytes } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
@@ -11,6 +12,8 @@ import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const dir = process.argv[2] || 'build/p4';
+const compressed = process.argv.includes('--compressed');
+let binaryViews = 0;
 const exe = name => join(dir,'overheat_' + name + (process.platform === 'win32' ? '.exe' : ''));
 const header = process.argv.includes('--pack') ? process.argv[process.argv.indexOf('--pack') + 1]
   : join(dir,'full/pack_version.hpp');
@@ -29,7 +32,8 @@ server.stderr.pipe(process.stderr);
 let url;
 const clients = new Set();
 const children = new Set([server]);
-function peer(socket) {
+function peer(socket, acceptsBinary) {
+  socket.binaryType = 'arraybuffer';
   let pending;
   const messages = [];
   const client = {
@@ -53,13 +57,28 @@ function peer(socket) {
       }
     }
   };
-  socket.onmessage = m => { messages.push(JSON.parse(m.data)); pending?.(); };
+  socket.onmessage = m => {
+    if (typeof m.data === 'string') messages.push(JSON.parse(m.data));
+    else {
+      assert(acceptsBinary, 'binary frame on legacy connection');
+      const frame = Buffer.from(m.data);
+      const size = frame.readUInt32LE(0);
+      assert(size <= 2*1024*1024 && frame.length < size);
+      const raw = inflateSync(frame.subarray(4), {maxOutputLength:size});
+      assert.equal(raw.length,size);
+      const view = JSON.parse(raw.toString());
+      assert.equal(view.op,'view');
+      messages.push(view);
+      ++binaryViews;
+    }
+    pending?.();
+  };
   socket.onclose = () => { clients.delete(client); pending?.(); };
   clients.add(client);
   return client;
 }
 async function connect(name, extra = {}, rejection = '') {
-  const c = peer(new WebSocket(url));
+  const c = peer(new WebSocket(url),extra.viewEncoding==='zlib-v1');
   await once(c.socket,'open');
   c.send({op:'login',token:tickets[name],device:devices[name],pack:version,...extra});
   if (rejection) {
@@ -128,7 +147,7 @@ async function friends() {
   const owner = await connect('owner');
   let a = await connect('alice');
   const b = await connect('bob');
-  const observer = await connect('viewer');
+  const observer = await connect('viewer',{viewEncoding:'zlib-v1'});
   owner.send({op:'create',listed:true,watch:true});
   const {room} = await owner.next('room');
   a.send({op:'list'});
@@ -223,8 +242,8 @@ async function friends() {
   console.log('PASS private friend room, default spectator view hides both hands');
 }
 async function match() {
-  let a = await connect('first');
-  const b = await connect('second');
+  let a = await connect('first',{viewEncoding:'zlib-v1'});
+  const b = await connect('second',{viewEncoding:'zlib-v1'});
   const stranger = await connect('third');
   await a.next('lobby');
   await refused(a,{op:'queue',code:'x'},'DECK');
@@ -303,6 +322,10 @@ try {
   await connect('alice',{pack:random()},'PACK');
   await friends();
   await match();
+  if (compressed) {
+    assert(binaryViews > 10,'expected compressed views for opted-in players');
+    console.log('PASS independent zlib views and legacy takeover',binaryViews);
+  }
   console.log('PASS P4 WebSocket on loopback',version);
 } finally {
   for (const c of clients) c.close();

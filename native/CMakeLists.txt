@@ -99,8 +99,12 @@ if(PROJECT_IS_TOP_LEVEL)
         add_test(NAME p3_share COMMAND overheat_share --self-test)
         if(OVERHEAT_ONLINE)
             set(_test_dir "${CMAKE_CURRENT_SOURCE_DIR}/../script")
+            set(_wire_options "")
+            if(ZLIB_FOUND)
+                set(_wire_options --compressed)
+            endif()
             add_test(NAME p4_online COMMAND "${OVERHEAT_NODE}" "${_test_dir}/test-p4-online.mjs"
-                "$<TARGET_FILE_DIR:overheat_online>" --pack "${CMAKE_CURRENT_BINARY_DIR}/full/pack_version.hpp")
+                "$<TARGET_FILE_DIR:overheat_online>" --pack "${CMAKE_CURRENT_BINARY_DIR}/full/pack_version.hpp" ${_wire_options})
             add_test(NAME p4_views COMMAND "${OVERHEAT_NODE}" --import tsx "${_test_dir}/test-p4-views.mts"
                 --lua "$<TARGET_FILE:overheat_full>")
             add_test(NAME p4_restart COMMAND "${OVERHEAT_NODE}" "${_test_dir}/test-p4-restart.mjs"

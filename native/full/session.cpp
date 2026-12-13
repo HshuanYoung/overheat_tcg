@@ -40,6 +40,62 @@ void tick(lua_State* L,lua_Debug*) {
     lua_getallocf(L,&data);
     if(--static_cast<Budget*>(data)->ticks<=0) luaL_error(L,"card instruction limit reached");
 }
+
+// Continuous effects visit all zones on both sides. Most of the work here
+// is the JS value model's get(object, "field") and truth(value), including
+// for absent fields. Keep exceptional keys, built-ins, indexed collections
+// and conversions in runtime.lua. Never cache a value or a card across calls.
+int read_field(lua_State* L) {
+    if(lua_type(L,1)==LUA_TTABLE && lua_type(L,2)==LUA_TSTRING &&
+       lua_getmetatable(L,1) && lua_rawequal(L,-1,lua_upvalueindex(1)) &&
+       !lua_rawequal(L,2,lua_upvalueindex(3))) {
+        lua_settop(L,2);
+        // A present property with value undefined is boxed for Object.keys.
+        if(lua_rawget(L,1)==LUA_TTABLE && lua_rawequal(L,-1,lua_upvalueindex(2)))
+            lua_pushnil(L);
+        return 1;
+    }
+    lua_settop(L,2);
+    lua_pushvalue(L,lua_upvalueindex(4));
+    lua_insert(L,1);
+    lua_call(L,2,1);
+    return 1;
+}
+int truth(lua_State* L) {
+    bool result=true;
+    switch(lua_type(L,1)) {
+        case LUA_TNONE:
+        case LUA_TNIL: result=false; break;
+        case LUA_TBOOLEAN: result=lua_toboolean(L,1)!=0; break;
+        case LUA_TTABLE: result=!lua_rawequal(L,1,lua_upvalueindex(1)); break;
+        case LUA_TSTRING: result=lua_rawlen(L,1)!=0; break;
+        case LUA_TNUMBER: {
+            const auto n=lua_tonumber(L,1);
+            result=n!=0 && n==n; // Both signed zero and NaN are falsy.
+            break;
+        }
+    }
+    lua_pushboolean(L,result);
+    return 1;
+}
+void bind_values(lua_State* L) {
+    // Derive both private tags using this VM's own object constructor.
+    // The closure holds (OBJECT, UNDEF, special key, original getter).
+    lua_getglobal(L,"object");
+    lua_pushliteral(L,"field");
+    lua_pushnil(L);
+    lua_call(L,2,1);
+    if(!lua_getmetatable(L,-1) || lua_getfield(L,-2,"field")!=LUA_TTABLE)
+        luaL_error(L,"missing runtime object tags");
+    lua_pushliteral(L,"hasOwnProperty");
+    lua_getglobal(L,"get");
+    lua_pushcclosure(L,read_field,4);
+    lua_setglobal(L,"get");
+    lua_pop(L,1);
+    lua_getglobal(L,"NULL");
+    lua_pushcclosure(L,truth,1);
+    lua_setglobal(L,"truth");
+}
 #ifdef OVERHEAT_SERVER_CACHE
 // Compile embedded, checksum-pinned source once per server process. Bytecode
 // never comes from the wire or disk. Every match still has a separate Lua heap,
@@ -96,9 +152,16 @@ int init(lua_State* L) {
         lua_call(L,0,0);
     }
 #endif
+    bind_values(L);
     // Rule closures live for the entire session. Collect the short-lived
     // candidate lists and transaction snapshots separately.
+#ifdef OVERHEAT_SERVER_CACHE
+    // On the two-core host 50 live heaps share one memory allowance. Start
+    // minor/major collections after 10%/48% growth instead of 20%/100%.
+    lua_gc(L,LUA_GCGEN,10,48);
+#else
     lua_gc(L,LUA_GCGEN,0,0);
+#endif
     return 0;
 }
 int call(lua_State* L) {

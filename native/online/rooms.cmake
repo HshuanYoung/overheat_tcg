@@ -18,6 +18,13 @@ target_compile_definitions(overheat_core PRIVATE OVERHEAT_SERVER_CACHE)
 add_library(overheat_rooms STATIC online/rooms.cpp)
 target_include_directories(overheat_rooms PUBLIC online PRIVATE "${_json_dir}")
 target_link_libraries(overheat_rooms PUBLIC overheat_core)
+# Clients explicitly opt in per socket. A server built without zlib keeps
+# the original JSON wire format even for clients supporting both formats.
+find_package(ZLIB QUIET)
+if(ZLIB_FOUND)
+    target_link_libraries(overheat_rooms PRIVATE ZLIB::ZLIB)
+    target_compile_definitions(overheat_rooms PRIVATE OVERHEAT_COMPRESS_VIEWS)
+endif()
 if(NOT MSVC)
     target_compile_options(overheat_rooms PRIVATE -Wall -Wextra -Wpedantic)
 endif()

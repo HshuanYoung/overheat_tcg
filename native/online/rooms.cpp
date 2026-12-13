@@ -13,6 +13,9 @@
 #include <set>
 #include <stdexcept>
 #include <utility>
+#ifdef OVERHEAT_COMPRESS_VIEWS
+#include <zlib.h>
+#endif
 
 namespace overheat::online {
 namespace {
@@ -25,6 +28,7 @@ constexpr std::size_t history_limit = 1024 * 1024;
 
 struct User {
     Id socket = 0;
+    bool compress_views = false;
     string device;
     string room;
     DeckRefs deck;
@@ -33,6 +37,27 @@ struct User {
     Millis recent_until = 0;
     int count = 0;
 };
+
+// Independent streams for each already-redacted projection. No cross-seat
+// dictionary, no login credentials and no dependency on a preceding frame.
+Delivery view_frame(const User& user, const string& text) {
+#ifdef OVERHEAT_COMPRESS_VIEWS
+    if (user.compress_views && text.size() >= 512 && text.size() <= 2 * 1024 * 1024) {
+        const auto size = static_cast<uLong>(text.size());
+        uLongf bytes = compressBound(size);
+        string compressed(4 + bytes, '\0');
+        for (int i = 0; i < 4; ++i)
+            compressed[i] = static_cast<char>((size >> (8 * i)) & 255);
+        if (compress2(reinterpret_cast<Bytef*>(compressed.data() + 4), &bytes,
+                      reinterpret_cast<const Bytef*>(text.data()), size, Z_BEST_SPEED) == Z_OK &&
+            bytes + 4 < size) {
+            compressed.resize(bytes + 4);
+            return {user.socket,std::move(compressed),false,{},true};
+        }
+    }
+#endif
+    return {user.socket,text};
+}
 
 struct Room {
     string code, owner, host;
@@ -236,9 +261,9 @@ struct Rooms::State {
         }
     }
     void view(const Room& r, const string& name) {
-        const auto id = users.at(name).socket;
+        const auto& user = users.at(name);
         const auto& text = r.views[r.seat(name)];
-        if (id && !text.empty()) out.push_back({id,text,false});
+        if (user.socket && !text.empty()) out.push_back(view_frame(user,text));
     }
     void release(const string& name) {
         auto& u = users.at(name);
@@ -360,6 +385,7 @@ struct Rooms::State {
         }
         connections.emplace(id,name);
         u.socket = id;
+        u.compress_views = request.contains("viewEncoding") && request.at("viewEncoding") == "zlib-v1";
         u.device = device;
         tell(name,{{"op","welcome"},{"user",name},{"pack",string(FullSession::pack_version())}});
         if (!u.receipt.is_null()) {

@@ -1,4 +1,4 @@
-# Overheat 0.4.1 备用站
+# Overheat 0.4.2 备用站
 
 `hsyoung.icu` 在 Ubuntu 备用机上运行独立的测试库。沿用该站 Web 的账号表和 bcrypt 校验，游戏登录不修改网页 JWT。正式站 `ohtcg.cn` 和正式库均不参与。客户端入口见[联机测试](../../client/README.md)，房间规则见[对战服务](../../native/online/README.md)。
 
@@ -14,11 +14,13 @@
 完整项目安装依赖后，在项目根目录执行以下命令。登录服务的构建产物为 `build/p4/auth.cjs`，部署时保留外部依赖。备用机使用 Node 25.8.1、GCC 13.3 和 CMake 3.28.3。小内存环境采用单任务编译。规则包和传输依赖的校验方式见[本机构建说明](../../native/online/README.md)。
 
 ```bash
+node --import tsx script/test-client-library.mts
 node script/build-client-auth.mjs
 node script/test-client-auth.mjs
 cmake -S native -B build/p4 -DCMAKE_BUILD_TYPE=Release -DOVERHEAT_ONLINE=ON '-DCMAKE_CXX_FLAGS_RELEASE=-O1 -DNDEBUG'
 cmake --build build/p4 --target overheat_online overheat_full --parallel 1
 node script/test-p4-restart.mjs build/p4
+node script/test-p4-online.mjs build/p4 --compressed
 ```
 
 备用机在 `project/` 下单独编译 C++，本机已提前打包登录服务。重新构建 C++ 时在同一终端先执行以下命令。工具目录由 Ubuntu 的 cmake、cmake-data、librhash0、libjsoncpp25 软件包解包而来。无需替换系统的 Node 或 CMake。
@@ -43,6 +45,16 @@ cd "$OVERHEAT_HOME/project"
 - 服务重启后，公开局在重连时于独立的规则会话重放，好友局由原托管端恢复并发布视图。断线按原截止时间计 120 秒，停机时间计入。意外退出时按最近心跳保守计算，常规心跳间隔 2 秒。超时结束不计胜负。候场房间、队列与普通观战者不持久化。本机 `--local` 模式也不持久化。
 - 终局只保留 `state/finished/` 下的结果摘要，包含玩家标识及结束原因，省去设备、牌表、种子和指令。当前未接入排位、玩家库存或自动归档清理。上线前需制定结果保留期限并监测磁盘余量。
 
+## 个人卡库
+
+`POST /api/client/library` 只接受同一登录会话的 Bearer 凭据和绑定的 `device`，每个会话每分钟最多 30 次。服务从当前账号读取用户名、显示名、卡组和正库存，在异步查询后重新检查登录状态。单套牌表原始数据超过 256 KiB 时标为不可用，总响应上限 2 MiB。构筑合法性与缺卡数量分开显示，调整版共享原版库存，稀有度分开计算。选择牌表只设置下次待用的分享码，C++ 在准备或入队时解码并锁定 50 个精确版本。
+
+网页卡表变动后先运行 `node --import tsx script/test-client-library.mts --write`，审阅 `server/client_card_index.ts` 并与原生卡表一起更新。常规构建应使用不带 `--write` 的检查命令以发现漂移。这个索引随登录服务打包，运行时无需导入全部对战逻辑。
+
+可用 `node script/p4-test-users.mjs create PRIVATE.json` 建立独立的两人验收批次。仅在备用库、空卡库上运行 `node script/seed-p4-library.mjs /绝对路径/overheat_share`，标准输入为同批两个用户的 ID 数组，不含密码。脚本使用事务分别添加钢铁阵线和冒险者公会及对应库存，拒绝覆盖现有数据。临时压测账号应走下面的独立流程，避免写入长期卡库。
+
+从 Windows 工程根目录运行 `node script/test-p4-live-library.mjs` 时通过标准输入传入私有的两人测试数组，默认只读核对 Web 和客户端。加 `--lock build/p4-cloud` 会新建一套临时副本，在好友房准备后从网页接口修改副本，验证本局托管牌表和后续读取的差异，双方确认结果后只清除本次测试副本。仅可在两个验收账号未参与其他对局时运行。
+
 ## 隔离压测
 
 在备用机的 `auth/` 下放置 `script/p4-test-users.mjs`、`script/p4-match-load.mjs` 和 `script/benchmark-p4-cloud.mjs`。先确认测试队列空闲，在独立库上用新文件名运行两人自检。
@@ -56,3 +68,11 @@ node script/benchmark-p4-cloud.mjs --mode nginx --count 2 \
 脚本校验库名、账号和 InnoDB，分批登录，全部在线后同时入队，双方各换一张牌，进入主要阶段后统一认输并核对双方结果。正常退出自动回收临时身份。异常中断时用 `node script/p4-test-users.mjs revoke 报告路径.users.json` 逐一验证并撤销该批次，禁止按用户名前缀清库。
 
 100 人从单一 IP 登录时需在独占测试窗口临时调高 `auth/benchmark.env` 中的 `OVERHEAT_CLIENT_LOGIN_PER_MINUTE` 并重启登录服务。结束后恢复原配置并再次重启。公网脚本 `script/benchmark-p4-wan.mjs` 从本机 `build/p4-cloud-test/wan.json` 读取预置的同批测试身份，不负责创建或回收。每轮分别保存报告，压测完毕由备用机撤销批次并清理本机临时文件。不要对正式站执行这些操作。
+
+使用 `node script/p4-test-users.mjs create-guests PRIVATE.json` 在备用机建立 100 个临时身份，通过私有通道传输给压测机。收尾时用 `node script/p4-test-users.mjs revoke PRIVATE.json` 核对并撤销该批次。两种压测入口都可用 `--compressed` 请求压缩视图。加 `--actions 100` 或 `--turns 12` 进入长局模式，二者互斥，默认每次操作前随机等待 60 至 180 毫秒。自然终局与达到目标后认输分别记录。比较 `wire.viewRawBytes` 与 `wire.viewWireBytes` 时不包含 TLS、WebSocket 和网络协议头。
+
+```powershell
+node script/benchmark-p4-wan.mjs --count 100 --out baseline.json
+node script/benchmark-p4-wan.mjs --count 100 --compressed --out compressed.json
+node script/benchmark-p4-wan.mjs --count 100 --compressed --turns 40 --think-ms 120 --out sustained.json
+```

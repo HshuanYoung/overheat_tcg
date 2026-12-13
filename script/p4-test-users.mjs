@@ -159,12 +159,12 @@ if (process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
   let db;
   try {
     const [op,path,...extra]=process.argv.slice(2);
-    verify(['create','revoke'].includes(op) && path?.endsWith('.json') && !extra.length,
-      'usage: node script/p4-test-users.mjs create|revoke PRIVATE_FILE.json');
+    verify(['create','create-guests','revoke'].includes(op) && path?.endsWith('.json') && !extra.length,
+      'usage: node script/p4-test-users.mjs create|create-guests|revoke PRIVATE_FILE.json');
     db=await openTestDatabase();
-    if (op==='create') {
-      await createUsers(db,path);
-      console.log('Created 2 temporary test users in a private file.');
+    if (op!=='revoke') {
+      const batch = await createUsers(db,path,op==='create-guests'?100:0);
+      console.log('Created temporary test users in a private file:',batch.users.length);
     } else {
       console.log('Removed temporary test users:',await revokeUsers(db,readPrivateFile(path)));
     }

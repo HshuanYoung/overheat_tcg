@@ -1,14 +1,16 @@
 // Ubuntu staging only, from its .env directory. No public traffic or TLS bypass.
 // node script/benchmark-p4-cloud.mjs --mode local --count 2 --pid CPP_PID --out local2.json
 // Repeat with --count 100 and/or --mode nginx, with a new output filename.
+// Add --turns 12 or --actions 100, optionally --think-ms 120 and --compressed.
 // Set OVERHEAT_CLIENT_LOGIN_PER_MINUTE on the staging login service to cover the run.
 // After a hard stop: node script/p4-test-users.mjs revoke OUTPUT.json.users.json
 import { openSync, closeSync, readFileSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { createUsers, openTestDatabase, revokeUsers, safeError, verify } from './p4-test-users.mjs';
-import { matchReport, packVersion, playMatches } from './p4-match-load.mjs';
+import { playOptions, configurePlay, matchReport, packVersion, playMatches } from './p4-match-load.mjs';
 
 const {values:args}=parseArgs({options:{
+  ...playOptions,
   mode:{type:'string',default:'local'}, count:{type:'string',default:'2'},
   pid:{type:'string'}, 'auth-pid':{type:'string'}, 'db-pid':{type:'string'},
   'nginx-pid':{type:'string',multiple:true}, out:{type:'string'},
@@ -54,6 +56,7 @@ try {
     count>=2 && count<=100 && count%2===0 && out?.endsWith('.json') &&
     Object.values(pids).every(pid=>Number.isSafeInteger(pid) && pid>1),
     'usage: --mode local|nginx --count 2..100 --pid CPP_PID --out NEW_FILE.json');
+  configurePlay(report,args);
   fd=openSync(out,'wx',0o600);
   db=await openTestDatabase();
   sample('preflight');

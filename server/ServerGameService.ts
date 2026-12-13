@@ -7318,6 +7318,7 @@ export const ServerGameService = {
     if (effect.cost && !skipCost) {
       const player = gameState.players[playerUid];
       const costResult = await (effect.cost as any)(gameState, player, liveCard, {
+        event,
         declaredTargets,
         declaredModeId
       });

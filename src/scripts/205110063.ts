@@ -5,6 +5,7 @@ import { addInfluence, createSelectCardQuery, isValkyrieUnit } from './BaseUtil'
 const effect_205110063_item_discount: CardEffect = {
   id: '205110063_item_discount',
   type: 'CONTINUOUS',
+  triggerLocation: ['HAND'],
   content: 'SELF_HAND_COST',
   description: '你的道具区每有1张道具，这张卡AC减少1，最低为0。',
   applyContinuous: (gameState, instance) => {
@@ -16,7 +17,7 @@ const effect_205110063_item_discount: CardEffect = {
     const nextCost = Math.max(0, baseCost - itemCount);
     instance.acValue = nextCost;
     if (nextCost < baseCost) {
-      addInfluence(instance, instance, `ACCESS值-${baseCost - nextCost}`);
+      addInfluence(instance, instance, nextCost === 0 ? 'ACCESS值变为0' : `ACCESS值-${baseCost - nextCost}`);
     }
   }
 };
@@ -80,6 +81,7 @@ const card: Card = {
   colorReq: { YELLOW: 2 },
   faction: '学院要塞',
   acValue: 5,
+  baseAcValue: 5,
   godMark: false,
   displayState: 'FRONT_UPRIGHT',
   feijingMark: false,

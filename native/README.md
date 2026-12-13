@@ -1,10 +1,10 @@
-# Overheat 对战内核 · P2 离线对战
+# Overheat 对战内核 · P3 离线对战
 
-`overheat_core` 是独立 C++17 静态库。它支持一套 50 张预组的完整离线人机对局和五个固定演练。客户端工程和打包流程见 [Godot 客户端](../client/README.md)。原生验证程序无需 Godot、网络服务、账号或卡图。
+`overheat_core` 是独立 C++17 静态库。它支持[全卡对战](full/README.md)、[四套独立预组](P3.md)和五个固定演练。客户端工程和打包流程见 [Godot 客户端](../client/README.md)。运行原生验证程序无需 Godot、Node.js、网络服务、账号或卡图。
 
 ## 构建与比对
 
-在仓库根目录执行。下面的 Windows 命令使用已加入 PATH 的 LLVM-MinGW、CMake 3.22 及以上版本和 Ninja。最后一步另需项目的 Node.js 依赖。
+在仓库根目录执行。下面的 Windows 命令使用已加入 PATH 的 LLVM-MinGW、CMake 3.22 及以上版本和 Ninja。构建前需要 Node.js 和已安装的项目依赖，CMake 会调用仓库中的 TypeScript 编译器生成 Lua 规则。
 
 ```powershell
 cmake -S native -B build/p1-native -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_C_COMPILER=clang.exe" "-DCMAKE_CXX_COMPILER=clang++.exe"

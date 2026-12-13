@@ -28,6 +28,13 @@ foreach(_unit IN LISTS _core)
     target_sources(overheat_lua_vm PRIVATE "${_lua}/${_unit}.c")
 endforeach()
 target_include_directories(overheat_lua_vm PUBLIC "${_lua}")
+# Additional libraries are linked only for the full-session rules. The
+# original restricted pack evaluator still opens no standard libraries.
+add_library(overheat_full_libraries STATIC)
+foreach(_lib lauxlib lbaselib lmathlib lstrlib ltablib lutf8lib)
+    target_sources(overheat_full_libraries PRIVATE "${_lua}/${_lib}.c")
+endforeach()
+target_link_libraries(overheat_full_libraries PUBLIC overheat_lua_vm)
 set_target_properties(overheat_lua_vm PROPERTIES
     POSITION_INDEPENDENT_CODE ON C_VISIBILITY_PRESET hidden)
 if(UNIX)

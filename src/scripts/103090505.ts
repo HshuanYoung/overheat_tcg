@@ -7,7 +7,6 @@ import {
   ensureData,
   getResonanceExiledCard,
   isResonanceExileEvent,
-  isSilverInstrumentCard,
   putUnitOntoField,
   resonanceEffect,
   totalErosionCount
@@ -32,7 +31,7 @@ const silverInstrumentGraveUnits = (playerState: any) =>
   playerState.grave.filter((card: Card) =>
     card.type === 'UNIT' &&
     !card.godMark &&
-    isSilverInstrumentCard(card) &&
+    card.fullName.includes('银乐') &&
     canPutUnitOntoBattlefield(playerState, card)
   );
 
@@ -140,7 +139,7 @@ const reviveSilverInstrument: CardEffect = {
   triggerEvent: 'CARD_EXILED',
   triggerLocation: ['EXILE'],
   isMandatory: false,
-  description: '5-8：共鸣能力将墓地中的这张卡放逐时，舍弃1张手牌，可以将墓地1张《银乐器》非神蚀单位放置到战场。',
+  description: '5-8：共鸣能力将墓地中的这张卡放逐时，舍弃1张手牌，可以将墓地1张《银乐》非神蚀单位放置到战场。',
   condition: (_gameState, playerState, instance, event) =>
     isResonanceExileEvent(event) &&
     getResonanceExiledCard(event)?.gamecardId === instance.gamecardId &&
@@ -154,8 +153,8 @@ const reviveSilverInstrument: CardEffect = {
       gameState,
       playerState.uid,
       silverInstrumentGraveUnits(playerState),
-      '选择银乐器单位',
-      '选择墓地中最多1张卡名含《银乐器》的非神蚀单位放置到战场。',
+      '选择银乐单位',
+      '选择墓地中最多1张卡名含《银乐》的非神蚀单位放置到战场。',
       0,
       1,
       { sourceCardId: instance.gamecardId, effectId: '103090505_resonance_revive_silver_instrument' },
@@ -164,8 +163,8 @@ const reviveSilverInstrument: CardEffect = {
   },
   targetSpec: {
     preselect: false,
-    title: '选择银乐器单位',
-    description: '选择墓地中1张卡名含《银乐器》的非神蚀单位放置到战场。',
+    title: '选择银乐单位',
+    description: '选择墓地中1张卡名含《银乐》的非神蚀单位放置到战场。',
     minSelections: 0,
     maxSelections: 1,
     zones: ['GRAVE'],

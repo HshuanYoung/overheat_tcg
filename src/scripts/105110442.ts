@@ -32,7 +32,7 @@ const effect_105110442_enter: CardEffect = {
     event.sourceCardId === instance.gamecardId &&
     event.data?.zone === 'UNIT' &&
     wasPlayedFromHand(instance) &&
-    getOnlyGodMarkUnit(playerState)?.gamecardId === instance.gamecardId,
+    !!getOnlyGodMarkUnit(playerState),
   execute: async (instance, gameState, playerState) => {
     const topCards = getTopDeckCards(playerState, 3);
     if (topCards.length === 0) return;

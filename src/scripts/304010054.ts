@@ -57,6 +57,7 @@ const cardEffects: CardEffect[] = [universalEquipEffect, {
 }, {
   id: '304010054_return_with_unit',
   type: 'TRIGGER',
+  isGlobal: true,
   triggerLocation: ['ITEM'],
   triggerEvent: ['CARD_LEFT_ZONE', 'CARD_LEFT_FIELD'] as any,
   isMandatory: true,

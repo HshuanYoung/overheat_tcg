@@ -32,7 +32,7 @@ const cardEffects: CardEffect[] = [{
     zones: ['UNIT'],
     controller: 'SELF',
     getCandidates: (_gameState, playerState) =>
-      ownUnits(playerState).filter(unit => nameContains(unit, '閽㈠叺')).map(card => ({ card, source: 'UNIT' as any }))
+      ownUnits(playerState).filter(unit => nameContains(unit, '钢兵')).map(card => ({ card, source: 'UNIT' as any }))
   },
   onQueryResolve: async (instance, gameState, _playerState, selections) => {
     const target = selections[0] ? AtomicEffectExecutor.findCardById(gameState, selections[0]) : undefined;

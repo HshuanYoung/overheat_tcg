@@ -27,10 +27,12 @@ async function api(path,token,body,status=200,method=body?'POST':'GET') {
     body:body?JSON.stringify(body):undefined
   });
   const label=method+' '+path.replace(/user\/decks\/.+$/,'user/decks/:id');
-  check(response.status===status,label+' HTTP '+response.status+' expected '+status);
+  const alternatives=Array.isArray(status);
+  check(alternatives?status.includes(response.status):response.status===status,
+    label+' HTTP '+response.status+' expected '+status);
   const data=await response.json();
-  if(status!==200) check(data?.error,label+' missing error');
-  return data;
+  if(response.status!==200) check(data?.error,label+' missing error');
+  return alternatives?{status:response.status,data}:data;
 }
 const webRows=async p=>(await api('user/decks',p.web)).decks;
 const stock=async p=>(await api('user/collection',p.web)).collection;
@@ -194,9 +196,26 @@ async function exercises(other,p) {
   check((await readback(p,a.id,changed,1)).revision===third.revision,'save-as modified the first copy');
   console.log('PASS save-as, editable 49-card draft, Web-first conflict preserved, account and device isolation');
 
+  // Two authenticated HTTP services, two independent database connections,
+  // one base revision. Neither arrival order is assumed.
+  const webEdit={name:tag+'web-race',cards:changedOnWeb.cards};
+  const appEdit={name:tag+'app-race',cards:draft.cards};
+  for(const allowed of [webEdit,appEdit]) permit(p,b.id,allowed);
+  const [webResult,appResult]=await Promise.all([
+    api('user/decks/'+b.id,p.web,{...webEdit,revision:fresh.revision},[200,409],'PUT'),
+    save(p,{id:b.id,...appEdit,revision:fresh.revision},[200,409])
+  ]);
+  check(webResult.status!==appResult.status,'concurrent edits did not select exactly one writer');
+  const winner=webResult.status===200?webEdit:appEdit;
+  const receipt=webResult.status===200?webResult.data:appResult.data.deck;
+  const actual=await readback(p,b.id,winner);
+  check(receipt?.revision===actual.revision && actual.revision!==fresh.revision,
+    'concurrent edit receipt does not match committed contents');
+  console.log('PASS simultaneous Web and game saves accepted one write, rejected the other with HTTP 409');
+
   const revoked=await logout(p);
   await save(p,write,401,revoked);
-  check(matching(exactCopy(p,await webRows(p),b.id),changedOnWeb),'revoked session wrote to the copy');
+  check(matching(exactCopy(p,await webRows(p),b.id),winner),'revoked session wrote to the copy');
 }
 async function run(users) {
   const accounts=[];

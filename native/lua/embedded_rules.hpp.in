@@ -2,4 +2,5 @@
 namespace overheat {
 inline constexpr char embedded_rules[] = R"p1lua(@PACK_SOURCE@)p1lua";
 inline constexpr char resonance_rules[] = R"p3lua(@RESONANCE_SOURCE@)p3lua";
+inline constexpr char support_rules[] = R"p3lua(@SUPPORT_SOURCE@)p3lua";
 }

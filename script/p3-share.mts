@@ -119,6 +119,7 @@ function verify(executable: string) {
     ['starter', 'GihIjIjYAl8uKH2gEywlFmGYAA'],
     ['plain', 'GihIjIjYcLKwMxOhiHxBP3KZnuhUhJtbTMh8'],
     ['resonance', 'GihIjIjYIbNV_aYMVz8mHJLFwSjDyA'],
+    ['support', 'GihIjIjYAl7ZKu5W5YNmv5ZtoA'],
   ]) {
     const header = readFileSync('native/src/' + name + '.hpp', 'utf8');
     const refs = Array.from(header.matchAll(/^\s*\{(.*)\},$/gm), ([, fields]) => {

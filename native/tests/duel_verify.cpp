@@ -86,7 +86,7 @@ void check_cancel_loops() {
 
 void simulation(const Rules& rules,int pairs,Preset preset=Preset::Starter) {
     int actions=0, longest=0, wins=0;
-    std::array<int,static_cast<int>(Phase::EchoDiscard)+1> seen{};
+    std::array<int,static_cast<int>(Phase::Skills)+1> seen{};
     std::uint64_t digest=14695981039346656037ull;
     for(int i=0;i<pairs*2;++i) {
         Duel game(static_cast<std::uint32_t>(i/2)*2654435761u,preset);
@@ -125,16 +125,18 @@ int main(int argc,char** argv) {
     try {
         const Rules rules;
         if(argc==4 && (std::string(argv[1])=="--trace" || std::string(argv[1])=="--trace-plain" ||
-                        std::string(argv[1])=="--trace-resonance")) {
+                        std::string(argv[1])=="--trace-resonance" || std::string(argv[1])=="--trace-support")) {
             trace(rules,static_cast<std::uint32_t>(std::stoul(argv[2])),std::string(argv[3])=="second"?Second:First,
+                std::string(argv[1])=="--trace-support"?Preset::Support:
                 std::string(argv[1])=="--trace-resonance"?Preset::Resonance:
                 std::string(argv[1])=="--trace-plain"?Preset::Plain:Preset::Starter);
             return 0;
         }
-        if(argc>=2 && std::string(argv[1])=="--resonance") {
-            check_recovery(rules,First,Preset::Resonance);
-            check_recovery(rules,Second,Preset::Resonance);
-            simulation(rules,argc==3 && std::string(argv[2])=="--full"?500:32,Preset::Resonance);
+        if(argc>=2 && (std::string(argv[1])=="--resonance" || std::string(argv[1])=="--support")) {
+            auto preset=std::string(argv[1])=="--support"?Preset::Support:Preset::Resonance;
+            check_recovery(rules,First,preset);
+            check_recovery(rules,Second,preset);
+            simulation(rules,argc==3 && std::string(argv[2])=="--full"?500:32,preset);
             return 0;
         }
         check_duel_cases();

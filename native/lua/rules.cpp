@@ -117,8 +117,9 @@ void compile_route(lua_State* vm, int index, Effect effect, Route& route) {
 } // namespace
 
 std::string_view ability_source() noexcept { return resonance_rules; }
+std::string_view support_source() noexcept { return support_rules; }
 
-AbilityTable compile_abilities(std::string_view source) {
+AbilityTable compile_abilities(std::string_view source,UnitModule module) {
     if(source.empty() || source.size()>source_limit) throw std::invalid_argument("Invalid unit pack size");
     std::size_t used=0;
     std::unique_ptr<lua_State,decltype(&lua_close)> state(lua_newstate(allocate,&used),lua_close);
@@ -127,13 +128,15 @@ AbilityTable compile_abilities(std::string_view source) {
     lua_sethook(vm,stop_loop,LUA_MASKCOUNT,instruction_limit);
     if(lua_load(vm,read_source,&source,"units","t")!=LUA_OK ||
        lua_pcall(vm,0,LUA_MULTRET,0)!=LUA_OK || lua_gettop(vm)!=2 ||
-       text_at(vm,1)!="resonance.1" || !lua_istable(vm,2) || lua_rawlen(vm,2)>96)
+       text_at(vm,1)!=(module==UnitModule::Support?"support.1":"resonance.1") ||
+       !lua_istable(vm,2) || lua_rawlen(vm,2)>96)
         throw std::invalid_argument("Invalid unit rules");
     AbilityTable table;
     for(std::size_t i=1;i<=lua_rawlen(vm,2);++i) {
         lua_rawgeti(vm,2,i);
-        if(!lua_istable(vm,3) || lua_rawlen(vm,3)!=12) throw std::invalid_argument("Invalid unit row");
-        for(int j=1;j<=12;++j) lua_rawgeti(vm,3,j);
+        if(!lua_istable(vm,3) || lua_rawlen(vm,3)>12) throw std::invalid_argument("Invalid unit row");
+        const int size=static_cast<int>(lua_rawlen(vm,3));
+        for(int j=1;j<=size;++j) lua_rawgeti(vm,3,j);
         auto number=[&](int index,int limit) {
             const auto value=lua_tointeger(vm,index);
             if(!lua_isinteger(vm,index) || value<0 || value>limit) throw std::invalid_argument("Invalid unit parameter");
@@ -143,28 +146,64 @@ AbilityTable compile_abilities(std::string_view source) {
             if(!lua_isboolean(vm,index)) throw std::invalid_argument("Invalid unit flag");
             return lua_toboolean(vm,index)!=0;
         };
-        const auto key=text_at(vm,4), action=text_at(vm,5), entry=text_at(vm,7);
+        const auto key=text_at(vm,4), action=text_at(vm,5);
         Ability rule;
-        if(action=="Exile") rule.action=Action::Exile;
-        else if(action=="MillBoth") rule.action=Action::MillBoth;
-        else if(action=="HitBoth") rule.action=Action::HitBoth;
-        else if(action!="None") throw std::invalid_argument("Unknown unit action");
-        if(entry=="DrawBoth") rule.entry=OnEntry::DrawBoth;
-        else if(entry=="HitSelf") rule.entry=OnEntry::HitSelf;
-        else if(entry=="HitOther") rule.entry=OnEntry::HitOther;
-        else if(entry!="None") throw std::invalid_argument("Unknown entry action");
-        rule.allies=number(6,6);
-        rule.low=number(8,10);
-        rule.high=number(9,10);
-        rule.rush=flag(10);
-        rule.echo=flag(11);
-        rule.alliance=number(12,5);
-        rule.other_cost=number(13,10);
-        rule.bonus=number(14,10000);
-        rule.description=text_at(vm,15);
+        if(module==UnitModule::Support) {
+            auto colors=[&](int start) {
+                for(int n=0;n<2;++n) {
+                    auto color=text_at(vm,start+n);
+                    if(color!="WHITE" && color!="BLUE" && color!="RED" && color!="GREEN" && color!="YELLOW")
+                        throw std::invalid_argument("Invalid extra color");
+                    rule.colors[n]=color;
+                }
+                if(rule.colors[0]==rule.colors[1]) throw std::invalid_argument("Duplicate extra color");
+            };
+            if(action=="Cheer" && size==7) {
+                rule.action=Action::Cheer;
+                rule.power_up=number(6,5000);
+                rule.damage_up=number(7,5);
+                colors(8);
+            } else if(action=="MillOnEntry" && size==6) {
+                rule.entry=OnEntry::MillOther;
+                rule.mill=number(6,5);
+                if(!rule.mill) throw std::invalid_argument("Missing mill count");
+                colors(7);
+            } else if((action=="CountName" || action=="FactionAttack") && size==5) {
+                if(action=="CountName") rule.action=Action::CountName;
+                else rule.attack=OnAttack::FactionAttack;
+                rule.filter=text_at(vm,6);
+                rule.power_up=number(7,5000);
+                if(rule.filter.empty() || rule.filter.size()>96) throw std::invalid_argument("Invalid name filter");
+            } else if(action=="BlockDefense" && size==5) {
+                rule.attack=OnAttack::BlockDefense;
+                rule.low=number(6,10);
+                rule.high=number(7,10);
+            } else throw std::invalid_argument("Unsupported support rule");
+            rule.description=text_at(vm,3+size);
+        } else {
+            if(size!=12) throw std::invalid_argument("Invalid resonance row");
+            const auto entry=text_at(vm,7);
+            if(action=="Exile") rule.action=Action::Exile;
+            else if(action=="MillBoth") rule.action=Action::MillBoth;
+            else if(action=="HitBoth") rule.action=Action::HitBoth;
+            else if(action!="None") throw std::invalid_argument("Unknown unit action");
+            if(entry=="DrawBoth") rule.entry=OnEntry::DrawBoth;
+            else if(entry=="HitSelf") rule.entry=OnEntry::HitSelf;
+            else if(entry=="HitOther") rule.entry=OnEntry::HitOther;
+            else if(entry!="None") throw std::invalid_argument("Unknown entry action");
+            rule.allies=number(6,6);
+            rule.low=number(8,10);
+            rule.high=number(9,10);
+            rule.rush=flag(10);
+            rule.echo=flag(11);
+            rule.alliance=number(12,5);
+            rule.other_cost=number(13,10);
+            rule.bonus=number(14,10000);
+            rule.description=text_at(vm,15);
+        }
         if(key.empty() || key.size()>64 || key=="NONE" || key=="ESCAPE" || rule.low>rule.high ||
            (rule.echo && rule.action!=Action::Exile) || (!rule.other_cost != !rule.bonus) ||
-           rule.description.empty() || !table.emplace(key,rule).second)
+           rule.description.empty() || rule.description.size()>768 || !table.emplace(key,rule).second)
             throw std::invalid_argument("Inconsistent unit rule");
         lua_settop(vm,2);
     }
@@ -172,10 +211,36 @@ AbilityTable compile_abilities(std::string_view source) {
     return table;
 }
 
-const Ability& ability_for(std::string_view key) {
+UnitRules bind_units(std::string_view resonance,std::string_view support) {
+    auto table=compile_abilities(resonance);
+    auto extra=compile_abilities(support,UnitModule::Support);
+    // Pack authors can change conditions and magnitudes but cannot introduce
+    // new bindings or make one preset depend on the other preset's fingerprint.
+    static const auto base=compile_abilities(ability_source());
+    static const auto additions=compile_abilities(support_source(),UnitModule::Support);
+    auto validate=[](const AbilityTable& entries,const AbilityTable& expected) {
+        if(entries.size()!=expected.size()) throw std::invalid_argument("Incomplete unit table");
+        for(const auto& [key,rule]:entries) {
+            const auto it=expected.find(key);
+            if(it==expected.end() || rule.action!=it->second.action || rule.entry!=it->second.entry ||
+               rule.attack!=it->second.attack) throw std::invalid_argument("Unknown unit binding");
+        }
+    };
+    validate(table,base);
+    validate(extra,additions);
+    table.merge(extra);
+    if(!extra.empty()) throw std::invalid_argument("Conflicting unit modules");
+    return std::make_shared<const AbilityTable>(std::move(table));
+}
+
+UnitRules embedded_units() {
+    static const auto table=bind_units(ability_source(),support_source());
+    return table;
+}
+
+const Ability& ability_for(std::string_view key,const AbilityTable& table) {
     static const Ability empty;
     if(key=="NONE" || key=="ESCAPE") return empty;
-    static const auto table=compile_abilities(ability_source());
     const auto it=table.find(key);
     if(it==table.end()) throw std::invalid_argument("Unknown unit effect");
     return it->second;

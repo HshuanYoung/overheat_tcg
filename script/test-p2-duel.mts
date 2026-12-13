@@ -1,4 +1,4 @@
-// node --import tsx script/test-p2-duel.mts [overheat_duel executable] [--full] [--plain | --resonance]
+// node --import tsx script/test-p2-duel.mts [overheat_duel executable] [--full] [--plain | --resonance | --support]
 // Pair first(seed) with second(seed XOR salt). The same decision policy now
 // exposes both players' actual actions without exposing either hidden hand in-game.
 import assert from 'node:assert/strict';
@@ -9,14 +9,17 @@ import { canUnitAttack } from '../server/ai/hardStrategy';
 import type { Card, GameState } from '../src/types/game';
 const plain = process.argv.includes('--plain');
 const resonance = process.argv.includes('--resonance');
-assert.ok(!(plain && resonance), 'Select only one fixture');
-const { starterDeck } = resonance ? await import('./p3-resonance.mts')
+const support = process.argv.includes('--support');
+const hasAbilities = resonance || support;
+assert.ok([plain, resonance, support].filter(Boolean).length <= 1, 'Select only one fixture');
+const { starterDeck } = support ? await import('./p3-support.mts')
+  : resonance ? await import('./p3-resonance.mts')
   : plain ? await import('./p3-plain.mts') : await import('./p2-starter-deck.mts');
 
 type Face = {
   id: number; ref: string; name: string; color: string; type: string; cost: number;
   power: number; damage: number; feijing: boolean; owner: number; fresh: boolean; exhausted: boolean;
-  rush?: boolean; usable?: boolean; exiled_by?: number;
+  rush?: boolean; usable?: boolean; exiled_by?: number; colors?: string[]; blocked?: boolean;
 };
 type Side = {
   hand_count: number; deck_count: number; grave_count: number; back_count: number; goddess: boolean;
@@ -33,12 +36,18 @@ const binary = resolve(executable ?? 'build/p1-native/overheat_duel' + (process.
 const salt = 0x85ebca6b;
 const stats = { games: 0, decisions: 0, plays: [0, 0], crystals: 0, taps: 0, erosion: 0,
   attacks: 0, alliances: 0, defended: 0, direct: 0, stories: 0, casualties: 0, discards: 0 };
-const abilities: Record<string, number> = { '103090422': 0, '103090327': 0, '103000081': 0, '102000092': 0 };
+const abilities: Record<string, number> = support
+  ? { '101000280': 0, '102000278': 0, '105000324': 0, '104020121': 0 }
+  : { '103090422': 0, '103090327': 0, '103000081': 0, '102000092': 0 };
+const reactions = { PLAY: 0, EFFECT: 0, ATTACK: 0, PHASE_END: 0 };
+const supportStats = { battleWindows: 0, guardBuffs: 0, mandatoryOrders: 0, maidLocks: 0, spikerMilled: 0 };
 const echo = { accepted: 0, declined: 0 };
 const mammoth = { phaseEventsAdded: 0, battlesWithPowerChange: 0, simultaneousTriggers: 0 };
 const sort = (values: number[]) => [...values].sort((a, b) => a - b);
 // The Web refreshes gamecardId on a move back to hand. Keep a separate, physical slot.
 const slot = (card: Card) => (card as Card & { inputSlot: number }).inputSlot;
+const blocked = (card: Card, turn: number) =>
+  (card as Card & { data?: { cannotDefendTurn?: number } }).data?.cannotDefendTurn === turn;
 const live = (cards: (Card | null)[]) => cards.filter((c): c is Card => !!c);
 const locate = (cards: (Card | null)[], id: number) => {
   const card = live(cards).find(c => slot(c) === id);
@@ -50,7 +59,7 @@ const faces = (v: View) => [...v.players.flatMap(p => [...p.hand, ...p.units, ..
   ...v.options, ...v.chain, ...(v.pending ? [v.pending] : [])];
 
 function trace(seed: number, second: boolean) {
-  const mode = resonance ? '--trace-resonance' : plain ? '--trace-plain' : '--trace';
+  const mode = support ? '--trace-support' : resonance ? '--trace-resonance' : plain ? '--trace-plain' : '--trace';
   const stdout = execFileSync(binary, [mode, String(seed), second ? 'second' : 'first'],
     { encoding: 'utf8', windowsHide: true, maxBuffer: 32 * 1024 * 1024 });
   return stdout.trim().split(/\r?\n/).map((line, i) => {
@@ -74,10 +83,11 @@ function trace(seed: number, second: boolean) {
         if (c.exiled_by) c.exiled_by = flip(c.exiled_by);
       }
       const source = starterDeck[(c.id - 1) % 50];
-      if (resonance) assert.equal(c.rush, !!source.isrush, source.id + ' rush');
-      if (!resonance) assert.equal(c.power, source.power ?? 0);
-      assert.deepEqual([c.ref, c.name, c.color, c.type, c.cost, c.damage, c.feijing],
-        [source.id, source.fullName, source.color, source.type, source.acValue, source.damage ?? 0, source.feijingMark]);
+      if (hasAbilities) assert.equal(c.rush, !!source.isrush, source.id + ' rush');
+      if (!hasAbilities) assert.equal(c.power, source.power ?? 0);
+      if (!support) assert.equal(c.damage, source.damage ?? 0);
+      assert.deepEqual([c.ref, c.name, c.color, c.type, c.cost, c.feijing],
+        [source.id, source.fullName, source.color, source.type, source.acValue, source.feijingMark]);
     }
     return view;
   });
@@ -129,21 +139,28 @@ async function replay(seed: number) {
     if (step === 'main') assert.equal(v.buttons.some(b => b.id === 1003), state.turnCount > 1, where);
     if (step === 'echo') assert.deepEqual(sort(v.buttons.map(b => b.id)), [1007, 1008], where + ' echo choices');
     if (step === 'done') assert.equal(v.winner, state.playerIds.indexOf(state.winnerId!), where);
-    if (resonance) {
+    if (hasAbilities) {
       const units = players.flatMap(p => live(p.unitZone));
       for (const c of faces(v)) {
         const expected = units.find(unit => slot(unit) === c.id) ?? starterDeck[(c.id - 1) % 50];
         assert.equal(c.power, expected.power ?? 0, where + ' power ' + c.id);
+        if (support) {
+          assert.equal(c.damage, expected.damage ?? 0, where + ' damage ' + c.id);
+          assert.deepEqual(c.colors, [expected.color, ...(expected.temporaryExtraColors ?? [])], where + ' colors ' + c.id);
+        }
       }
     }
-    if (['defense', 'counter', 'target'].includes(step)) {
+    if (['defense', 'counter', 'target'].includes(step) || (step === 'reaction' && state.battleState)) {
       const units = players.flatMap(p => live(p.unitZone));
       const onField = (id: string) => slot(units.find(c => c.gamecardId === id)!);
       assert.deepEqual(v.attackers, state.battleState!.attackers.map(onField), where + ' attackers');
       const defender = state.battleState!.defender;
       assert.equal(v.defender, defender ? onField(defender) : 0, where + ' defender');
     }
-    assert.deepEqual(v.chain.map(c => c.id), state.counterStack.flatMap(item => item.card ? [slot(item.card)] : []), where + ' stack');
+    // A Web EFFECT keeps a reference to the unit on the field. Only actual
+    // cards in play (including stories) move to the native chain.
+    const chain = state.counterStack.flatMap(item => item.card && !(support && item.type === 'EFFECT') ? [slot(item.card)] : []);
+    assert.deepEqual(v.chain.map(c => c.id), chain, where + ' stack');
     for (const [side, actual] of v.players.entries()) {
       const p = players[side];
       assert.deepEqual([actual.deck_count, actual.hand_count, actual.grave_count, actual.back_count, actual.goddess],
@@ -152,7 +169,7 @@ async function replay(seed: number) {
       assert.deepEqual(actual.hand.map(c => c.id), hand, where + ' hand ' + side);
       assert.deepEqual(actual.front.map(c => c.id), live(p.erosionFront).map(slot), where + ' erosion ' + side);
       assert.deepEqual(actual.grave.map(c => c.id), p.grave.map(slot), where + ' grave ' + side);
-      if (resonance) {
+      if (hasAbilities) {
         assert.deepEqual(actual.exile?.map(c => [c.id, c.exiled_by]), p.exile.map(c => [slot(c), exiledBy.get(slot(c))]),
           where + ' exile and source ' + side);
       }
@@ -162,7 +179,11 @@ async function replay(seed: number) {
         const expected = live(p.unitZone).find(c => slot(c) === unit.id)!;
         assert.equal(unit.exhausted, !!expected.isExhausted, where + ' exhausted');
         assert.equal(unit.fresh, expected.playedTurn === state.turnCount, where + ' fresh');
-        if (resonance && step === 'main' && side === actor)
+        if (support) {
+          const canUse = actor === side && ['main', 'reaction', 'counter'].includes(step) && legal!.includes(expected);
+          assert.equal(unit.usable, canUse, where + ' usable ' + unit.id);
+          assert.equal(unit.blocked, blocked(expected, state.turnCount), where + ' defense lock ' + unit.id);
+        } else if (resonance && step === 'main' && side === actor)
           assert.equal(unit.usable, legal!.includes(expected), where + ' usable ' + unit.id);
       }
     }
@@ -183,8 +204,21 @@ async function replay(seed: number) {
   }
   Object.assign(state, { phase: 'START', turnCount: 1, skipResolutionDelay: true });
   await web.executeStartPhase(state, players[0]);
-  const pass = async () => {
+  const pass = async (battleWindow = false) => {
     assert.equal(state.phase, 'COUNTERING');
+    if (support && !battleWindow) {
+      const actor = state.playerIds.indexOf(state.priorityPlayerId!);
+      assert.ok(actor >= 0);
+      const sources = await readyEffects(actor);
+      if (sources.length) {
+        const kind = state.counterStack[0].type as keyof typeof reactions;
+        assert.ok(kind in reactions);
+        // The trace policy reserves unit activations for its own main phase.
+        // The opponent's full list of legal reactions is still compared.
+        assert.deepEqual(decision(actor, 'reaction', sources), [1007]);
+        reactions[kind]++;
+      }
+    }
     await web.passConfrontation(state, state.priorityPlayerId!);
   };
 
@@ -199,7 +233,9 @@ async function replay(seed: number) {
       feijingCardId: crystal ? locate(p.hand, crystal) : undefined,
       exhaustUnitIds: taps.map(t => locate(p.unitZone, t)),
     });
+    const before = players[1 - side].deck.length;
     await pass();
+    if (support && card.id === '102000277') supportStats.spikerMilled += before - players[1 - side].deck.length;
     stats.plays[side]++;
     stats.crystals += Number(!!crystal);
     stats.taps += taps.length;
@@ -212,8 +248,9 @@ async function replay(seed: number) {
       if (effect?.type !== 'ACTIVATE') continue;
       assert.ok(c.id in abilities, 'Unrecognized activated effect ' + c.id);
       if (!web.checkEffectLimitsAndReqs(state, p.uid, c, effect, 'UNIT').valid) continue;
-      // Hawk and Prophet use their cost callback only to count colored units.
-      if (effect.cost) {
+      // Hawk and Prophet only count colors. Support costs create real discard
+      // prompts and must run exactly once, after choosing a source.
+      if (effect.cost && resonance) {
         assert.ok(c.id === '103000081' || c.id === '102000092');
         if (!await effect.cost(state, p, c)) continue;
       }
@@ -224,19 +261,32 @@ async function replay(seed: number) {
 
   async function activate(side: number, source: Card) {
     const p = players[side];
-    const targets = source.effects[0].targetSpec ? p.grave : [];
+    const discardCost = support && !!source.effects[0].cost;
+    const targets = discardCost ? p.hand : source.effects[0].targetSpec ? p.grave : [];
     const choice = decision(side, 'effect', targets, slot(source));
     await web.activateEffect(state, p.uid, source.gamecardId, 0);
     if (targets.length) {
       const q = state.pendingQuery!;
-      assert.equal(q.callbackKey, 'DECLARE_EFFECT_TARGETS');
-      assert.equal(q.context?.step, 'RESONANCE');
+      if (discardCost) {
+        assert.equal(q.callbackKey, 'ACTIVATE_COST_RESOLVE');
+        assert.equal(q.context?.costType, 'DISCARD_HAND_COST');
+        assert.equal(q.context?.sourceCardId, source.gamecardId);
+        assert.equal(q.context?.discardCostAmount, 1);
+      } else {
+        assert.equal(q.callbackKey, 'DECLARE_EFFECT_TARGETS');
+        assert.equal(q.context?.step, 'RESONANCE');
+      }
       assert.deepEqual(q.options.map(o => o.id), targets.map(c => c.gamecardId));
       assert.equal(choice.length, 1);
       await web.handleQueryChoice(state, p.uid, q.id, [locate(targets, choice[0])]);
+      if (discardCost) assert.equal(slot(p.grave.at(-1)!), choice[0], 'Discard before response');
     } else assert.deepEqual(choice, []);
     await pass();
     abilities[source.id]++;
+    if (support) {
+      assert.ok(!state.pendingQuery);
+      return;
+    }
     if (choice.length) {
       const exiled = p.exile.find(c => slot(c) === choice[0]) as (Card & { data?: { resonanceSourceCardId?: string } }) | undefined;
       assert.equal(exiled?.data?.resonanceSourceCardId, source.gamecardId, 'Web exile source');
@@ -265,8 +315,26 @@ async function replay(seed: number) {
   async function battle(side: number, selection: number[]) {
     const a = players[side], b = players[1 - side];
     const attackers = live(a.unitZone).filter(c => selection.includes(slot(c)));
+    const lead = attackers.find(c => slot(c) === selection[0])!;
+    const before = lead.power!;
     await web.declareAttack(state, a.uid, selection.map(id => locate(a.unitZone, id)), selection.length === 2);
     await pass();
+    if (support) {
+      // Each Guard contributes independently to the lead unit. Maid only marks
+      // defenders. These mandatory effects commute, so take the first each time.
+      while (state.pendingQuery) {
+        const q = state.pendingQuery;
+        assert.equal(q.callbackKey, 'TRIGGER_ORDER_CHOICE');
+        assert.equal(q.playerUid, a.uid);
+        assert.equal(q.context?.mandatory, true);
+        assert.ok(q.options.length >= 2 && q.options.every(o => ['102050086', '102000483'].includes(o.card!.id)));
+        await web.handleQueryChoice(state, a.uid, q.id, [q.options[0].id]);
+        supportStats.mandatoryOrders++;
+      }
+      if (lead.power! > before) supportStats.guardBuffs++;
+      if (lead.id === '102000483' && selection.length === 1 && live(b.unitZone).some(c => blocked(c, state.turnCount)))
+        supportStats.maidLocks++;
+    }
     stats.attacks++;
     if (selection.length === 2) stats.alliances++;
     if (resonance && state.gameStatus === 2) return; // Pursuit can end the game before defense.
@@ -281,15 +349,19 @@ async function replay(seed: number) {
       // participant per Escape's printed condition before asking the Web service.
       const stories = actor === side || defender
         ? p.hand.filter(c => c.type === 'STORY' && web.canPlayCard(state, p, c).canPlay) : [];
-      const [reply] = stories.length ? decision(actor, 'counter', stories) : [1007];
+      const units = support ? await readyEffects(actor) : [];
+      if (units.length) supportStats.battleWindows++;
+      const legal = [...stories, ...units];
+      const [reply] = legal.length ? decision(actor, 'counter', legal) : [1007];
       if (reply !== 1007) {
+        assert.ok(stories.some(c => slot(c) === reply), 'Battle policy plays Escape or passes');
         await web.playCard(state, p.uid, locate(p.hand, reply), {});
         stats.stories++;
       } else if (state.phase === 'BATTLE_FREE') {
         await web.advancePhase(state, 'PROPOSE_DAMAGE_CALCULATION', a.uid);
       } else {
         if (!defender && state.counterStack[0]?.type === 'PHASE_END' && state.counterStack.length === 1) stats.direct++;
-        await pass();
+        await pass(true);
         break;
       }
       actor = 1 - actor;
@@ -315,7 +387,7 @@ async function replay(seed: number) {
       }
       case 'MAIN': {
         const legal = p.hand.filter(c => c.type === 'UNIT' && web.canPlayCard(state, p, c).canPlay);
-        const sources = resonance ? await readyEffects(side) : [];
+        const sources = hasAbilities ? await readyEffects(side) : [];
         legal.push(...sources);
         const [id] = decision(side, 'main', legal);
         const activeUnit = sources.find(c => slot(c) === id);
@@ -326,8 +398,12 @@ async function replay(seed: number) {
         break;
       }
       case 'BATTLE_DECLARATION': {
+        if (support) {
+          const sources = await readyEffects(side);
+          assert.equal(traces[side][0].buttons.some(b => b.id === 1009), sources.length > 0, 'Attack ability menu');
+        }
         // The hard bot skips zero damage, but the Web allows such units to attack.
-        const picks = decision(side, 'attack', live(p.unitZone).filter(c => resonance
+        const picks = decision(side, 'attack', live(p.unitZone).filter(c => hasAbilities
           ? web.canExhaustForDeclaration(c, state) && c.canAttack !== false && (c.isrush || c.playedTurn !== state.turnCount)
           : canUnitAttack(state, c)));
         if (picks[0] === 1005) { await web.advancePhase(state, 'DECLARE_END', p.uid); await pass(); }
@@ -353,6 +429,9 @@ async function replay(seed: number) {
 
 const seeds = [0, 1, 42, 2026, 0x7fffffff, 0xffffffff];
 if (process.argv.includes('--full')) seeds.push(...Array.from({ length: 100 }, (_, i) => i + 1000));
+// The six common seeds never play Escape with this preset. Include its first
+// occurrence in the extended suite in the short test too.
+else if (support) seeds.push(1000);
 // Only in this test process: Web enters DAMAGE_CALCULATION without notifying
 // 103000493. Replay the missing event once, leaving all changes to the real script.
 const originalDamage = web.resolveDamage;
@@ -396,9 +475,14 @@ if (resonance) {
   assert.ok(Object.values(abilities).every(n => n > 0) && echo.accepted && echo.declined && mammoth.battlesWithPowerChange,
     'Expected all four activated abilities, both optional choices and the Mammoth buff');
 }
+if (support) {
+  assert.ok([...Object.values(abilities), ...Object.values(reactions), ...Object.values(supportStats)].every(n => n > 0),
+    'Expected every support skill, reaction type and mandatory attack ordering');
+}
 console.log('PASS paired native traces replayed through the Web rules', stats);
 if (resonance) {
   console.log('Web input: Charity (104000175) uses practice basePower = basePower ?? power (1000)');
   console.log('Resonance activations and optional draw/discard', abilities, echo);
   console.log('Test-only Web Mammoth correction', mammoth);
 }
+if (support) console.log('Support activations, reaction windows and battle effects', abilities, reactions, supportStats);

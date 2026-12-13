@@ -4,6 +4,8 @@
 #include "duel.hpp"
 #include "plain.hpp"
 #include "resonance.hpp"
+#include "support.hpp"
+#include <algorithm>
 #include <optional>
 #include <locale>
 #include <sstream>
@@ -49,12 +51,6 @@ std::string deck_id(const StarterCard (&cards)[N],std::string_view extra={}) {
     contents+=extra;
     return std::to_string(fingerprint(contents));
 }
-const std::string& deck_key(Preset preset) {
-    static const auto original=deck_id(starter), extended=deck_id(plain);
-    static const auto with_effects=deck_id(resonance,ability_source());
-    if(preset==Preset::Resonance) return with_effects;
-    return preset==Preset::Plain?extended:original;
-}
 std::optional<Preset> preset_for(std::string_view name) {
     for(std::size_t i=0;i<scenarios.size();++i)
         if(scenarios[i]==name) return static_cast<Preset>(i);
@@ -97,11 +93,23 @@ std::string render(const Battle& b, const Rules& rules, std::string_view error={
 struct Session::State {
     Rules rules;
     std::uint64_t pack;
+    UnitRules units;
+    std::array<std::string,scenarios.size()> keys;
     Battle battle{"mulligan",7};
     std::optional<Duel> duel;
 
-    State(std::string_view source,std::string_view version)
-        : rules(source,version),pack(fingerprint(source)) {}
+    State(std::string_view source,std::string_view version,const UnitSources* hot=nullptr)
+        : rules(source,version),pack(fingerprint(source)),
+          units(hot?bind_units(hot->resonance,hot->support):embedded_units()) {
+        static const std::array<std::string,scenarios.size()> base={
+            deck_id(starter),deck_id(plain),deck_id(resonance,ability_source()),deck_id(support,support_source())
+        };
+        keys=base;
+        if(hot) {
+            keys[static_cast<int>(Preset::Resonance)]=deck_id(resonance,hot->resonance);
+            keys[static_cast<int>(Preset::Support)]=deck_id(support,hot->support);
+        }
+    }
 
     // The controlled initial fixtures can be reconstructed from the seed.
     // Store accepted inputs, never Lua closures, UI timers, or a deserialized VM.
@@ -109,7 +117,7 @@ struct Session::State {
     std::string encode(const Game& b) const {
         std::string data;
         if constexpr (std::is_same_v<Game,Duel>) {
-            data="OH2 "+std::to_string(pack)+" "+deck_key(b.preset());
+            data="OH2 "+std::to_string(pack)+" "+keys[static_cast<int>(b.preset())];
         } else data="OH1 "+std::to_string(pack)+" "+b.scenario;
         data+=" "+std::to_string(b.seed)+
             " "+std::to_string(b.history.size());
@@ -125,6 +133,20 @@ struct Session::State {
     }
 };
 Session::Session():state_(std::make_unique<State>(Rules::embeddedSource(),Rules::version)) {}
+UnitSources UnitSources::bundled() { return {std::string(ability_source()),std::string(support_source())}; }
+UnitSources UnitSources::decode(std::string_view bytes) {
+    // OHU1, two big-endian uint16 lengths, then both exact UTF-8 sources.
+    if(bytes.size()<8 || bytes.substr(0,4)!="OHU1") throw std::invalid_argument("Invalid unit bundle");
+    auto length=[&](unsigned offset) {
+        return (static_cast<unsigned char>(bytes[offset])<<8) | static_cast<unsigned char>(bytes[offset+1]);
+    };
+    const int a=length(4),b=length(6);
+    if(!a || !b || a>16384 || b>16384 || bytes.size()!=static_cast<std::size_t>(8+a+b))
+        throw std::invalid_argument("Invalid unit bundle lengths");
+    return {std::string(bytes.substr(8,a)),std::string(bytes.substr(8+a,b))};
+}
+Session::Session(const UnitSources& units)
+    :state_(std::make_unique<State>(Rules::embeddedSource(),Rules::version,&units)) {}
 Session::Session(const std::string& source,const std::string& version)
     :state_(std::make_unique<State>(source,version)) {}
 Session::~Session() = default;
@@ -134,7 +156,7 @@ Session& Session::operator=(Session&&) noexcept = default;
 std::string Session::start(const std::string& scenario,std::uint32_t seed) {
     try {
         if(auto preset=preset_for(scenario)) {
-            Duel next(seed,*preset);
+            Duel next(seed,*preset,state_->units);
             auto snapshot=next.view(state_->rules);
             state_->duel=std::move(next);
             return snapshot;
@@ -150,7 +172,7 @@ std::string Session::start(const std::string& scenario,std::uint32_t seed) {
 }
 std::string Session::view() const { return state_->view(); }
 std::string Session::catalog(const std::string& scenario) const {
-    if(auto preset=preset_for(scenario)) return Duel(1,*preset).catalog();
+    if(auto preset=preset_for(scenario)) return Duel(1,*preset,state_->units).catalog();
     return "[]";
 }
 std::string Session::share_code(const std::string& scenario) const {
@@ -196,11 +218,11 @@ bool Session::restore(const std::string& snapshot) {
         if (!(in>>format>>pack>>scenario>>seed>>count) || pack!=state_->pack) return false;
         if(format=="OH2") {
             std::uint32_t revision;
-            const auto preset=scenario==deck_key(Preset::Resonance)?Preset::Resonance:
-                              scenario==deck_key(Preset::Plain)?Preset::Plain:Preset::Starter;
-            if(count>4096 || scenario!=deck_key(preset) ||
+            const auto& keys=state_->keys;
+            auto found=std::find(keys.begin(),keys.end(),scenario);
+            if(count>4096 || found==keys.end() ||
                !(in>>revision) || revision<=count || revision==UINT32_MAX) return false;
-            Duel next(seed,preset);
+            Duel next(seed,static_cast<Preset>(found-keys.begin()),state_->units);
             for(std::uint32_t i=0;i<count;++i) {
                 unsigned n;
                 if(!(in>>n) || n>8) return false;

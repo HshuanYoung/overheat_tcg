@@ -4,11 +4,13 @@
 #include <string>
 #include <string_view>
 #include <map>
+#include <memory>
 
 namespace overheat {
 
-enum class Action { None, Exile, MillBoth, HitBoth };
-enum class OnEntry { None, DrawBoth, HitSelf, HitOther };
+enum class Action { None, Exile, MillBoth, HitBoth, Cheer, CountName };
+enum class OnEntry { None, DrawBoth, HitSelf, HitOther, MillOther };
+enum class OnAttack { None, FactionAttack, BlockDefense };
 struct Ability {
     Action action = Action::None;
     int allies = 0;
@@ -16,12 +18,21 @@ struct Ability {
     int low = 0, high = 10;
     bool rush = false, echo = false;
     int alliance = 0, other_cost = 0, bonus = 0;
+    OnAttack attack = OnAttack::None;
+    int power_up = 0, damage_up = 0, mill = 0;
+    std::string filter;
+    std::array<std::string,2> colors;
     std::string description;
 };
 using AbilityTable = std::map<std::string, Ability, std::less<>>;
-AbilityTable compile_abilities(std::string_view source);
-const Ability& ability_for(std::string_view key);
+using UnitRules = std::shared_ptr<const AbilityTable>;
+enum class UnitModule { Resonance, Support };
+AbilityTable compile_abilities(std::string_view source,UnitModule module=UnitModule::Resonance);
+UnitRules bind_units(std::string_view resonance,std::string_view support);
+UnitRules embedded_units();
+const Ability& ability_for(std::string_view key,const AbilityTable& table=*embedded_units());
 std::string_view ability_source() noexcept;
+std::string_view support_source() noexcept;
 
 enum class Effect { Ambush, Celia, Apprentice };
 enum class Op {

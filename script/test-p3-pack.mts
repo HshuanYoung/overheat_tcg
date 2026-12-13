@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
-import { describe, receive } from './p3-pack.mts';
+import { describe, receive, unitBundle } from './p3-pack.mts';
 
 const build = resolve(process.argv[2] ?? 'build/p1-native');
 const executable = join(build, 'overheat_pack_swap' + (process.platform === 'win32' ? '.exe' : ''));
@@ -38,6 +38,26 @@ try {
   // The native executable consumes the actual staged bytes and simulates an
   // update between item selection and reordering. No test keys leave this process.
   console.log(execFileSync(executable, [installed.file, finished.file], { encoding: 'utf8', windowsHide: true }).trim());
+  const lua = async (file: string) => (await readFile('native/rules/' + file + '.lua', 'utf8')).replace(/\r\n/g, '\n');
+  const resonance = Buffer.from(await lua('resonance'));
+  const support = await lua('support');
+  const initialUnits = unitBundle(resonance, Buffer.from(support));
+  const changedUnits = unitBundle(resonance, Buffer.from(support
+    .replace('"Cheer", 500, 1', '"Cheer", 1000, 1').replace('力量 +500', '力量 +1000')));
+  const unitBase = describe('units', 'base', 1, initialUnits, privateKey);
+  const unitChange = describe('units', 'v2', 1, changedUnits, privateKey);
+  await assert.rejects(receive(directory, 'units', unrelated, unitBase, 0, initialUnits), /Untrusted/);
+  await assert.rejects(receive(directory, 'rules', publicKey, unitBase, 0, initialUnits), /Incompatible/);
+  const corruptedUnits = Buffer.from(changedUnits);
+  corruptedUnits[corruptedUnits.length - 1] ^= 1;
+  await assert.rejects(receive(directory, 'units', publicKey, unitChange, 0, corruptedUnits), /hash mismatch/);
+  const v1 = await receive(directory, 'units', publicKey, unitBase, 0, initialUnits);
+  const firstBytes = await receive(directory, 'units', publicKey, unitChange, 0, changedUnits.subarray(0, 7));
+  assert.equal(firstBytes.file, null);
+  const v2 = await receive(directory, 'units', publicKey, unitChange, firstBytes.offset, changedUnits.subarray(7));
+  assert.ok(v1.file && v2.file && v1.file !== v2.file);
+  const test = join(build, 'overheat_unit_swap' + (process.platform === 'win32' ? '.exe' : ''));
+  console.log(execFileSync(test, [v1.file, v2.file], { encoding: 'utf8', windowsHide: true }).trim());
   const cues = Buffer.from(JSON.stringify({ card: '205110041:U', event: 'interrupt', quality: 'low', durationMs: 160 }));
   const visual = describe('presentation', 'test-effects-1', 1, cues, privateKey);
   await assert.rejects(receive(directory, 'rules', publicKey, visual, 0, cues), /Incompatible/);

@@ -4,10 +4,21 @@ import { createHash, sign, verify, type KeyObject } from 'node:crypto';
 import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-export type Kind = 'rules' | 'presentation';
+export type Kind = 'rules' | 'units' | 'presentation';
 type Metadata = { kind: Kind; version: string; api: number; bytes: number; sha256: string };
 export type SignedPack = { manifest: string; signature: Buffer };
-const limits: Record<Kind, number> = { rules: 16384, presentation: 64 * 1024 * 1024 };
+// The outer signature covers the boundary and both modules. Parse only after
+// receiving and authenticating the complete unit release.
+export function unitBundle(resonance: Buffer, support: Buffer): Buffer {
+  const header = Buffer.alloc(8);
+  header.write('OHU1', 0, 'ascii');
+  for (const [i, source] of [resonance, support].entries()) {
+    if (!source.length || source.length > 16384) throw new Error('Invalid unit module size');
+    header.writeUInt16BE(source.length, 4 + 2 * i);
+  }
+  return Buffer.concat([header, resonance, support]);
+}
+const limits: Record<Kind, number> = { rules: 16384, units: 8 + 2 * 16384, presentation: 64 * 1024 * 1024 };
 const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 export function describe(kind: Kind, version: string, api: number, payload: Buffer, signer: KeyObject): SignedPack {
   const manifest = JSON.stringify({ kind, version, api, bytes: payload.length, sha256: digest(payload) });

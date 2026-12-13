@@ -2,9 +2,16 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace overheat {
+
+struct UnitSources {
+    std::string resonance, support;
+    static UnitSources bundled();
+    static UnitSources decode(std::string_view verified_bytes);
+};
 
 // A local offline duel or isolated exercise. Only view() goes to the UI.
 // Snapshots contain private state and are intended for local recovery.
@@ -25,6 +32,7 @@ public:
     bool restore(const std::string& snapshot);
     // A pack can be activated only before a session begins.
     explicit Session(const std::string& rules_source, const std::string& version);
+    explicit Session(const UnitSources& units);
 
 private:
     struct State;

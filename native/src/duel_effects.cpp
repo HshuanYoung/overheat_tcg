@@ -19,7 +19,10 @@ bool Duel::meets_condition(Id source) const {
 bool Duel::can_activate(Id source) const {
     const auto action=ability(source).action;
     if(action==Action::None || status[source].used_turn==turn || !meets_condition(source)) return false;
-    return action!=Action::Exile || !sides[owner(source)].grave.empty();
+    const auto& s=sides[owner(source)];
+    if(action==Action::Cheer) return !s.hand.empty();
+    if(action==Action::CountName) return s.count_name_turn!=turn;
+    return action!=Action::Exile || !s.grave.empty();
 }
 
 bool Duel::echo_target(Id target) const {
@@ -53,6 +56,26 @@ void Duel::on_entry(Id id) {
     const int erosion=sides[active].erosion();
     if(entry==OnEntry::None || erosion<rule.low || erosion>rule.high) return;
     if(entry==OnEntry::DrawBoth && !meets_condition(id)) return;
+    if(entry==OnEntry::MillOther) {
+        auto& side=sides[active];
+        if(side.mill_turn==turn || std::none_of(side.units.begin(),side.units.end(),[&](Id unit){
+            return matches(unit,rule.colors[0]) || matches(unit,rule.colors[1]);
+        })) return;
+        side.mill_turn=turn;
+        auto& other=sides[1-active];
+        if(static_cast<int>(other.deck.size())<rule.mill) {
+            finish(1-active,"牌库不足以送墓");
+            return;
+        }
+        Selection moved;
+        for(int i=0;i<rule.mill;++i) {
+            moved.push_back(other.deck.back());
+            other.grave.push_back(other.deck.back());
+            other.deck.pop_back();
+        }
+        record(who(active)+"的 "+face(id).name+" 将对方牌库顶的 "+names(moved)+" 送墓。");
+        return;
+    }
     record(who(active)+"的 "+face(id).name+" 触发登场效果。");
     if(entry==OnEntry::DrawBoth) both_move(false);
     else damage(entry==OnEntry::HitSelf?active:1-active,1,true);
@@ -85,7 +108,7 @@ void Duel::activate(Id target) {
         damage(0,1,true);
         damage(1,1,true);
         break;
-    case Action::None: throw std::logic_error("没有可发动的能力");
+    default: throw std::logic_error("没有可发动的能力");
     }
 }
 

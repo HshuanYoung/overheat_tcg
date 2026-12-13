@@ -2,6 +2,7 @@
 #include "opening.hpp"
 #include "plain.hpp"
 #include "resonance.hpp"
+#include "support.hpp"
 #include <algorithm>
 #include <stdexcept>
 #include <utility>
@@ -23,7 +24,8 @@ constexpr auto index_faces(const StarterCard (&cards)[N]) {
 constexpr auto faces=index_faces(starter);
 constexpr auto plain_faces=index_faces(plain);
 constexpr auto resonance_faces=index_faces(resonance);
-static_assert(faces.back() && plain_faces.back() && resonance_faces.back(), "Each preset must have 50 cards");
+constexpr auto support_faces=index_faces(support);
+static_assert(faces.back() && plain_faces.back() && resonance_faces.back() && support_faces.back(), "Each preset must have 50 cards");
 
 void transfer(Selection& from, Selection& to, Id id) {
     auto it=std::find(from.begin(),from.end(),id);
@@ -50,7 +52,7 @@ string Duel::names(const Selection& ids) const {
 }
 const StarterCard& Duel::face(Id id) const {
     if(!id || id>100) throw std::out_of_range("无效的卡牌实例");
-    const auto& table=preset_==Preset::Resonance?resonance_faces:preset_==Preset::Plain?plain_faces:faces;
+    const auto& table=preset_==Preset::Support?support_faces:preset_==Preset::Resonance?resonance_faces:preset_==Preset::Plain?plain_faces:faces;
     return *table[(id-1)%50+1];
 }
 bool has(const Selection& zone, Id id) {
@@ -69,7 +71,7 @@ void Offer::validate(const Selection& ids) const {
             throw std::invalid_argument("请选择不同的有效卡牌");
 }
 
-Duel::Duel(std::uint32_t initial,Preset preset):seed(initial),preset_(preset) {
+Duel::Duel(std::uint32_t initial,Preset preset,UnitRules rules):seed(initial),preset_(preset),rules_(std::move(rules)) {
     sides[0].rng=seed ? seed : 0x9e3779b9u;
     sides[1].rng=sides[0].rng ^ 0x85ebca6bu;
     if(!sides[1].rng) sides[1].rng=1;
@@ -104,7 +106,11 @@ void Duel::start_turn() {
     auto& s=sides[active];
     actor=active;
     ++turn;
-    for(const auto& side:sides) for(Id id:side.units) status[id].bonus=0;
+    for(const auto& side:sides) for(Id id:side.units) {
+        auto& u=status[id];
+        u.bonus=u.damage_up=0;
+        u.extra_colors=u.blocked=false;
+    }
     for (Id id:s.units) status[id].exhausted=false;
     record("第 "+to_string(turn)+" 回合 · "+who(active)+(turn==1?"先手，不抽牌、不能攻击。":"重置并进入抽牌阶段。"));
     if(turn>1) {
@@ -138,14 +144,14 @@ bool Duel::colored(int player, Id card) const {
         for(auto color:{"RED","WHITE","GREEN","BLUE","YELLOW"}) {
             const auto& units=sides[player].units;
             if(std::none_of(units.begin(),units.end(),[&](Id id){
-                return std::string_view(face(id).color)==color;
+                return matches(id,color);
             })) return false;
         }
         return true;
     }
     int n=0;
     for(auto id:sides[player].units)
-        if(std::string_view(face(id).color)==face(card).color) ++n;
+        if(matches(id,face(card).color)) ++n;
     return n>=face(card).color_req;
 }
 bool Duel::can_play(Id id) const {
@@ -196,10 +202,25 @@ Offer Duel::offer(const Rules& rules) const {
         button(End,"end","结束回合");
         break;
     }
+    case Phase::Reaction: {
+        string prompt=window==Window::EndTurn?"对手提议结束回合。发动能力会取消本次提议。":
+            window==Window::Entry?"对手正在打出单位。":window==Window::Attack?"对手宣言攻击。":"对手发动单位能力。";
+        if(!effects.empty()) prompt="对手发动「"+names({effects.back()})+"」的能力。";
+        stage("reaction","能力对抗",prompt+"可选场上单位发动能力，或放行。");
+        choose(responses(),1,1,"发动能力");
+        button(Pass,"pass","放行结算");
+        break;
+    }
+    case Phase::Skills:
+        stage("skills","单位能力","选择要发动能力的己方单位。");
+        choose(responses(),1,1,"发动能力");
+        button(Cancel,"cancel","返回攻击");
+        break;
     case Phase::Effect: {
         const bool exile=ability(pending).action==Action::Exile;
         stage("effect",exile?"共鸣":"发动能力",exile?"选择己方墓地中的 1 张牌放逐。":ability(pending).description);
         if(exile) choose(s.grave,1,1,"确认放逐");
+        else if(ability(pending).action==Action::Cheer) choose(s.hand,1,1,"弃牌并发动");
         else choose({},0,0,"确认发动");
         button(Cancel,"cancel","取消发动");
         break;
@@ -245,20 +266,32 @@ Offer Duel::offer(const Rules& rules) const {
         stage("attack","攻击宣言",opts.empty()?"没有可攻击的单位。仅速攻单位能在登场回合攻击。":"选择 1 个单位进攻，或选择 2 个单位组成联军。");
         const int count=std::min(2,static_cast<int>(opts.size()));
         if(count) choose(std::move(opts),1,count,"宣言攻击");
+        if(!responses().empty()) button(Skills,"skills","单位能力");
         button(Return,"main","返回主要阶段"); button(End,"end","结束回合");
         break;
     }
-    case Phase::Defense:
+    case Phase::Defense: {
         stage("defense","防御宣言","选择 1 个竖置单位防御，或不选，直接承受伤害。");
-        choose(ready(actor),0,1,"确认防御");
+        auto guards=ready(actor);
+        guards.erase(std::remove_if(guards.begin(),guards.end(),[&](Id id){return status[id].blocked;}),guards.end());
+        choose(std::move(guards),0,1,"确认防御");
         break;
+    }
     case Phase::Counter: {
         Selection options;
         if(rules.canInterrupt(actor==active && !attackers.empty(),actor!=active && defender!=0))
             for(Id id:s.hand) if(std::string_view(face(id).effect)=="ESCAPE" && colored(actor,id))
                 options.push_back(id);
         stage("counter",chain.empty()?"战斗自由":"故事对抗",chain.empty()?"己方单位正在参战。可打出「逃脱」中止战斗，或继续结算。":"可继续打出「逃脱」回应，或放行。按逆序结算。");
-        if(!options.empty()) choose(std::move(options),1,1,"发动逃脱");
+        const auto skills=responses();
+        if(!chain.empty() && preset_==Preset::Support) q.phase="战斗对抗";
+        if(!skills.empty()) {
+            q.prompt=options.empty()?"可发动己方场上单位的能力，或继续结算。":
+                "可选择场上单位发动能力，或使用「逃脱」。放行后按逆序结算。";
+            options.insert(options.end(),skills.begin(),skills.end());
+        } else if(!chain.empty() && preset_==Preset::Support)
+            q.prompt="可使用「逃脱」中止战斗，或放行并按逆序结算。";
+        if(!options.empty()) choose(std::move(options),1,1,skills.empty()?"发动逃脱":"确认发动");
         button(Pass,"pass",chain.empty()?"继续战斗":"放行结算");
         break;
     }
@@ -291,15 +324,22 @@ void Duel::play(const Selection& taps) {
         for(Id id:taps) status[id].exhausted=true;
         for(int i=0;i<n;++i) draw(s,s.front);
     }
-    transfer(s.hand,s.units,pending);
-    status[pending]={turn,false};
+    s.hand.erase(std::find(s.hand.begin(),s.hand.end(),pending));
     string paid;
     if (crystal) paid+=" · 菲晶 "+string(face(crystal).name);
     if (!taps.empty()) paid+=(c.cost<0?" · 送墓 ":" · 横置 ")+names(taps);
     if (n>0) paid+=" · 侵蚀 "+to_string(n);
     record(who(active)+"打出 "+c.name+paid+"。");
-    const Id entered=pending;
+    incoming=pending;
     pending=crystal=0;
+    if(preset_==Preset::Support) react(Window::Entry);
+    else enter_unit();
+}
+void Duel::enter_unit() {
+    const Id entered=incoming;
+    incoming=0;
+    sides[active].units.push_back(entered);
+    status[entered]={turn,false};
     phase=Phase::Main;
     on_entry(entered);
 }
@@ -308,8 +348,16 @@ void Duel::step(const Rules& rules,const Selection& ids) {
     q.validate(ids);
     const Id id=ids.empty()?0:ids.front();
     auto& s=sides[actor];
-    if(id==Cancel) { pending=crystal=0; phase=Phase::Main; return; }
-    if(id==End) { end_turn(); return; }
+    if(id==Cancel) {
+        pending=crystal=0;
+        phase=phase==Phase::Skills?Phase::Attack:phase==Phase::Effect?effect_from:Phase::Main;
+        return;
+    }
+    if(id==End) {
+        if(preset_==Preset::Support) react(Window::EndTurn);
+        else end_turn();
+        return;
+    }
     switch(phase) {
     case Phase::Order:
         active=id==First?0:1;
@@ -333,11 +381,23 @@ void Duel::step(const Rules& rules,const Selection& ids) {
     case Phase::Main:
         if (id==Fight) { phase=Phase::Attack; break; }
         pending=id;
-        if(has(s.units,id)) phase=Phase::Effect;
+        if(has(s.units,id)) { effect_from=Phase::Main; phase=Phase::Effect; }
         else if(face(id).cost==0) play({});
         else phase=face(id).cost>0 && !crystals(id).empty()?Phase::Crystal:Phase::Tap;
         break;
-    case Phase::Effect: activate(id); break;
+    case Phase::Effect:
+        if(preset_==Preset::Support) pay_ability(id);
+        else activate(id);
+        break;
+    case Phase::Reaction:
+    case Phase::Skills:
+        if(id==Pass) resume();
+        else {
+            effect_from=phase==Phase::Skills?Phase::Attack:phase;
+            pending=id;
+            phase=Phase::Effect;
+        }
+        break;
     case Phase::Echo: echo(id==Accept); break;
     case Phase::EchoDiscard:
         transfer(s.hand,s.grave,id);
@@ -353,6 +413,7 @@ void Duel::step(const Rules& rules,const Selection& ids) {
     case Phase::Tap: play(ids); break;
     case Phase::Attack:
         if(id==Return) phase=Phase::Main;
+        else if(id==Skills) phase=Phase::Skills;
         else engage(ids);
         break;
     case Phase::Defense:
@@ -362,7 +423,13 @@ void Duel::step(const Rules& rules,const Selection& ids) {
         actor=active;
         phase=Phase::Counter;
         break;
-    case Phase::Counter: counter(id); break;
+    case Phase::Counter:
+        if(has(s.units,id)) {
+            pending=id;
+            effect_from=Phase::Counter;
+            phase=Phase::Effect;
+        } else counter(id);
+        break;
     case Phase::Casualty:
         destroy(id); destroy(defender); clear_combat();
         break;
@@ -378,11 +445,15 @@ void Duel::step(const Rules& rules,const Selection& ids) {
 void Duel::apply(const Rules& rules,const Selection& ids) {
     if(done()) throw std::invalid_argument("对局已结束");
     if(phase==Phase::Main) menu_start=history.size();
+    if(phase==Phase::Main || phase==Phase::Attack || phase==Phase::Reaction || phase==Phase::Counter)
+        cancel_start=history.size();
     if(ids.size()==1 && ids.front()==Surrender) {
         while(!chain.empty()) {
             const auto id=chain.back(); chain.pop_back();
-            sides[owner(id)].grave.push_back(id);
+            if(std::string_view(face(id).type)=="STORY") sides[owner(id)].grave.push_back(id);
         }
+        if(incoming) { sides[active].grave.push_back(incoming); incoming=0; }
+        effects.clear();
         clear_combat();
         finish(0,"认输");
     } else {
@@ -392,6 +463,7 @@ void Duel::apply(const Rules& rules,const Selection& ids) {
             if(n>=256) throw std::logic_error("自动操作未收敛");
             const auto q=offer(rules);
             if(phase==Phase::Counter && q.options.empty()) { counter(Pass); continue; }
+            if(phase==Phase::Reaction && q.options.empty()) { resume(); continue; }
             if(phase==Phase::Defense && q.options.empty()) { step(rules,{}); continue; }
             if(actor==0) break;
             step(rules,suggest(q));
@@ -399,7 +471,8 @@ void Duel::apply(const Rules& rules,const Selection& ids) {
     }
     // Enter/return and unpaid play/cancel change no state. Drop those pairs
     // from the replay, while still invalidating old UI clicks via revision.
-    if(ids.size()==1 && (ids[0]==Cancel || ids[0]==Return)) history.resize(menu_start);
+    if(ids.size()==1 && ids[0]==Cancel) history.resize(cancel_start);
+    else if(ids.size()==1 && ids[0]==Return && history.size()==menu_start+1) history.resize(menu_start);
     else history.push_back(ids);
     ++revision;
     verify();
@@ -419,12 +492,17 @@ void Duel::verify() const {
         for(Id id:s.exile) require(status[id].exiled_by && owner(status[id].exiled_by)==i);
         for(Id id:s.units) require(std::string_view(face(id).type)=="UNIT");
     }
-    for(Id id:chain) note(id,owner(id));
+    for(Id id:chain) {
+        if(std::string_view(face(id).type)=="UNIT") require(has(sides[owner(id)].units,id));
+        else note(id,owner(id));
+    }
+    if(incoming) note(incoming,active);
+    for(Id id:effects) require(has(sides[owner(id)].units,id));
     require(std::count(seen.begin(),seen.end(),true)==100);
     require(actor==0 && (active==0 || active==1) && done()==(winner>=0));
     require(revision>history.size());
     if(phase==Phase::Effect || phase==Phase::Echo || phase==Phase::EchoDiscard)
-        require(has(sides[active].units,pending));
+        require(has(sides[actor].units,pending));
     else if(pending) require(has(sides[active].hand,pending));
     if(crystal) require(has(crystals(pending),crystal));
     for (auto id:attackers) require(has(sides[active].units,id) && status[id].exhausted);

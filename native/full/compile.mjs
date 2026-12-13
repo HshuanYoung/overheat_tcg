@@ -292,12 +292,42 @@ const bind = cards.map(f=>'register('+ref('src/scripts/'+f.slice(0,-3))+')').joi
 const luaSource = name => read('native/full/'+name+'.lua').trimEnd()+'\n\n';
 const chunks = new Map([['runtime',luaSource('runtime')+'\n'+luaSource('json')],['modules',init],...modules,
   ['registry',bind],['dispatch',luaSource('dispatch')]]);
+
+// The protocol identifies canonical rules, shared by the reference and
+// optimized backends. Give the executable Lua its own reproducible digest.
+// Pin both entire modules (including isFullEffectSilenced, object tags and
+// closure bindings) so ANY change falls back until reviewed and re-tested.
+const engine='src/services/EventEngine';
+const fingerprint=key=>createHash('sha256').update(chunks.get(key)).digest('hex');
+const specialized=new Map();
+if(process.argv.includes('--reference')) {
+  console.log('Continuous effects: reference backend');
+} else if(fingerprint(engine)==='76d4b0212c034d7b1b20b90403acf381945152eedf5da22245b77e75057629e1' &&
+          fingerprint('runtime')==='249e43c2a8ea233269a72a4f40c3b36f56a99d0d70eefd1c968949d387827748') {
+  const reset='get(_allCards,"forEach"))(function(_card)\n';
+  const describe='if truth(both(_card,function() return ((get(_EventEngine,"isFullEffectSilenced"))(_gameState,_card)) end)) then\n';
+  const code=chunks.get(engine);
+  if([reset,describe].some(anchor=>code.split(anchor).length!==2))
+    throw Error('Missing or ambiguous continuous effect callback');
+  specialized.set('runtime',chunks.get('runtime')+luaSource('continuous'));
+  specialized.set(engine,code
+    .replace(reset,reset+'if resetOrdinaryCard(_card,_gameState) then return end\n')
+    .replace(describe,'if noContinuousData(_card,_gameState) then return end\n'+describe));
+  console.log('Continuous effects: specialized backend');
+} else {
+  console.warn('Continuous effects changed, using reference backend');
+}
 const hash=createHash('sha256');
+const emitted=createHash('sha256');
 let header='';
-for(const [key,code] of chunks) {
+for(const [key,canonical] of chunks) {
+  const code=specialized.get(key)??canonical;
   if(code.includes(')LUA"'))throw Error('Invalid Lua delimiter in '+key);
   const testOnly=key.startsWith('native/full/probe');
-  if(!testOnly) hash.update(key+'\0'+code+'\0');
+  if(!testOnly) {
+    hash.update(key+'\0'+canonical+'\0');
+    emitted.update(key+'\0'+code+'\0');
+  }
   const path=join(out,key+'.lua');
   mkdirSync(dirname(path),{recursive:true});
   writeFileSync(path,code);
@@ -306,6 +336,7 @@ for(const [key,code] of chunks) {
   if(testOnly)header+='#endif\n';
 }
 const digest=hash.digest('hex');
+writeFileSync(join(out,'backend.sha256'),emitted.digest('hex')+'\n');
 writeFileSync(join(out,'pack_version.hpp'),'#pragma once\ninline constexpr char overheat_pack_version[] = "'+digest+'";\n');
 writeFileSync(join(out,'pack.inc'),header+'{ "@version", "PACK_VERSION=\\"'+digest+'\\"" },\n');
 console.log(cards.length+' cards / '+modules.size+' modules / '+digest);

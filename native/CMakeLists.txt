@@ -23,6 +23,7 @@ file(GLOB _rule_inputs CONFIGURE_DEPENDS
 set(_full_pack "${CMAKE_CURRENT_BINARY_DIR}/full/pack.inc")
 add_custom_command(OUTPUT "${_full_pack}"
     BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/full/pack_version.hpp"
+               "${CMAKE_CURRENT_BINARY_DIR}/full/backend.sha256"
     COMMAND "${OVERHEAT_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/full/compile.mjs" "${CMAKE_CURRENT_BINARY_DIR}/full"
     DEPENDS ${_rule_inputs} VERBATIM)
 target_sources(overheat_core PRIVATE full/session.cpp "${_full_pack}")

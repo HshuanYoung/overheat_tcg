@@ -88,9 +88,9 @@ function compare(a,b,game) {
     ++game.projectionMatches;
   }
 }
-async function checkOrder(clients) {
-  // The two private views do not contain the unseen draw order. Check it
-  // explicitly in the opening and final snapshots, outside the timing loop.
+async function checkOrder(clients,expected,game) {
+  // Compare private state too. Check points never affect the timed VMs via
+  // a resume: load each save on the opposite build in a separate process.
   const snapshots=[];
   for(const name of builds){
     const response=await clients[name].call('{"op":"save"}');
@@ -98,9 +98,18 @@ async function checkOrder(clients) {
     const {game,packVersion,rng}=response.save;
     const orders=['A','B'].map(side=>game.players[side].deck.map(card=>card.uniqueId));
     check(packVersion && Number.isInteger(rng) && orders.flat().every(Boolean),'invalid snapshot');
-    snapshots.push({orders,packVersion,rng});
+    snapshots.push(response.save);
   }
-  check(isDeepStrictEqual(...snapshots),'deck order, RNG or pack mismatch');
+  check(isDeepStrictEqual(...snapshots),'private snapshot differs');
+  for(const [i,name] of builds.entries()) {
+    const reader=engine(name);
+    try {
+      const restored=await dispatch(reader,JSON.stringify({op:'resume',save:snapshots[1-i]}));
+      check(isDeepStrictEqual(restored.raw,expected.raw) && isDeepStrictEqual(restored.views,expected.views),
+        name+' could not recover identical views from the opposite build');
+    } finally {reader.close();}
+  }
+  game.snapshotPairs=(game.snapshotPairs||0)+1;
   return snapshots[0].packVersion;
 }
 function distribution(samples) {
@@ -137,7 +146,7 @@ async function replay(plan,decks,game,index) {
       compare(pair.before,pair.after,game);
       const {raw,views}=pair.before;
       if(!i) {
-        game.pack=await checkOrder(clients);
+        game.pack=await checkOrder(clients,pair.before,game);
         game.openingOrderChecked=true;
       } else {
         // advance() can resolve additional forced substeps in one human action.
@@ -146,11 +155,13 @@ async function replay(plan,decks,game,index) {
         rows.push({step,before:before.ms,after:after.ms});
         game.trace.push([previous.revision,previous.turn,step,round(before.ms.total),round(after.ms.total)]);
         trace.update(line+'\n');
+        if(!raw.done && i%50===0)
+          check(await checkOrder(clients,pair.before,game)===game.pack,'pack changed');
       }
       if(raw.done){
         check([0,1].includes(raw.winner) && /^[A-Z0-9_]{1,64}$/.test(raw.reason) &&
           !['SURRENDER','RULE_ERROR','TIMEOUT'].includes(raw.reason),'unexpected ending');
-        check(await checkOrder(clients)===game.pack,'pack changed');
+        check(await checkOrder(clients,pair.before,game)===game.pack,'pack changed');
         game.finalOrderChecked=true;
         Object.assign(game,{result:'natural',winner:raw.winner,reason:raw.reason,turn:raw.turn});
         break;

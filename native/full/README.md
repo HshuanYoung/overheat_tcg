@@ -1,5 +1,20 @@
 # 全卡离线规则包
 
+## 0.4.3 持续效果计算
+
+每轮仍遍历双方所有区域。编译器只对 [EventEngine](../../src/services/EventEngine.ts) 中两次全区遍历的回调生成[快速分支](continuous.lua)。前一处确认所有属性已经等于基础值后，仍重新分配颜色需求和效果说明。后一处仅在没有相关附加数据时跳过说明检查。移动来源和去向可以保留，其他附加字段一律按原规则处理。判定不缓存卡牌引用，不跳过后面的持续效果应用。
+
+协议和存档继续使用规范规则的 `pack_version.hpp`。编译后的可执行 Lua 另有 `full/backend.sha256`，两个摘要均排除测试探针。编译器核对完整的运行库和事件模块，任一变化都会退回通用实现。更新优化适用的模块指纹前，先审查两个回调及其依赖，再运行对照和旧版本读档测试。Windows 和 Android 打包同时核对后端摘要和二进制中的模块正文。
+
+在已构建 `build/p4-cloud` 的环境中，可以用以下命令复核。旧版 CLI 需在重新构建前单独保留。后一项按每 50 步以及开局、终局校验完整存档和双向跨版本读档，计时不含读档与结果比对。
+
+```powershell
+node script/test-p4-continuous.mjs --build build/p4-cloud
+node script/benchmark-p4-helpers.mjs --before build/p4-cloud/reference-042.exe --after build/p4-cloud/overheat_full.exe --share build/p4-cloud/overheat_share.exe --adventurer --out comparison.json
+```
+
+## 原有覆盖范围
+
 0.4.0 的[联机服务](../online/README.md)通过 `auto:false` 运行双人局，通过 `op:project` 分别生成两个玩家与观众的视图。公开匹配和好友托管使用同一套卡牌逻辑。下文记录 0.3.2 离线版的原始实现与验收口径。
 
 0.3.2 覆盖 644 个基础编号，含 436 种单位、133 种故事和 75 种道具。五个编号各有两种稀有度，另有一张调整版，因此牌表使用 650 个版本标识。调整版共用原图，客户端打包 649 张卡图。操作和安装说明见[客户端文档](../../client/README.md)。

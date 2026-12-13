@@ -97,6 +97,8 @@ void bind_values(lua_State* L) {
     lua_setglobal(L,"truth");
 }
 #ifdef OVERHEAT_SERVER_CACHE
+#include "public_clone.inc"
+
 // Compile embedded, checksum-pinned source once per server process. Bytecode
 // never comes from the wire or disk. Every match still has a separate Lua heap,
 // per-state globals and a fresh RNG. Do not retain a cache on mobile.
@@ -164,13 +166,32 @@ int init(lua_State* L) {
 #endif
     return 0;
 }
-int call(lua_State* L) {
+int invoke(lua_State* L,const char* name) {
     auto& request=*static_cast<const std::string_view*>(lua_touserdata(L,1));
-    lua_getglobal(L,"dispatch");
+    lua_getglobal(L,name);
     lua_pushlstring(L,request.data(),request.size());
     lua_call(L,1,1);
     return 1;
 }
+int call(lua_State* L) { return invoke(L,"dispatch"); }
+#ifdef OVERHEAT_SERVER_CACHE
+int commit(lua_State* L) { return invoke(L,"commitPublic"); }
+int first_commit(lua_State* L) {
+    // Only bind against the recognized value model. An unrecognized
+    // runtime keeps its own clone, as do all reference/offline sessions.
+    const bool supported=lua_getglobal(L,"enablePublicValues")==LUA_TFUNCTION;
+    lua_pop(L,1);
+    if(supported) bind_public_clone(L);
+    return commit(L);
+}
+int project(lua_State* L) {
+    const auto seat=*static_cast<const int*>(lua_touserdata(L,1));
+    lua_getglobal(L,"projectPublic");
+    lua_pushinteger(L,seat);
+    lua_call(L,1,1);
+    return 1;
+}
+#endif
 int trace(lua_State* L) {
     if(lua_istable(L,1)) lua_getfield(L,1,"message");
     luaL_traceback(L,L,lua_tostring(L,-1),1);
@@ -179,13 +200,16 @@ int trace(lua_State* L) {
 } // namespace
 struct FullSession::State {
     Budget budget;
+#ifdef OVERHEAT_SERVER_CACHE
+    bool public_initialized=false;
+#endif
     lua_State* L=lua_newstate(allocate,&budget);
     ~State() {if(L) lua_close(L);}
-    void run(lua_CFunction fn,const std::string_view* request=nullptr) {
+    void run(lua_CFunction fn,const void* request=nullptr) {
         lua_settop(L,0);
         lua_pushcfunction(L,trace);
         lua_pushcfunction(L,fn);
-        if(request) lua_pushlightuserdata(L,const_cast<std::string_view*>(request));
+        if(request) lua_pushlightuserdata(L,const_cast<void*>(request));
         budget.ticks=20000;
         lua_sethook(L,tick,LUA_MASKCOUNT,10000);
         auto status=lua_pcall(L,request?1:0,request?1:0,1);
@@ -194,6 +218,12 @@ struct FullSession::State {
             const auto* error=lua_tostring(L,-1);
             throw std::runtime_error(error?error:"failed to execute rules");
         }
+    }
+    std::string response() {
+        std::size_t n=0;
+        const char* output=lua_tolstring(L,-1,&n);
+        if(!output) throw std::runtime_error("invalid rule response");
+        return std::string(output,n);
     }
 };
 FullSession::FullSession():state_(std::make_unique<State>()) {
@@ -208,9 +238,20 @@ std::string_view FullSession::pack_version() noexcept { return overheat_pack_ver
 std::string FullSession::dispatch(std::string_view request) {
     if(request.size()>request_limit) throw std::length_error("request too large");
     state_->run(call,&request);
-    std::size_t n=0;
-    const char* output=lua_tolstring(state_->L,-1,&n);
-    if(!output) throw std::runtime_error("invalid rule response");
-    return std::string(output,n);
+    return state_->response();
 }
+#ifdef OVERHEAT_SERVER_CACHE
+bool FullSession::commit_public(std::string_view request) {
+    if(request.size()>request_limit) throw std::length_error("request too large");
+    state_->run(state_->public_initialized ? commit : first_commit,&request);
+    state_->public_initialized=true;
+    if(!lua_isboolean(state_->L,-1)) throw std::runtime_error("invalid commit response");
+    return lua_toboolean(state_->L,-1)!=0;
+}
+std::string FullSession::project_public(int seat) {
+    if(seat!=0 && seat!=1) throw std::invalid_argument("invalid public seat");
+    state_->run(project,&seat);
+    return state_->response();
+}
+#endif
 } // namespace overheat

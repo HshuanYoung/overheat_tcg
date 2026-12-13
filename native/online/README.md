@@ -24,6 +24,23 @@
 - 好友托管重新进入时按初始牌表、种子和已确认操作重放。尚未得到托管端确认的最后一条操作不重放。历史上限为 1 MiB。普通客户端不接收原始存档。托管端有改写局面的能力，服务只检查消息结构、权限、席位与修订号，好友局结果不用于排名。
 - 规则包在登录时校验。联机包仍然随安装包发布。构建时生成 Lua，服务进程内部缓存自身源码编译出的字节码，每局使用独立的 Lua VM。单个房间串行处理，最多四个工作线程，优先处理已开局的操作。
 
+## 公开匹配的裁决开销
+
+公开匹配的 [SessionPool](session_pool.hpp) 使用 `commit_public` 提交开局和行动，只读取成功标记。原始响应含有行动者私有信息，房间不会收到该响应。服务仍按原有顺序为实体分配编号，再对 A、B 席分别调用 `project_public`。重放只在历史全部提交后生成两席视图。非法行动、断线恢复、持久化时机、好友房托管和传输协议沿用原流程。
+
+每个公开房间独享一个 Lua VM。[快照复制](../full/public_clone.inc)使用 Lua 数据栈和访问表，保留对象身份、循环、字段顺序和未定义值。遍历的每个字段和新表都计入当前请求指令预算。视图字符串转义结果只在本次编码内复用，不跨席位保留。编译器核对运行库和对局驱动的完整摘要，变化时退回通用实现。服务器额外 Lua 代码的合并摘要在 `full/server_backend.sha256`，原有存档与协议仍使用规范规则摘要。
+
+从工程根目录使用已配置的联机构建目录即可复测。基准程序只读取内置测试牌组，分别启动通用和服务器路径，覆盖 4 局，比较每条指令、两个视图和终局存档。报告仅保存摘要和统计。加 `--reverse` 可以交换运行顺序。输出文件必须是新文件。
+
+```powershell
+cmake -S native -B build/p4 -DOVERHEAT_ONLINE=ON -DOVERHEAT_CPU_BENCH=ON
+cmake --build build/p4 --target overheat_cpu_bench overheat_public_checks overheat_clone_checks overheat_public_vectors --parallel 2
+ctest --test-dir build/p4 -R "public_commit|public_clone" --output-on-failure
+node script/benchmark-p4-cpu.mjs --bin build/p4/overheat_cpu_bench.exe --out public-cpu.json
+```
+
+Linux 下去掉程序名的 `.exe`。单进程测量包含执行命令与两席视图生成、解码，单独记录 VM 初始化、开局和换牌。队列、压缩、落盘、收发与结果对照位于计时区间外。峰值常驻内存覆盖整个基准进程。开启测试探针的 `overheat_public_vectors` 只供全卡回归，禁止作为裁决程序发布。
+
 ## 对战视图与性能核对
 
 构建机装有 zlib 开发库时，CMake 启用逐帧压缩。客户端在每次登录时用 `viewEncoding` 字段声明支持 `zlib-v1`。仅 `view` 消息可以使用二进制帧，前四个字节为小端无符号原始长度，后接独立 zlib 数据流。大小范围 512 字节至 2 MiB，压缩后没有变小则保留原 JSON。按席位过滤隐藏信息后再压缩，登录、票据、托管指令一律使用原格式。换机或重连时重新协商，旧客户端与无 zlib 的服务仍收发文本。

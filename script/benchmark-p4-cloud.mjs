@@ -5,6 +5,7 @@
 // Set OVERHEAT_CLIENT_LOGIN_PER_MINUTE on the staging login service to cover the run.
 // After a hard stop: node script/p4-test-users.mjs revoke OUTPUT.json.users.json
 import { openSync, closeSync, readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import { createUsers, openTestDatabase, revokeUsers, safeError, verify } from './p4-test-users.mjs';
 import { playOptions, configurePlay, matchReport, packVersion, playMatches } from './p4-match-load.mjs';
@@ -26,6 +27,7 @@ const validKey=value=>typeof value==='string' && /^[0-9a-f]{64}$/.test(value);
 const report=matchReport(mode,count,pack);
 report.intervalMs=200;
 const memory=report.memory={};
+const cpu=report.processCpuMs={};
 const {totals,errors}=report;
 const round=n=>Math.round(n*100)/100;
 let db,batch,fd,phase='preflight';
@@ -33,7 +35,8 @@ let db,batch,fd,phase='preflight';
 function sample(point) {
   for (const [name,pid] of Object.entries(pids)) {
     const stat=readFileSync('/proc/'+pid+'/stat','utf8');
-    const start=stat.slice(stat.lastIndexOf(') ')+2).split(/\s+/)[19];
+    const fields=stat.slice(stat.lastIndexOf(') ')+2).split(/\s+/);
+    const start=fields[19];
     const text=readFileSync('/proc/'+pid+'/status','utf8');
     const rss=round(Number(text.match(/^VmRSS:\s+(\d+)/m)?.[1])/1024);
     const hwm=round(Number(text.match(/^VmHWM:\s+(\d+)/m)?.[1])/1024);
@@ -43,7 +46,20 @@ function sample(point) {
     ++m.samples;
     m.windowPeakMiB=Math.max(m.windowPeakMiB,rss);
     m.processPeakMiB=hwm;
-    if (point) m[point+'MiB']=rss;
+    if (point) {
+      m[point+'MiB']=rss;
+      // /proc/PID/stat utime + stime covers every thread in this process.
+      // Subtract phase boundaries, never the CPU of the load generator.
+      const ticks=Number(fields[11])+Number(fields[12]);
+      verify(Number.isSafeInteger(ticks) && ticks>=0,'invalid process CPU sample');
+      const times=cpu[name]??={};
+      times[point]=round(ticks*1000/report.ticksPerSecond);
+      if (point==='afterEnd') {
+        times.total=round(times.afterEnd-times.beforeLogin);
+        times.playThroughEnd=round(times.afterEnd-times.allAtMain);
+        if (totals.actions) times.perActionThroughEnd=round(times.playThroughEnd/totals.actions);
+      }
+    }
   }
 }
 
@@ -56,6 +72,8 @@ try {
     count>=2 && count<=100 && count%2===0 && out?.endsWith('.json') &&
     Object.values(pids).every(pid=>Number.isSafeInteger(pid) && pid>1),
     'usage: --mode local|nginx --count 2..100 --pid CPP_PID --out NEW_FILE.json');
+  report.ticksPerSecond=Number(execFileSync('getconf',['CLK_TCK'],{encoding:'utf8'}));
+  verify(Number.isSafeInteger(report.ticksPerSecond) && report.ticksPerSecond>0,'invalid clock ticks');
   configurePlay(report,args);
   fd=openSync(out,'wx',0o600);
   db=await openTestDatabase();

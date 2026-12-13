@@ -137,12 +137,11 @@ public:
             Step step;
             step.engine = std::move(vm);
             // A failed action must not expose the acting player's menu.
-            if (parse(step.engine->dispatch(text)).at("error") != "") return step;
+            if (!step.engine->commit_public(text)) return step;
             for (const auto& committed : replay)
-                require(parse(step.engine->dispatch(committed.dump())).at("error") == "");
+                require(step.engine->commit_public(committed.dump()));
             for (int seat = 0; seat < 2; ++seat) {
-                Json req = {{"op","project"},{"seat",seat}};
-                auto v = parse(step.engine->dispatch(req.dump()));
+                auto v = parse(step.engine->project_public(seat));
                 require(v.at("error") == "");
                 step.views.push_back(std::move(v));
             }

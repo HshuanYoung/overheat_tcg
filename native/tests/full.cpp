@@ -41,6 +41,11 @@ void self_test(overheat::FullSession& duel) {
 
 int main(int argc,char** argv) try {
     overheat::FullSession duel;
+#if defined(OVERHEAT_SERVER_CACHE) && defined(OVERHEAT_PROBE)
+    // Activate the production server bindings before running probe vectors.
+    require(duel.commit_public(R"({"op":"start","auto":false,"order":"first","seed":1})"),
+            "public fixture initialization failed");
+#endif
     if(argc==2 && std::string_view(argv[1])=="--self-test") {self_test(duel);return 0;}
     std::string line;
     while(std::getline(std::cin,line)) {

@@ -66,6 +66,8 @@ cd "$OVERHEAT_HOME/project"
 
 ## 隔离压测
 
+需要区分纯内核与服务整体开销时，先按[内核 CPU 基准](../../native/online/README.md)做同输入对比，再用下方备用机流程测整个服务。Linux 脚本通过 `getconf CLK_TCK` 换算进程所有线程的用户态和内核态 CPU 时间。报告中的 `processCpuMs.battle.playThroughEnd` 从所有房间进入主要阶段算至全部结束，包含服务的存档、视图压缩、处理通信以及收尾工作。除以双方确认的操作数得到 `perActionThroughEnd`，不代表网络响应时间。短局到目标后由脚本认输，宜在相同人数与操作数下比较。
+
 在备用机的 `auth/` 下放置 `script/p4-test-users.mjs`、`script/p4-match-load.mjs` 和 `script/benchmark-p4-cloud.mjs`。先确认测试队列空闲，在独立库上用新文件名运行两人自检。
 
 ```bash

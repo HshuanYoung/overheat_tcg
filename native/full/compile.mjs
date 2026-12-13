@@ -317,26 +317,42 @@ if(process.argv.includes('--reference')) {
 } else {
   console.warn('Continuous effects changed, using reference backend');
 }
+// Each suffix shares its own chunk's lexical scope. Only public rooms
+// compile them. Pin the JS value model and all view/numbering logic so
+// changes take the generic route until reviewed against the tests.
+const authority=new Map([['dispatch',luaSource('public_dispatch')]]);
+if(!process.argv.includes('--reference') &&
+   fingerprint('runtime')==='249e43c2a8ea233269a72a4f40c3b36f56a99d0d70eefd1c968949d387827748' &&
+   fingerprint('native/full/driver')==='d28a9046bdcc5cd5ae32a2036d25d45fdb34fdce054003734d179846e750595f') {
+  authority.set('runtime',luaSource('public_values'));
+  authority.set('native/full/driver',luaSource('public_driver'));
+}
 const hash=createHash('sha256');
 const emitted=createHash('sha256');
+const serverEmitted=createHash('sha256');
 let header='';
 for(const [key,canonical] of chunks) {
   const code=specialized.get(key)??canonical;
-  if(code.includes(')LUA"'))throw Error('Invalid Lua delimiter in '+key);
+  const extra=authority.get(key)??'';
+  if((code+extra).includes(')LUA"'))throw Error('Invalid Lua delimiter in '+key);
   const testOnly=key.startsWith('native/full/probe');
   if(!testOnly) {
     hash.update(key+'\0'+canonical+'\0');
     emitted.update(key+'\0'+code+'\0');
+    serverEmitted.update(key+'\0'+code+extra+'\0');
   }
   const path=join(out,key+'.lua');
   mkdirSync(dirname(path),{recursive:true});
   writeFileSync(path,code);
   if(testOnly)header+='#ifdef OVERHEAT_PROBE\n';
-  header+='{ "@'+key+'.lua", R"LUA('+code+')LUA" },\n';
+  header+='{ "@'+key+'.lua", R"LUA('+code+')LUA"';
+  if(extra) header+='\n#ifdef OVERHEAT_SERVER_CACHE\nR"LUA('+extra+')LUA"\n#endif\n';
+  header+=' },\n';
   if(testOnly)header+='#endif\n';
 }
 const digest=hash.digest('hex');
 writeFileSync(join(out,'backend.sha256'),emitted.digest('hex')+'\n');
+writeFileSync(join(out,'server_backend.sha256'),serverEmitted.digest('hex')+'\n');
 writeFileSync(join(out,'pack_version.hpp'),'#pragma once\ninline constexpr char overheat_pack_version[] = "'+digest+'";\n');
 writeFileSync(join(out,'pack.inc'),header+'{ "@version", "PACK_VERSION=\\"'+digest+'\\"" },\n');
 console.log(cards.length+' cards / '+modules.size+' modules / '+digest);

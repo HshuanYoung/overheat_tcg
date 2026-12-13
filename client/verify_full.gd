@@ -26,7 +26,7 @@ func _shot(label: String) -> void:
 		return
 	await create_timer(.35).timeout
 	await RenderingServer.frame_post_draw
-	var path := ProjectSettings.globalize_path("res://../../reports/P4-cloud/verification/")
+	var path := ProjectSettings.globalize_path("res://../../reports/P4-library/verification/")
 	DirAccess.make_dir_recursive_absolute(path)
 	check(root.get_texture().get_image().save_png(path+"full-"+label+".png")==OK, "save "+label)
 

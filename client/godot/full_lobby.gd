@@ -50,29 +50,33 @@ func _decode(raw: String) -> Dictionary:
 
 func open(path: String, default_code: String) -> void:
 	checkpoint = path
+	if prepare(default_code):
+		_screen()
+
+func prepare(default_code: String) -> bool:
 	if not engine:
 		if not ClassDB.class_exists("OverheatFullSession"):
 			problem.emit("未检测到全卡对战内核，请检查客户端版本。")
-			return
+			return false
 		engine = ClassDB.instantiate("OverheatFullSession")
 	if cards.is_empty():
 		var result := _request({"op":"catalog"})
 		if result.get("error","") or not result.get("cards",[]) is Array:
 			problem.emit(result.get("error","无法加载卡库。"))
-			return
+			return false
 		for card in result.get("cards",[]):
 			card.zone = "library"
 			cards[card.uniqueId] = card
 		if cards.size() != 650:
 			cards.clear()
 			problem.emit("卡库数据不完整，请检查安装内容。")
-			return
+			return false
 		starter = Array(engine.decode_code(default_code))
 		if starter.size() != 50:
 			cards.clear()
 			problem.emit("未找到试用所需的基础牌组。")
-			return
-	_screen()
+			return false
+	return true
 
 func _screen() -> void:
 	UI.clear(self)

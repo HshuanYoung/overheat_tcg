@@ -13,8 +13,8 @@ $tools = "$root\build\p1-godot"
 $game = "$PSScriptRoot\godot"
 $editor = "$tools\standalone\Godot_v4.5.1-stable_win64_console.exe"
 $settings = "$tools\standalone\editor_data\editor_settings-4.5.tres"
-$out = "$tools\out-p4-cloud"
-$reports = "$root\reports\P4-cloud"
+$out = "$tools\out-p4-library"
+$reports = "$root\reports\P4-library"
 $utf8 = [Text.UTF8Encoding]::new($false)
 if (-not (Test-Path "$tools\standalone\_sc_")) { throw 'Use a self-contained editor only' }
 if (-not $SkipBuild) {
@@ -125,12 +125,12 @@ try {
     }
     Copy-Item -LiteralPath "$game\NOTICES.txt" -Destination "$out\Windows\NOTICES.txt"
     $files = 'Overheat.exe', 'liboverheat.dll', 'NOTICES.txt' | ForEach-Object { "$out\Windows\$_" }
-    Compress-Archive -LiteralPath $files -DestinationPath "$reports\Overheat-P4-cloud-Windows.zip" -Force
-    Get-FileHash -Algorithm SHA256 -LiteralPath "$reports\Overheat-P4-cloud-Windows.zip"
+    Compress-Archive -LiteralPath $files -DestinationPath "$reports\Overheat-P4-library-Windows.zip" -Force
+    Get-FileHash -Algorithm SHA256 -LiteralPath "$reports\Overheat-P4-library-Windows.zip"
     if (-not $WindowsOnly) {
         Invoke-TrainingEditor 'export-android' @('--export-debug', 'Android', "$out\Overheat.apk")
-        Copy-Item -LiteralPath "$out\Overheat.apk" -Destination "$reports\Overheat-P4-cloud-Android.apk"
-        Get-FileHash -Algorithm SHA256 -LiteralPath "$reports\Overheat-P4-cloud-Android.apk"
+        Copy-Item -LiteralPath "$out\Overheat.apk" -Destination "$reports\Overheat-P4-library-Android.apk"
+        Get-FileHash -Algorithm SHA256 -LiteralPath "$reports\Overheat-P4-library-Android.apk"
     }
 } finally {
     foreach ($key in $previous.Keys) {

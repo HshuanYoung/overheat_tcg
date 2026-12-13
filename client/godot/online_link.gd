@@ -3,6 +3,7 @@ extends Node
 const Host := preload("res://online_host.gd")
 const Cloud := preload("res://cloud_auth.gd")
 const DEVICE_FILE := "user://p4-device"
+const MAX_VIEW_BYTES := 2097152
 signal changed
 signal board_ready
 signal ended
@@ -23,6 +24,8 @@ var result := {}
 var listings := []
 var feedback := ""
 var sending := false
+var locking_deck := false
+var compressed_views := 0
 var _deadline := 0
 var _host: Host
 var _jobs: Array[Dictionary] = []
@@ -127,6 +130,7 @@ func _stage(value: String) -> void:
 func _problem(text: String) -> void:
 	feedback = text
 	sending = false
+	locking_deck = false
 	problem.emit(text)
 
 func _forget_match() -> void:
@@ -134,6 +138,7 @@ func _forget_match() -> void:
 	view = {}
 	result = {}
 	sending = false
+	locking_deck = false
 	_jobs.clear()
 	_host = null
 
@@ -190,7 +195,26 @@ func _authenticate() -> void:
 	var token := _ticket if cloud.has_session() else identity
 	_ticket = ""
 	_stage("authenticating")
-	send({"op":"login","token":token,"device":device,"pack":codec.pack_version()})
+	send({"op":"login","token":token,"device":device,"pack":codec.pack_version(),"viewEncoding":"zlib-v1"})
+
+static func decode_packet(bytes: PackedByteArray, text: bool) -> Dictionary:
+	# Compressed packets carry a little-endian length and a single zlib
+	# stream. Keep ordinary JSON compatible with older services.
+	if not text:
+		if bytes.size() <= 4:
+			return {}
+		var count := bytes.decode_u32(0)
+		if count < 1 or count > MAX_VIEW_BYTES:
+			return {}
+		bytes = bytes.slice(4).decompress(count, FileAccess.COMPRESSION_DEFLATE)
+		if bytes.size()!=count:
+			return {}
+	var json := JSON.new()
+	if json.parse(bytes.get_string_from_utf8())!=OK or not json.data is Dictionary:
+		return {}
+	if not text and json.data.get("op")!="view":
+		return {}
+	return json.data
 
 func _process(_delta: float) -> void:
 	if _thread and not _thread.is_alive():
@@ -208,10 +232,14 @@ func _process(_delta: float) -> void:
 		if not socket:
 			return
 	while socket and socket.get_available_packet_count():
-		var packet: Variant = JSON.parse_string(socket.get_packet().get_string_from_utf8())
-		if not packet is Dictionary:
+		var bytes := socket.get_packet()
+		var text := socket.was_string_packet()
+		var packet := decode_packet(bytes,text)
+		if not packet:
 			_lost("服务器返回了无效消息。")
 			return
+		if not text:
+			compressed_views+=1
 		_receive(packet)
 	if not socket:
 		return
@@ -274,12 +302,14 @@ func _receive(message: Dictionary) -> void:
 			if stage != "finished":
 				lobby()
 		"queued":
+			locking_deck = false
 			_stage("queued")
 		"list":
 			if stage == "lobby":
 				listings = message.rooms
 				changed.emit()
 		"room":
+			locking_deck = false
 			if room.get("room") != message.room:
 				_forget_match()
 			room = message
@@ -331,6 +361,13 @@ func lobby() -> void:
 func can_act() -> bool:
 	return stage == "room" and room.get("state")=="playing" and int(room.seat)<2 and not sending and (
 		view and not view.done and int(view.rawActor)==int(room.seat) and view.step != "waiting")
+
+func can_select_deck() -> bool:
+	if locking_deck or not user or not cloud.has_session() or cloud.account != user:
+		return false
+	if stage == "lobby":
+		return true
+	return stage=="room" and room.state=="waiting" and int(room.seat)<2 and not room.players[int(room.seat)].ready
 
 func act(ids: Array) -> void:
 	if not can_act():

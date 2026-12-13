@@ -37,7 +37,7 @@ func _shot(game, label: String) -> void:
 			g.hud.visible = g==game
 		await create_timer(.35).timeout
 		await RenderingServer.frame_post_draw
-		var path := ProjectSettings.globalize_path("res://../../reports/P4-cloud/verification/")
+		var path := ProjectSettings.globalize_path("res://../../reports/P4-library/verification/")
 		DirAccess.make_dir_recursive_absolute(path)
 		check(root.get_texture().get_image().save_png(path+"online-"+label+".png")==OK,"save "+label)
 
@@ -240,5 +240,6 @@ func _run() -> void:
 		g.online.link.logout()
 		g.online.back()
 		check(g.home.visible and not g.connected_game and not FileAccess.file_exists(g.checkpoint("full")),"back to offline")
+	print("ONLINE zlib-v1 views received: ",a.online.link.compressed_views," / ",b.online.link.compressed_views," / ",c.online.link.compressed_views)
 	print("ONLINE UI passed")
 	quit()

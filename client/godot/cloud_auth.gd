@@ -8,6 +8,8 @@ const BATTLE := "wss://hsyoung.icu/battle/"
 signal authorized(ticket: String)
 signal failed(text: String)
 signal signed_out(confirmed: bool)
+signal library_ready(data: Dictionary)
+signal library_error(message: String)
 
 var account := ""
 var _session := ""
@@ -21,6 +23,10 @@ func login(username: String, password: String, device: String) -> void:
 
 func refresh(device: String) -> void:
 	_post("ticket", {"device":device})
+
+func library(device: String) -> void:
+	if has_session() and not is_instance_valid(_pending):
+		_post("library", {"device":device})
 
 func cancel() -> void:
 	if is_instance_valid(_pending):
@@ -48,7 +54,7 @@ func _post(action: String, body: Dictionary) -> void:
 	add_child(request)
 	_pending = request
 	request.timeout = 12.0
-	request.body_size_limit = 16384
+	request.body_size_limit = 2097152 if action=="library" else 16384
 	request.max_redirects = 0
 	request.set_tls_options(TLSOptions.client())
 	request.request_completed.connect(_completed.bind(action,request),CONNECT_ONE_SHOT)
@@ -79,6 +85,20 @@ func _completed(result: int, code: int, _headers: PackedStringArray, bytes: Pack
 	var ok := result == HTTPRequest.RESULT_SUCCESS and code >= 200 and code < 300
 	if action=="logout":
 		signed_out.emit(ok)
+		return
+	if action=="library":
+		# A failed read must not disconnect an otherwise usable lobby.
+		if code in [401,403]:
+			forget()
+			failed.emit("登录已失效，请重新登录备用站。")
+			return
+		var doc := JSON.new()
+		if not ok:
+			library_error.emit("读取过于频繁，请稍后再试。" if code==429 else "未能读取网页卡组和库存，请重试。")
+		elif doc.parse(bytes.get_string_from_utf8())!=OK or not doc.data is Dictionary or doc.data.get("user")!=account or not doc.data.get("decks") is Array or not doc.data.get("inventory") is Dictionary:
+			library_error.emit("卡库数据无法核对，请稍后重试。")
+		else:
+			library_ready.emit(doc.data)
 		return
 	if not ok:
 		if code in [401,403]:

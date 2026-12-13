@@ -1,5 +1,6 @@
 param(
     [switch]$Live,
+    [switch]$Library,
     [string]$CredentialFile,
     [switch]$Capture
 )
@@ -31,6 +32,7 @@ try {
         }
         $env:OVERHEAT_QA_CREDENTIALS = $file.FullName
         $opts += @('--headless','--','--live')
+        if ($Library) { $opts += '--library' }
     } elseif ($Capture) {
         $opts += @('--windowed','--resolution','1280x720','--position','-2600,20','--','--capture')
     } else {

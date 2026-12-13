@@ -2,10 +2,14 @@ extends Control
 
 const UI := preload("res://duel_theme.gd")
 const Link := preload("res://online_link.gd")
+const Library := preload("res://cloud_library.gd")
 signal leave
 signal play
 signal notice(text: String)
 var link := Link.new()
+var library := Library.new()
+var chosen_title := ""
+var chosen_owner := ""
 var code := ""
 var example := ""
 var number := ""
@@ -15,6 +19,7 @@ var listed := false
 var list_page := 0
 var status: Label
 var deck_field: LineEdit
+var deck_label: Label
 var token_field: LineEdit
 var name_field: LineEdit
 var password_field: LineEdit
@@ -29,6 +34,7 @@ func _ready() -> void:
 	hide()
 	link.changed.connect(_changed)
 	link.problem.connect(_error)
+	library.selected.connect(_import_deck)
 
 func open(starter: String) -> void:
 	example = starter
@@ -37,6 +43,10 @@ func open(starter: String) -> void:
 	_screen()
 
 func _changed() -> void:
+	if library.visible and not library.current():
+		library.close()
+	if chosen_owner and chosen_owner!=link.cloud.account:
+		_edit_code(example)
 	if link.stage == "room" and link.room.state == "playing" and link.view and not link.view.done:
 		if visible:
 			play.emit()
@@ -51,6 +61,9 @@ func _error(text: String) -> void:
 		notice.emit(text)
 
 func back() -> void:
+	if library.visible:
+		library.close()
+		return
 	if managing:
 		_screen()
 		return
@@ -199,24 +212,46 @@ func _local_login() -> void:
 	status.text = "仅使用测试令牌。局域网 ws 连接未加密，请在可信网络测试。"
 
 func _deck(box: Rect2) -> void:
-	UI.text(self,"出战牌组",Rect2(box.position,Vector2(340,58)),29,UI.ICE,true)
 	var x := box.position.x
 	var y := box.position.y
-	deck_field = _input_box(Rect2(x,y+75,482,66),code,"输入网页分享码",func(t): code=t.strip_edges())
+	var title := "出战牌组" if not chosen_title else "下次 · "+chosen_title.left(19)
+	deck_label=UI.text(self,title,Rect2(box.position,Vector2(300,59)),26,UI.ICE,true)
+	if link.can_select_deck():
+		UI.button(self,"网页卡组 / 库存",Rect2(x+313,y,282,59),library.open.bind(example),UI.GREEN,22)
+	deck_field = _input_box(Rect2(x,y+75,482,66),code,"输入网页分享码",_edit_code)
 	UI.button(self,"粘贴",Rect2(x+495,y+75,101,66),_paste.bind(deck_field),Color.TRANSPARENT,20)
 	UI.button(self,"使用示例 · 五色集结",Rect2(x,y+157,595,63),_example,Color.TRANSPARENT,21)
 
+func _edit_code(value: String) -> void:
+	if chosen_title and is_instance_valid(deck_label):
+		deck_label.text="出战牌组"
+	code=value.strip_edges()
+	chosen_title=""
+	chosen_owner=""
+
+func _import_deck(value: String, title: String) -> void:
+	if not link.can_select_deck():
+		return
+	chosen_owner=link.user
+	chosen_title=title
+	code=value
+	_screen()
+	status.text="已选「%s」，下次准备或匹配时使用。网页卡组未更改。" % title.left(27)
+	status.add_theme_color_override("font_color",UI.GREEN)
+
 func _example() -> void:
-	code = example
-	if is_instance_valid(deck_field):
-		deck_field.text = code
+	_edit_code(example)
+	_screen()
 	status.text = "已选择五色集结，共 50 张。"
 	status.add_theme_color_override("font_color",UI.GREEN)
 
 func _with_code(op: String) -> void:
+	if link.locking_deck or library.visible:
+		return
 	if link.codec.decode_code(code).size() != 50:
 		_error("牌组校验未通过，请检查分享码，或选择示例牌组。")
 		return
+	link.locking_deck = true
 	link.send({"op":op,"code":code})
 
 func _lobby() -> void:

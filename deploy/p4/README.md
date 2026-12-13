@@ -1,4 +1,4 @@
-# Overheat 0.4.2 备用站
+# Overheat 0.4.3 备用站
 
 `hsyoung.icu` 在 Ubuntu 备用机上运行独立的测试库。沿用该站 Web 的账号表和 bcrypt 校验，游戏登录不修改网页 JWT。正式站 `ohtcg.cn` 和正式库均不参与。客户端入口见[联机测试](../../client/README.md)，房间规则见[对战服务](../../native/online/README.md)。
 
@@ -17,6 +17,8 @@
 node --import tsx script/test-client-library.mts
 node script/build-client-auth.mjs
 node script/test-client-auth.mjs
+node script/test-client-deck-save.mjs
+node --import tsx script/test-web-deck-revision.mjs
 cmake -S native -B build/p4 -DCMAKE_BUILD_TYPE=Release -DOVERHEAT_ONLINE=ON '-DCMAKE_CXX_FLAGS_RELEASE=-O1 -DNDEBUG'
 cmake --build build/p4 --target overheat_online overheat_full --parallel 1
 node script/test-p4-restart.mjs build/p4
@@ -46,6 +48,13 @@ cd "$OVERHEAT_HOME/project"
 - 终局只保留 `state/finished/` 下的结果摘要，包含玩家标识及结束原因，省去设备、牌表、种子和指令。当前未接入排位、玩家库存或自动归档清理。上线前需制定结果保留期限并监测磁盘余量。
 
 ## 个人卡库
+
+0.4.3 的 [Web 牌组接口](../../server/deck_revision.ts) 和登录服务共用修订号。更新前先在离线构建机执行 `npm run build` 生成 Web 的 `dist/` 和 `build/server/index.js`，并单独生成 `build/p4/auth.cjs`。服务端和 Web 前端需一起发布。两个本地写入测试使用 Node 24 的内存 SQLite 串行模拟写锁，备用站另行验证 MariaDB。
+
+- `POST /api/client/deck/save` 需要 Bearer 会话、绑定设备、32 位小写十六进制 `requestId` 和名称。新建和另存时传 `cards` 数组。修改时带原始 `id` 和 `revision`，只改名可省略卡牌。每个会话每分钟可保存 30 次。新建重试复用同一请求号。只写本人的牌表，保留卡序、印次及皮肤设置，库存不随编辑变化。
+- 0 至 49 张可保存为草稿。每个编号最多 4 张，调整前后版本互斥，神蚀最多 10 张。满 50 张按 Web 对战校验。保存不会更新已经准备或入队的牌表。
+- 卡组列表和成功的新增、修改响应提供内容修订号。客户端保存以及新版 Web 编辑、删除会对比读取时的修订号。写入时数据库锁定该账号的目标行。内容已改返回 409，删除或不属于本人返回 404。仍兼容不传修订号的旧 Web 请求，更新后请刷新已经打开的页面。
+- 在备用站测试库中，用私有的两人验收数组通过标准输入运行 `node script/test-p4-live-editor.mjs`。该脚本只修改专用账号二的临时副本，验证两个方向的并发冲突并回收副本。`client/verify-cloud.ps1 -Live -Editor -CredentialFile <临时文件>` 会在账号一另存一份钢铁阵线。完成后将相同的私有数组通过标准输入交给 `node script/test-p4-live-editor.mjs --cleanup-godot <日志中的完整标记>`。脚本核对名称、原牌表和 50 张牌顺序后删除该副本。
 
 `POST /api/client/library` 只接受同一登录会话的 Bearer 凭据和绑定的 `device`，每个会话每分钟最多 30 次。服务从当前账号读取用户名、显示名、卡组和正库存，在异步查询后重新检查登录状态。单套牌表原始数据超过 256 KiB 时标为不可用，总响应上限 2 MiB。构筑合法性与缺卡数量分开显示，调整版共享原版库存，稀有度分开计算。选择牌表只设置下次待用的分享码，C++ 在准备或入队时解码并锁定 50 个精确版本。
 

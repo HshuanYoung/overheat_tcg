@@ -28,7 +28,7 @@ const code = [
 if (process.argv.includes('--write')) writeFileSync(output, code);
 assert.ok(readFileSync(output, 'utf8').replace(/\r\n/g, '\n') === code, 'Rebuild client_card_index.ts');
 
-const { clientDeck } = await import('../server/client_library');
+const { clientDeck, clientDeckInput } = await import('../server/client_library');
 const starter = decodeDeckShareCode('GihIjIjYAl8uKH2gEywlFmGYAA', refs);
 for (const card of cards) {
   const deck = [card.uniqueId, ...starter.filter(ref => SERVER_CARD_LIBRARY[ref].id !== card.id).slice(0, 49)];
@@ -36,12 +36,16 @@ for (const card of cards) {
     if (deck.length >= 50) break;
     if (!SERVER_CARD_LIBRARY[ref].godMark && !deck.some(r => SERVER_CARD_LIBRARY[r].id === SERVER_CARD_LIBRARY[ref].id)) deck.push(ref);
   }
-  const actual = clientDeck({ name: 'fixture', cards: deck }, 0, {});
+  const input = clientDeckInput({ name: 'fixture', requestId: 'a'.repeat(32),
+    cards: deck.map((id, i) => i === 0 ? { id, skinEnabled: true } : { id }) }, 'test');
+  const actual = clientDeck({ id: input.id, name: input.name, cards: JSON.stringify(input.entries) }, 0, {});
+  assert.deepEqual(actual.cards, input.entries);
+  assert.deepEqual(actual.cards[0], { id: card.uniqueId, skinEnabled: true });
   assert.ok(actual.usable, card.uniqueId + ' ' + actual.reason);
   assert.equal(actual.code, encodeDeckShareCode(deck, refs));
   assert.equal(actual.missingCount, 50);
   if (SERVER_CARD_LIBRARY[card.id].uniqueId === card.uniqueId) {
-    assert.equal(clientDeck({ name: 'old', cards: [card.id, ...deck.slice(1)] }, 1, {}).code, actual.code);
+    assert.equal(clientDeck({ id: 'old-1', name: 'old', cards: [card.id, ...deck.slice(1)] }, 1, {}).code, actual.code);
   }
 }
 console.log('PASS account catalog, native ownership, Web codes for all', refs.length, 'printings and legacy base IDs');

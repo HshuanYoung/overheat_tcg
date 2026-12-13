@@ -6,6 +6,7 @@ import { Server } from 'socket.io';
 import cors from 'cors';
 import bcrypt from 'bcryptjs';
 import { pool, dbInit } from './db';
+import { registerWebDeckRoutes } from './deck_revision';
 import { generateToken, verifyToken } from './auth';
 import { initServerCardLibrary, SERVER_CARD_LIBRARY } from './card_loader';
 import { getLiveCardVariations } from './card_inventory';
@@ -3236,84 +3237,7 @@ app.post('/api/games/friend/:gameId/visibility', async (req, res): Promise<void>
     }
 });
 
-// Decks Endpoints
-app.get('/api/user/decks', async (req, res): Promise<void> => {
-    const user = await getAuthenticatedUserFromHeader(req, res);
-    if (!user) { return; }
-
-    try {
-        const rows = await pool.query('SELECT * FROM decks WHERE user_id = ?', [user.userId]);
-        const decks = rows.map((r: any) => ({
-            id: r.id,
-            name: r.name,
-            cards: typeof r.cards === 'string' ? JSON.parse(r.cards) : r.cards,
-            createdAt: Number(r.created_at),
-            updatedAt: Number(r.updated_at)
-        }));
-        res.json({ decks });
-    } catch (err) {
-        res.status(500).json({ error: 'DB Error' });
-    }
-});
-
-app.post('/api/user/decks', async (req, res): Promise<void> => {
-    const user = await getAuthenticatedUserFromHeader(req, res);
-    if (!user) { return; }
-
-    try {
-        const deckData = req.body;
-        const deckId = Math.random().toString(36).substring(2, 10);
-
-        const cardEntries = normalizeDeckCardEntries(deckData.cards || []);
-
-        await pool.query(
-            'INSERT INTO decks (id, user_id, name, cards, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
-            [deckId, user.userId, deckData.name, JSON.stringify(cardEntries), Date.now(), Date.now()]
-        );
-        res.json({ id: deckId });
-    } catch (err) {
-        res.status(500).json({ error: 'DB Error' });
-    }
-});
-
-app.put('/api/user/decks/:id', async (req, res): Promise<void> => {
-    const user = await getAuthenticatedUserFromHeader(req, res);
-    if (!user) { return; }
-
-    try {
-        const deckId = req.params.id;
-        const deckData = req.body;
-
-        if (deckData.cards) {
-            const cardEntries = normalizeDeckCardEntries(deckData.cards);
-            await pool.query('UPDATE decks SET name = ?, cards = ?, updated_at = ? WHERE id = ? AND user_id = ?',
-                [deckData.name, JSON.stringify(cardEntries), Date.now(), deckId, user.userId]);
-        } else {
-            await pool.query('UPDATE decks SET name = ?, updated_at = ? WHERE id = ? AND user_id = ?',
-                [deckData.name, Date.now(), deckId, user.userId]);
-        }
-        res.json({ success: true });
-    } catch (err) {
-        res.status(500).json({ error: 'DB Error' });
-    }
-});
-
-app.delete('/api/user/decks/:id', async (req, res): Promise<void> => {
-    const user = await getAuthenticatedUserFromHeader(req, res);
-    if (!user) { return; }
-
-    try {
-        const deckId = req.params.id;
-        const existingRows = await pool.query('SELECT id FROM decks WHERE id = ? AND user_id = ? LIMIT 1', [deckId, user.userId]);
-        if (existingRows.length === 0) { res.status(404).json({ error: 'Not found' }); return; }
-
-        await pool.query('DELETE FROM decks WHERE id = ? AND user_id = ?', [deckId, user.userId]);
-        await repairBugCupRegistrationAfterDeckDelete(user, deckId);
-        res.json({ success: true });
-    } catch (err) {
-        res.status(500).json({ error: 'DB Error' });
-    }
-});
+registerWebDeckRoutes(app, pool, getAuthenticatedUserFromHeader, repairBugCupRegistrationAfterDeckDelete);
 
 app.post('/api/user/decks/:id/copy', async (req, res): Promise<void> => {
     const user = await getAuthenticatedUserFromHeader(req, res);

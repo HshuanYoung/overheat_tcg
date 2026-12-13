@@ -4,19 +4,18 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { isIP } from 'node:net';
 import { isAbsolute, join } from 'node:path';
 import bcrypt from 'bcryptjs';
-import { clientDeck, clientInventory } from './client_library';
+import type { Pool } from 'mariadb';
+import { ClientFailure as Failure, clientDeck, clientDeckInput, clientInventory } from './client_library';
 
 const minute = 60_000;
 const lifetime = 24 * 60 * minute;
 const key = () => randomBytes(32).toString('hex');
 const digest = (s: string) => createHash('sha256').update(s).digest('hex');
-type AccountPool = { query(sql: string, args: string[]): Promise<any> };
 type Session = { user: string; device: string; expires: number; ticket: string };
 type Config = { directory: string; loginLimit?: number; now?: () => number };
+const deckFields = 'SELECT id, name, CASE WHEN OCTET_LENGTH(cards) <= 262144 THEN cards ELSE NULL END AS cards ';
+const inventoryQuery = 'SELECT card_id, rarity, quantity FROM user_cards WHERE user_id = ?';
 
-class Failure extends Error {
-  constructor(readonly status: number, message: string, readonly retry = 0) { super(message); }
-}
 function send(res: ServerResponse, status: number, value: object) {
   const json = JSON.stringify(value);
   if (Buffer.byteLength(json) > 2 * 1024 * 1024) throw new Failure(413, '资料过大，请在网页版整理卡组后重试');
@@ -53,7 +52,7 @@ function clientAddress(req: IncomingMessage) {
   return typeof address === 'string' && isIP(address) ? address : req.socket.remoteAddress || 'local';
 }
 
-export function createClientAuth(pool: AccountPool, config: Config) {
+export function createClientAuth(pool: Pool, config: Config) {
   const { directory, loginLimit = 30, now = Date.now } = config;
   if (!directory || !isAbsolute(directory)) throw new Error('需要绝对路径 OVERHEAT_TICKET_DIR');
   if (!Number.isInteger(loginLimit) || loginLimit < 1 || loginLimit > 5000) throw new Error('登录限流参数无效');
@@ -84,6 +83,7 @@ export function createClientAuth(pool: AccountPool, config: Config) {
     current.delete(s.user);
     counters.delete('ticket:' + id);
     counters.delete('library:' + id);
+    counters.delete('save:' + id);
     rmSync(file(s.ticket), { force: true });
   }
   function authenticated(id: string, device?: string) {
@@ -163,9 +163,8 @@ export function createClientAuth(pool: AccountPool, config: Config) {
     // Fetch a read-only snapshot. Games keep their locked copy of the code.
     // One corrupt or unreasonably large Web deck must not hide the others.
     const [rows, owned] = await Promise.all([
-      pool.query('SELECT name, CASE WHEN OCTET_LENGTH(cards) <= 262144 THEN cards ELSE NULL END AS cards ' +
-        'FROM decks WHERE user_id = ? ORDER BY updated_at DESC, id ASC', [user]),
-      pool.query('SELECT card_id, rarity, quantity FROM user_cards WHERE user_id = ?', [user])
+      pool.query(deckFields + 'FROM decks WHERE user_id = ? ORDER BY updated_at DESC, id ASC', [user]),
+      pool.query(inventoryQuery, [user])
     ]);
     // A concurrent logout, replacement or expiry must win over a slow read.
     authenticated(id, device);
@@ -173,13 +172,79 @@ export function createClientAuth(pool: AccountPool, config: Config) {
     return { user, username: profile.username, displayName: profile.display_name || profile.username,
       decks: rows.map((row: any, index: number) => clientDeck(row, index, inventory)), inventory };
   }
+  async function saveDeck(id: string, session: Session, data: Record<string, unknown>) {
+    limit('save:' + id, 30);
+    const { user, device } = session;
+    const input = clientDeckInput(data, user);
+    const conflict = () => new Failure(409, '卡组已在其他地方修改，请刷新后重试或另存为新卡组');
+    const db = await pool.getConnection();
+    try {
+      await db.beginTransaction();
+      // Serialize creations per account, including simultaneous retries. The
+      // deck lock also excludes Web writes during the revision check and save.
+      const [account] = await db.query('SELECT id FROM users WHERE id = ? FOR UPDATE', [user]);
+      if (!account || String(account.id) !== user) {
+        revoke(id);
+        throw new Failure(401, '请重新登录');
+      }
+      const fetchDeck = async () => {
+        const [row] = await db.query(deckFields + 'FROM decks WHERE id = ? AND user_id = ? FOR UPDATE', [input.id, user]);
+        return row?.id === input.id ? row : undefined;
+      };
+      const previous = await fetchDeck();
+      authenticated(id, device);
+      const serialized = JSON.stringify(input.entries);
+      const timestamp = now();
+      if (!previous) {
+        if (!input.create) throw new Failure(404, '未找到卡组，请刷新卡组列表');
+        await db.query('INSERT INTO decks (id, user_id, name, cards, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+          [input.id, user, input.name, serialized, timestamp, timestamp]);
+      } else {
+        const currentDeck = clientDeck(previous, -1, {});
+        if (!currentDeck.editable) throw new Failure(400, currentDeck.reason || '卡组无法编辑');
+        // A response can be lost after commit. Repeating the same contents
+        // succeeds without writing, even when the submitted revision is old.
+        const sameCards = input.entries === undefined || serialized === JSON.stringify(currentDeck.cards);
+        if (input.name !== previous.name || !sameCards) {
+          if (input.create || currentDeck.revision !== input.revision) throw conflict();
+          const update = sameCards
+            ? await db.query('UPDATE decks SET name = ?, updated_at = ? WHERE id = ? AND user_id = ?',
+              [input.name, timestamp, input.id, user])
+            : await db.query('UPDATE decks SET name = ?, cards = ?, updated_at = ? WHERE id = ? AND user_id = ?',
+              [input.name, serialized, timestamp, input.id, user]);
+          if (update.affectedRows !== 1) throw conflict();
+        }
+      }
+      const saved = await fetchDeck();
+      if (!saved) throw conflict();
+      if (saved.name !== input.name) throw new Failure(400, '卡组名称过长或包含不支持的字符');
+      const inventory = clientInventory(await db.query(inventoryQuery, [user]));
+      const deck = clientDeck(saved, -1, inventory);
+      if (!deck.editable || (input.entries !== undefined && serialized !== JSON.stringify(deck.cards))) {
+        throw new Failure(503, '保存校验失败，请稍后重试');
+      }
+      // A concurrent device switch, logout or timeout aborts uncommitted work.
+      authenticated(id, device);
+      await db.commit();
+      return { user, deck };
+    } catch (err) {
+      await db.rollback();
+      const code = (err as { code?: string }).code;
+      if (code === 'ER_DUP_ENTRY') throw conflict();
+      if (code === 'ER_DATA_TOO_LONG') throw new Failure(400, '卡组名称过长，请缩短后重试');
+      throw err;
+    } finally {
+      await db.release();
+    }
+  }
   async function handle(req: IncomingMessage, res: ServerResponse) {
     if (req.method === 'GET' && req.url === '/api/client/health') return send(res, 200, { ok: true });
     if (req.method !== 'POST') throw new Failure(404, '接口不存在');
     if (req.url === '/api/client/login') return send(res, 200, await login(req));
     const logout = req.url === '/api/client/logout';
     const reading = req.url === '/api/client/library';
-    if (!logout && !reading && req.url !== '/api/client/ticket') throw new Failure(404, '接口不存在');
+    const saving = req.url === '/api/client/deck/save';
+    if (!logout && !reading && !saving && req.url !== '/api/client/ticket') throw new Failure(404, '接口不存在');
     const bearer = /^Bearer ([a-f0-9]{64})$/.exec(req.headers.authorization || '');
     if (!bearer) throw new Failure(401, '请重新登录');
     const data = logout ? null : await body(req);
@@ -188,6 +253,7 @@ export function createClientAuth(pool: AccountPool, config: Config) {
     const id = digest(bearer[1]);
     const s = authenticated(id, device);
     if (reading) return send(res, 200, await library(id, s));
+    if (saving) return send(res, 200, await saveDeck(id, s, data));
     if (logout) {
       req.resume();
       revoke(id);

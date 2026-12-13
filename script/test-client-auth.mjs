@@ -40,7 +40,7 @@ const webDecks = [
   { name: '仅调整版', cards: replace(adjusted, adjusted) },
   { name: '不同稀有度', cards: replace('102050085:U', '102050085:U', '102050085:PR', '102050085:PR') },
   { name: '多出损坏条目', cards: [...deck, {}] }
-];
+].map((row, i) => ({ ...row, id: 'web-' + i }));
 const owned = Object.fromEntries(starter.map(ref => [ref, deck.filter(id => id === ref).length]));
 Object.assign(owned, { '102050090:SR': 1, '102050085:U': 1, '102050085:PR': 1 });
 const inventory = Object.entries(owned).map(([id, quantity]) => ({
@@ -62,7 +62,7 @@ const pool = {
         return missing ? [] : [{ ...account, username: 'guest', display_name: '测试昵称', email, role: 'private_role' }];
       }
       if (sql === 'SELECT card_id, rarity, quantity FROM user_cards WHERE user_id = ?') return inventory;
-      assert.match(sql, /^SELECT name, .* AS cards FROM decks WHERE user_id = \? ORDER BY updated_at DESC, id ASC$/);
+      assert.match(sql, /^SELECT id, name, .* AS cards FROM decks WHERE user_id = \? ORDER BY updated_at DESC, id ASC$/);
       if (pauseRead) await pauseRead();
       return webDecks;
     }
@@ -153,13 +153,20 @@ try {
   assert.deepEqual([library.user, library.username, library.displayName], [user, 'guest', '测试昵称']);
   assert.deepEqual(library.inventory, owned);
   assert.equal(library.decks.length, webDecks.length);
-  assert.deepEqual(library.decks[0], { index: 0, name: '测试牌组', count: 50, code: 'GihIjIjYAl8uKH2gEywlFmGYAA',
+  checkToken(library.decks[0].revision);
+  assert.deepEqual(library.decks[0], { index: 0, id: 'web-0', editable: true, revision: library.decks[0].revision,
+    cards: deck.map((id, i) => i % 3 === 1 ? { id, skinEnabled: true } : { id }),
+    name: '测试牌组', count: 50, code: 'GihIjIjYAl8uKH2gEywlFmGYAA',
     usable: true, reason: '', missingCount: 0 });
   for (const index of [1, 2, 3, 4, 5, 6, 9]) {
     const d = library.decks[index];
     assert.ok(!d.usable && d.reason && !d.code);
   }
   assert.equal(library.decks[1].count, 0);
+  for (const index of [2, 3, 9]) {
+    assert.equal(library.decks[index].editable, false);
+    assert.deepEqual(library.decks[index].cards, []);
+  }
   assert.match(library.decks[4].reason, /4 张/);
   assert.match(library.decks[5].reason, /调整/);
   assert.match(library.decks[6].reason, /神蚀/);

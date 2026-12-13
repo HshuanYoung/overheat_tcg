@@ -22,11 +22,15 @@ const RULES := """初次对战
 五色集结与银乐共鸣
 五色集结中部分单位有额外的场上颜色要求。银乐共鸣预组中，主要阶段点带「能力」标记的场上单位可发动能力。若需要墓地目标，从底部候选区选取。点双方的墓地与放逐按钮可查对应区域。
 
+五彩应援与战斗能力
+应援单位可以弃 1 张手牌，获得额外颜色和本回合的力量、伤害加成。彩色圆点表示当前颜色。攻击阶段可通过战斗能力按钮选单位，对抗时按提示选场上单位或手牌。弃牌费用只能从自己的手牌中选择。点右侧卡图查看原色、当前数值和增益。
+
 查看与操作
 牌面下方数字依次是力量与伤害。点卡牌后，再点右侧预览可查看完整牌面。点已选卡牌可取消。点侵蚀或墓地可查看对应卡牌。代打一步会直接执行当前一步，动作无法撤回。"""
 signal request(page: String)
 var on_back: Callable
 var share_code := ""
+var faces: Dictionary
 var write_clipboard: Callable = _write_share
 
 func _ready() -> void:
@@ -217,18 +221,32 @@ func inspect(card: Dictionary, previous := Callable()) -> void:
 		UI.picture(self, face, Rect2(242,149,479,674))
 	else:
 		UI.text(self, card.name, Rect2(258,160,453,629), 52, UI.GOLD, true, true)
-	UI.text(self, card.name, Rect2(779,190,555,116), 38, UI.ICE, true)
+	UI.text(self, card.name, Rect2(779,164,555,116), 38, UI.ICE, true)
 	var kind := "单位" if card.type == "UNIT" else "故事"
-	var info := "%s  /  %s色  /  费用 %d" % [kind, Board.COLORS.get(card.color, "无"), int(card.cost)]
+	var multicolor: bool = card.get("zone") == "unit" and card.get("colors", []).size() > 1
+	var info := "%s  /  %s%s色  /  费用 %d" % [kind, "原色 " if multicolor else "", Board.COLORS.get(card.color, "无"), int(card.cost)]
 	if card.feijing:
 		info += "  /  菲晶"
 	if card.get("rush", false):
 		info += "  /  速攻"
-	UI.text(self, info, Rect2(780,318,550,67), 25, UI.GREEN)
+	UI.text(self, info, Rect2(780,282,550,55), 25, UI.GREEN)
+	var cursor := 342
 	if card.type == "UNIT":
 		var stats := "力量 %d     伤害 %d" % [int(card.power), int(card.damage)]
 		if card.get("zone") == "unit":
 			stats += "     横置" if card.exhausted else "     竖置"
-		UI.text(self, stats, Rect2(780,384,550,51), 25, UI.GOLD)
-	_copy(card.desc if card.desc else "无额外效果", Rect2(780,485,552,258), 24)
+		UI.text(self, stats, Rect2(780,cursor,550,51), 25, UI.GOLD, true)
+		cursor += 54
+		if multicolor:
+			UI.text(self, "当前颜色    " + Board.color_names(card), Rect2(780,cursor,553,46), 23, UI.GREEN)
+			cursor += 46
+		var bonus := Piece.bonus(card, faces.get(card.ref, {}))
+		if bonus:
+			UI.text(self, "本回合    " + bonus, Rect2(780,cursor,553,46), 23, UI.GREEN, true)
+			cursor += 46
+		if card.get("blocked", false):
+			UI.text(self, "本回合不能防御", Rect2(780,cursor,553,46), 23, UI.RED, true)
+			cursor += 46
+	cursor += 26
+	_copy(card.desc if card.desc else "无额外效果", Rect2(780,cursor,552,738-cursor), 24)
 	UI.text(self, card.ref, Rect2(780,751,532,51), 19, UI.PALE)

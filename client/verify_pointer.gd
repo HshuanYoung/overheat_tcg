@@ -42,9 +42,10 @@ func _run() -> void:
 	var presets := {
 		"offline": "GihIjIjYAl8uKH2gEywlFmGYAA",
 		"offline-plain": "GihIjIjYcLKwMxOhiHxBP3KZnuhUhJtbTMh8",
-		"offline-resonance": "GihIjIjYIbNV_aYMVz8mHJLFwSjDyA"
+		"offline-resonance": "GihIjIjYIbNV_aYMVz8mHJLFwSjDyA",
+		"offline-support": "GihIjIjYAl7ZKu5W5YNmv5ZtoA"
 	}
-	var x := 189
+	var x := 166
 	for key in presets:
 		await _click(x,328)
 		_check(game.deck == key, "switch preset " + key)
@@ -52,10 +53,10 @@ func _run() -> void:
 		_check(game.panels.visible, "open catalog")
 		await _click(1395,805)
 		_check(copied == presets[key], "copy share code to memory " + key)
-		x += 194
-		if key != "offline-resonance":
+		x += 145
+		if key != "offline-support":
 			await _click(1440,89)
-	print("SHARE checked 3 presets through the viewport with an in-memory clipboard")
+	print("SHARE checked 4 presets through the viewport with an in-memory clipboard")
 	await _click(646,802)
 	await _click(324,220)
 	_check(game.panels.on_back.is_valid(), "card detail")

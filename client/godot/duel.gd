@@ -7,7 +7,8 @@ const Training := preload("res://table.tscn")
 const DECKS := {
 	"offline": {"title":"黄蓝绿", "hint":"熟悉出牌、菲晶支付与联军进攻", "cover":["103090076","105120265","104010219"]},
 	"offline-plain": {"title":"五色集结", "hint":"搭配五种颜色，部署各色单位", "cover":["101130233","102050240","104000263"]},
-	"offline-resonance": {"title":"银乐共鸣", "hint":"发动单位能力，利用墓地触发共鸣", "cover":["103090327","103000081","103090422"]}
+	"offline-resonance": {"title":"银乐共鸣", "hint":"发动单位能力，利用墓地触发共鸣", "cover":["103090327","103000081","103090422"]},
+	"offline-support": {"title":"五彩应援", "hint":"弃牌应援，补充颜色并提升本回合战力", "cover":["101000280","105000324","102000278"]}
 }
 var slot := "user://offline-p3"
 var deck := "offline"
@@ -87,6 +88,11 @@ func _load_deck(key: String) -> void:
 			save_error = "上次的存档无法读取。新对局将覆盖旧档。"
 	var content: Variant = JSON.parse_string(session.catalog(deck))
 	catalog = content if content is Array else []
+	var faces := {}
+	for face in catalog:
+		faces[face.ref] = face
+	board.faces = faces
+	panels.faces = faces
 	panels.share_code = session.share_code(deck) if session.has_method("share_code") else ""
 	$Arena.show_cards(DECKS[deck].cover)
 	board.deck_title = DECKS[deck].title
@@ -124,10 +130,10 @@ func _home() -> void:
 	var i := 0
 	for key in DECKS:
 		var tint := UI.GOLD if key == deck else Color.TRANSPARENT
-		var box := Rect2(99 + i * 194,291,182,71)
-		UI.button(home, DECKS[key].title, box, _switch.bind(key), tint, 23)
+		var box := Rect2(99 + i * 145,291,135,71)
+		UI.button(home, DECKS[key].title, box, _switch.bind(key), tint, 22)
 		if key != deck and FileAccess.file_exists(checkpoint(key)):
-			UI.panel(home, Rect2(box.end.x-22,box.position.y+10,12,12), UI.GREEN, Color.TRANSPARENT, 6)
+			UI.panel(home, Rect2(box.end.x-17,box.position.y+7,10,10), UI.GREEN, Color.TRANSPARENT, 5)
 		i += 1
 	UI.text(home, DECKS[deck].hint, Rect2(101,374,607,51), 22, UI.PALE)
 	UI.button(home, "查看牌表   /   50 张", Rect2(961,739,366,74), _page.bind("catalog"), Color.TRANSPARENT, 24)

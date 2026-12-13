@@ -13,8 +13,8 @@ $tools = "$root\build\p1-godot"
 $game = "$PSScriptRoot\godot"
 $editor = "$tools\standalone\Godot_v4.5.1-stable_win64_console.exe"
 $settings = "$tools\standalone\editor_data\editor_settings-4.5.tres"
-$out = "$tools\out-p3"
-$reports = "$root\reports\P3-client"
+$out = "$tools\out-p3b"
+$reports = "$root\reports\P3-support"
 $utf8 = [Text.UTF8Encoding]::new($false)
 if (-not (Test-Path "$tools\standalone\_sc_")) { throw 'Use a self-contained editor only' }
 if (-not $SkipBuild) {
@@ -76,9 +76,9 @@ try {
     if ((Select-String -Path "$tools\verify.log" -Pattern 'GDExtension .* step=done').Count -ne 5) {
         throw 'Missing scenario completions'
     }
-    foreach ($stage in 'verify-p3', 'verify-p3-bundled') {
+    foreach ($stage in 'verify-p3b', 'verify-p3b-bundled') {
         $verifyArgs = @('--script', 'res://verify_duel.gd', '--quit-after', '3000')
-        if ($stage -eq 'verify-p3-bundled') { $verifyArgs += @('--', '--bundled') }
+        if ($stage -eq 'verify-p3b-bundled') { $verifyArgs += @('--', '--bundled') }
         Invoke-TrainingEditor $stage $verifyArgs
         if (-not (Select-String -Path "$tools\$stage.log" -Pattern 'OFFLINE UI passed' -Quiet)) {
             throw "Offline UI checks incomplete. See $tools\$stage.log"
@@ -87,10 +87,10 @@ try {
     if ($Capture) {
         $editorArgs = @('--path', ('"' + $game + '"'), '--windowed', '--resolution', '1280x720',
             '--position', '-2600,20', '--script', 'res://verify_duel.gd', '--quit-after', '6000', '--', '--capture')
-        $process = Start-Process -FilePath $editor -WindowStyle Hidden -ArgumentList $editorArgs -Wait -PassThru -RedirectStandardOutput "$tools\capture-p3.log" -RedirectStandardError "$tools\capture-p3.err"
-        if ($process.ExitCode -or (Select-String -Path "$tools\capture-p3.err" -Pattern 'ERROR:|FAIL:' -Quiet) -or
-            -not (Select-String -Path "$tools\capture-p3.log" -Pattern 'OFFLINE UI passed' -Quiet)) {
-            throw "Graphical checks failed. See $tools\capture-p3.err"
+        $process = Start-Process -FilePath $editor -WindowStyle Hidden -ArgumentList $editorArgs -Wait -PassThru -RedirectStandardOutput "$tools\capture-p3b.log" -RedirectStandardError "$tools\capture-p3b.err"
+        if ($process.ExitCode -or (Select-String -Path "$tools\capture-p3b.err" -Pattern 'ERROR:|FAIL:' -Quiet) -or
+            -not (Select-String -Path "$tools\capture-p3b.log" -Pattern 'OFFLINE UI passed' -Quiet)) {
+            throw "Graphical checks failed. See $tools\capture-p3b.err"
         }
     }
     Invoke-TrainingEditor 'export-windows' @('--export-release', 'Windows', "$out\Windows\Overheat.exe")
@@ -100,12 +100,12 @@ try {
     }
     Copy-Item -LiteralPath "$game\NOTICES.txt" -Destination "$out\Windows\NOTICES.txt"
     $files = 'Overheat.exe', 'liboverheat.dll', 'NOTICES.txt' | ForEach-Object { "$out\Windows\$_" }
-    Compress-Archive -LiteralPath $files -DestinationPath "$reports\Overheat-P3-Windows.zip" -Force
-    Get-FileHash -Algorithm SHA256 -LiteralPath "$reports\Overheat-P3-Windows.zip"
+    Compress-Archive -LiteralPath $files -DestinationPath "$reports\Overheat-P3b-Windows.zip" -Force
+    Get-FileHash -Algorithm SHA256 -LiteralPath "$reports\Overheat-P3b-Windows.zip"
     if (-not $WindowsOnly) {
         Invoke-TrainingEditor 'export-android' @('--export-debug', 'Android', "$out\Overheat.apk")
-        Copy-Item -LiteralPath "$out\Overheat.apk" -Destination "$reports\Overheat-P3-Android.apk"
-        Get-FileHash -Algorithm SHA256 -LiteralPath "$reports\Overheat-P3-Android.apk"
+        Copy-Item -LiteralPath "$out\Overheat.apk" -Destination "$reports\Overheat-P3b-Android.apk"
+        Get-FileHash -Algorithm SHA256 -LiteralPath "$reports\Overheat-P3b-Android.apk"
     }
 } finally {
     foreach ($key in $previous.Keys) {

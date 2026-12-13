@@ -8,7 +8,8 @@ const UI := preload("res://duel_theme.gd")
 const SHARES := {
 	"offline": "GihIjIjYAl8uKH2gEywlFmGYAA",
 	"offline-plain": "GihIjIjYcLKwMxOhiHxBP3KZnuhUhJtbTMh8",
-	"offline-resonance": "GihIjIjYIbNV_aYMVz8mHJLFwSjDyA"
+	"offline-resonance": "GihIjIjYIbNV_aYMVz8mHJLFwSjDyA",
+	"offline-support": "GihIjIjYAl7ZKu5W5YNmv5ZtoA"
 }
 var copies_to_memory: Array[String] = []
 var capture := "--capture" in OS.get_cmdline_user_args()
@@ -34,7 +35,7 @@ func _shot(label: String) -> void:
 		return
 	await create_timer(.38).timeout
 	await RenderingServer.frame_post_draw
-	var path := ProjectSettings.globalize_path("res://../../reports/P3-client/verification/")
+	var path := ProjectSettings.globalize_path("res://../../reports/P3-support/verification/")
 	DirAccess.make_dir_recursive_absolute(path)
 	_check(root.get_texture().get_image().save_png(path + label + ".png") == OK, "saving " + label)
 	images[label] = true
@@ -104,6 +105,8 @@ func _catalog(key: String, total: int) -> void:
 		_check(UI.art(ref) != null, "home art " + ref)
 	if key == "offline-resonance":
 		await _shot("resonance-home")
+	elif key == "offline-support":
+		await _shot("support-home")
 	_press(game.home, "查看牌表   /   50 张")
 	var copies := 0
 	var seen := {}
@@ -128,8 +131,8 @@ func _catalog(key: String, total: int) -> void:
 		first.pressed.emit()
 		button_count += 1
 		_labels(game.panels)
-		if key == "offline-resonance" and not page:
-			await _shot("resonance-info")
+		if key in ["offline-resonance", "offline-support"] and not page:
+			await _shot(key.trim_prefix("offline-") + "-info")
 		_press(game.panels, "返回")
 		if page == 1:
 			_share(key)
@@ -156,7 +159,7 @@ func _isolate() -> void:
 		_press(game.panels, "保存并返回首页")
 		await process_frame
 	await _restart()
-	for key in ["offline-resonance", "offline-plain", "offline"]:
+	for key in ["offline-support", "offline-resonance", "offline-plain", "offline"]:
 		if key != game.deck:
 			_press(game.home, game.DECKS[key].title)
 			_press(game.home, "继续对局")
@@ -189,7 +192,7 @@ func _click_card(id: int) -> void:
 func _confirm(id := 0) -> void:
 	if id:
 		_click_card(id)
-	_check(is_instance_valid(game.board.primary) and not game.board.primary.disabled, "resonance prompt")
+	_check(is_instance_valid(game.board.primary) and not game.board.primary.disabled, "confirm in " + game.state.step)
 	if not failed:
 		button_count += 1
 		game.board.primary.pressed.emit()
@@ -245,6 +248,150 @@ func _resonance() -> void:
 	_press(game.panels, "返回首页")
 	print("RESONANCE payment, exile, echo, discard, two restores and hawk")
 
+func _button(kind: String) -> void:
+	for option in game.state.buttons:
+		if option.kind == kind:
+			_press(game.board.actions, option.label)
+			_check(not game.state.error and not game.save_error, kind)
+			return
+	_check(false, "missing action " + kind + " in " + game.state.step)
+
+func _retire() -> void:
+	_press(game.board, "菜单")
+	_press(game.panels, "认输")
+	_press(game.panels, "确认认输")
+	_press(game.panels, "返回首页")
+	await process_frame
+
+func _support_opening() -> void:
+	# Seed 728 starts with a yellow supporter, a blue-restricted minotaur,
+	# a white supporter and Escape. No blue unit is in play initially.
+	_press(game.home, "五彩应援")
+	_press(game.home, "我方先手")
+	game._new_game(728)
+	await _confirm()
+	await _confirm(9)
+	await _confirm()
+	_check(game.state.step == "main" and not game.board.legal.has(23), "blue initially unavailable")
+
+func _support() -> void:
+	await _support_opening()
+	await _confirm(9)
+	_check(game.state.step == "effect" and game.board.row_caption == "弃牌支付", "choose payment")
+	await _restart()
+	_click_card(3)
+	_check("弃置" in game.board.message.text, "discard hint")
+	await _shot("support-payment")
+	await _confirm()
+	var me: Dictionary = game.state.players[0]
+	var unit: Dictionary = me.units[0]
+	_check(unit.id == 9 and unit.color == "YELLOW" and unit.power == 3000 and unit.damage == 3, "support stats")
+	_check("BLUE" in unit.colors and "RED" in unit.colors and "YELLOW" in unit.colors, "temporary colors")
+	_check(me.grave.back().id == 3 and game.board.legal.has(23), "support unlocks minotaur")
+	game.board._pick(unit)
+	await _shot("support-active")
+	_press(game.board.actions, "")
+	_labels(game.panels)
+	await _shot("support-bonus")
+	game._back()
+	await _restart()
+	await _confirm(23)
+	await _confirm()
+	await _confirm(23)
+	_check(game.state.step == "effect" and game.state.options.is_empty(), "count-name needs no target")
+	await _confirm()
+	_check(game.state.players[0].units[1].power == 2500, "minotaur strength")
+	await _retire()
+	print("SUPPORT discard, extra colors, power, damage, replay, target-free activation")
+
+func _support_combat() -> void:
+	await _support_opening()
+	_button("end")
+	var checked := false
+	for n in range(35):
+		if failed or game.state.step == "main":
+			break
+		match game.state.step:
+			"reaction":
+				if not checked and int(game.state.active) == 1:
+					_check(game.state.pending is Dictionary and game.board.focus == game.state.pending, "preview reaction source")
+					_labels(game.board)
+					await _shot("support-reaction")
+					await _confirm(9)
+					_check(game.state.step == "effect" and game.board.row_caption == "弃牌支付", "payment on enemy turn")
+					for card in game.state.options:
+						_check(int(card.owner) == 0 and card.zone == "hand", "payment never uses enemy hand")
+					await _restart()
+					_button("cancel")
+					_check(game.state.step == "reaction", "revert to reaction")
+					checked = true
+				_button("pass")
+			"counter": _button("pass")
+			"defense", "erosion": await _confirm()
+			_: _check(false, "unexpected window " + game.state.step)
+		await process_frame
+	_check(checked and game.state.step == "main", "enemy reactions completed")
+	_button("battle")
+	_check(game.state.step == "attack", "attack window")
+	_labels(game.board)
+	await _shot("support-attack")
+	_button("skills")
+	_check(game.state.step == "skills", "choose combat ability")
+	await _confirm(9)
+	_button("cancel")
+	_check(game.state.step == "attack", "return from skills")
+	await _confirm(9)
+	_check(game.state.step == "counter" and game.board.legal.has(9) and game.board.legal.has(29), "mixed counter")
+	_click_card(29)
+	_check(game.board.primary.text == "发动逃脱", "counter story label")
+	_click_card(9)
+	_check(game.board.primary.text == "发动能力", "counter unit label")
+	await _shot("support-counter")
+	await _confirm()
+	await _restart()
+	_button("cancel")
+	_check(game.state.step == "counter", "return to counter")
+	await _retire()
+	print("SUPPORT enemy reactions, skills, mixed counter, cancellation, restore")
+
+func _support_block() -> void:
+	# Play a red unit and Maid on turn one, then pay six erosion on turn three.
+	_press(game.home, "五彩应援")
+	_press(game.home, "我方先手")
+	game._new_game(8)
+	await _confirm()
+	for id in [32, 27]:
+		await _confirm(id)
+		await _confirm()
+	_button("end")
+	await _confirm()
+	for id in [1, 7]:
+		await _confirm(id)
+		await _confirm()
+	_button("battle")
+	await _confirm(27)
+	_check(game.state.step == "counter" and game.state.defender == 0, "Maid prevents defense")
+	await _restart()
+	var opponents: Array = game.state.players[1].units
+	_check(not opponents.is_empty() and opponents.all(func(c): return c.blocked), "defense restriction restored")
+	_labels(game.board)
+	await _shot("support-blocked")
+	for tile in game.board.pieces:
+		if tile.card.owner == 1 and tile.card.blocked:
+			tile.pressed.emit()
+			_press(game.board.actions, "")
+			break
+	var shown := false
+	for item in game.panels.get_children():
+		if item is Label and item.is_visible_in_tree() and item.text == "本回合不能防御":
+			shown = true
+	_check(shown, "defense restriction in details")
+	_labels(game.panels)
+	await _shot("support-blocked-info")
+	game._back()
+	await _retire()
+	print("SUPPORT solo Maid, temporary defense restriction and card details after restore")
+
 func _move() -> void:
 	var data: Dictionary = game.state
 	_labels(game.board)
@@ -263,7 +410,7 @@ func _move() -> void:
 			return
 	for id in action:
 		_click_card(int(id))
-		if data.step == "main" and game.board.legal[int(id)] == "unit":
+		if data.step in ["main","skills","counter","reaction"] and game.board.legal[int(id)] == "unit":
 			_check(game.board.primary.text == "发动能力", "unit activation")
 			await _shot("activate")
 	if data.step in ["payment","attack","defense","erosion","counter"] or (data.step == "main" and data.turn >= 3):
@@ -336,11 +483,18 @@ func _run() -> void:
 	await _catalog("offline", 13)
 	await _catalog("offline-plain", 20)
 	await _catalog("offline-resonance", 15)
+	await _catalog("offline-support", 13)
 	print("SHARE Web v1 codes verified with in-memory clipboard for ", SHARES.keys())
 	if not failed:
 		await _isolate()
 	if not failed:
 		await _resonance()
+	if not failed:
+		await _support()
+	if not failed:
+		await _support_combat()
+	if not failed:
+		await _support_block()
 	for key in game.DECKS:
 		if not failed:
 			await _game(key, "first", 7)
@@ -363,8 +517,11 @@ func _run() -> void:
 		_check(game.state.done and game.state.winner == 1, "surrender")
 		_press(game.panels, "再来一局")
 		_check(game.state.step == "mulligan", "rematch")
-	for path in [game.checkpoint("offline"), game.checkpoint("offline-plain"), game.checkpoint("offline-resonance"), slot+".json"]:
+	for key in game.DECKS:
+		var path: String = game.checkpoint(key)
 		if FileAccess.file_exists(path):
 			DirAccess.remove_absolute(path)
+	if FileAccess.file_exists(slot + ".json"):
+		DirAccess.remove_absolute(slot + ".json")
 	print("OFFLINE UI ", "failed" if failed else "passed", " clicks=", button_count, " phases=", phases.keys())
 	quit(1 if failed else 0)

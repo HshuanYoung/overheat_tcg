@@ -1,4 +1,4 @@
-# Copy the P1 exercises, P2 starter, P3 plain and resonance fixtures from the original pack.
+# Copy the P1 exercises, P2 starter and P3 fixtures from the original pack.
 param(
     [string]$Archive = (Join-Path $PSScriptRoot '../pics.tar.gz'),
     [string]$Assets = (Join-Path $PSScriptRoot '../assets.tar.gz')
@@ -15,7 +15,9 @@ $ids = @(
     # Remaining P3 A units.
     '101130231','101130233','102000245','102050240','102050356','104000263',
     # Resonance reuses 103000081 above. Pursuit uses the original U face.
-    '103090422','103090327','104000175','102000092','102050144','102050085','103000493'
+    '103090422','103090327','104000175','102000092','102050144','102050085','103000493',
+    # Five-color support also reuses five plain units and Escape.
+    '101000280','102000278','105000324','102000277','102050086','104020121','102000483'
 )
 $destination = Join-Path $PSScriptRoot '../client/godot/art'
 $files = $ids | ForEach-Object { "pics/$_.jpg" }

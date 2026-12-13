@@ -11,11 +11,25 @@ var role := ""
 var marked := 0
 var hot := false
 var shown_name := ""
+var boost := ""
 var rest := Vector2.ZERO
 var lift: Tween
 
-func setup(info: Dictionary, box: Rect2, can_select: bool, combat: String, hand: bool) -> void:
+static func bonus(info: Dictionary, printed: Dictionary) -> String:
+	if printed.is_empty() or info.get("zone") != "unit":
+		return ""
+	var strength := int(info.power) - int(printed.power)
+	var hit := int(info.damage) - int(printed.damage)
+	var parts := PackedStringArray()
+	if strength:
+		parts.append("力量%+d" % strength)
+	if hit:
+		parts.append("伤害%+d" % hit)
+	return "   ".join(parts)
+
+func setup(info: Dictionary, box: Rect2, can_select: bool, combat: String, hand: bool, printed: Dictionary = {}) -> void:
 	card = info
+	boost = bonus(info, printed)
 	texture = UI.art(card.ref)
 	legal = can_select
 	in_hand = hand
@@ -74,6 +88,20 @@ func _draw() -> void:
 		draw_string(UI.bold, Vector2(7, 84), shown_name.left(1), HORIZONTAL_ALIGNMENT_CENTER, 130, 51, tone)
 	if card.exhausted:
 		draw_rect(Rect2(5, 5, 134, 123), Color("030a16a8"))
+	if card.zone == "unit":
+		var colors: Array = card.get("colors", [])
+		if colors.size() > 1:
+			draw_style_box(UI.style(UI.DEEP), Rect2(6, 7, colors.size()*20+7, 25))
+			for index in range(colors.size()):
+				draw_circle(Vector2(19+20*index, 19), 8, TONES.get(colors[index], UI.ICE))
+		if boost:
+			var top := 36 if colors.size() > 1 else 7
+			var stamp := boost.replace("力量", "").replace("伤害", "").replace("   ", " / ")
+			draw_style_box(UI.style(UI.DEEP, Color(UI.GREEN,.65), 6), Rect2(6, top, 101, 28))
+			draw_string(UI.bold, Vector2(6, top+20), stamp, HORIZONTAL_ALIGNMENT_CENTER, 101, 17, UI.GREEN)
+		if card.get("blocked", false):
+			draw_style_box(UI.style(UI.RED, Color.TRANSPARENT, 5), Rect2(81,66,57,26))
+			draw_string(UI.bold, Vector2(81,85), "禁防", HORIZONTAL_ALIGNMENT_CENTER, 57, 16, UI.DEEP)
 	var status := role
 	if status.is_empty() and card.get("usable", false) and legal:
 		status = "能力"
@@ -96,7 +124,7 @@ func _draw() -> void:
 		draw_style_box(UI.style(UI.DEEP), Rect2(79, 96, 57, 30))
 		draw_string(UI.bold, Vector2(79, 118), "速攻", HORIZONTAL_ALIGNMENT_CENTER, 57, 17, tone)
 	var font_size := 19
-	while font_size > 14 and UI.bold.get_string_size(shown_name, HORIZONTAL_ALIGNMENT_LEFT,-1,font_size).x > 136:
+	while font_size > 12 and UI.bold.get_string_size(shown_name, HORIZONTAL_ALIGNMENT_LEFT,-1,font_size).x > 132:
 		font_size -= 1
 	draw_string(UI.bold, Vector2(5, 151), shown_name, HORIZONTAL_ALIGNMENT_CENTER, 134, font_size, UI.ICE)
 	if card.type == "UNIT":

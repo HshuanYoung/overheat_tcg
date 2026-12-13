@@ -4,6 +4,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { isIP } from 'node:net';
 import { isAbsolute, join } from 'node:path';
 import bcrypt from 'bcryptjs';
+import { clientDeck, clientInventory } from './client_library';
 
 const minute = 60_000;
 const lifetime = 24 * 60 * minute;
@@ -17,9 +18,11 @@ class Failure extends Error {
   constructor(readonly status: number, message: string, readonly retry = 0) { super(message); }
 }
 function send(res: ServerResponse, status: number, value: object) {
+  const json = JSON.stringify(value);
+  if (Buffer.byteLength(json) > 2 * 1024 * 1024) throw new Failure(413, '资料过大，请在网页版整理卡组后重试');
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff' });
-  res.end(JSON.stringify(value));
+  res.end(json);
 }
 async function body(req: IncomingMessage) {
   if (req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') {
@@ -80,7 +83,16 @@ export function createClientAuth(pool: AccountPool, config: Config) {
     sessions.delete(id);
     current.delete(s.user);
     counters.delete('ticket:' + id);
+    counters.delete('library:' + id);
     rmSync(file(s.ticket), { force: true });
+  }
+  function authenticated(id: string, device?: string) {
+    const s = sessions.get(id);
+    if (s && s.expires <= now()) revoke(id);
+    if (!s || current.get(s.user) !== id || (device !== undefined && device !== s.device)) {
+      throw new Failure(401, '请重新登录');
+    }
+    return s;
   }
   // Keep the publication and session switch synchronous. The room process
   // only sees the final name after all bytes have been written and closed.
@@ -139,20 +151,43 @@ export function createClientAuth(pool: AccountPool, config: Config) {
       active--;
     }
   }
+  async function library(id: string, session: Session) {
+    limit('library:' + id, 30);
+    const { user, device } = session;
+    const [profile] = await pool.query('SELECT id, username, display_name FROM users WHERE id = ? LIMIT 1', [user]);
+    authenticated(id, device);
+    if (!profile || String(profile.id) !== user) {
+      revoke(id);
+      throw new Failure(401, '请重新登录');
+    }
+    // Fetch a read-only snapshot. Games keep their locked copy of the code.
+    // One corrupt or unreasonably large Web deck must not hide the others.
+    const [rows, owned] = await Promise.all([
+      pool.query('SELECT name, CASE WHEN OCTET_LENGTH(cards) <= 262144 THEN cards ELSE NULL END AS cards ' +
+        'FROM decks WHERE user_id = ? ORDER BY updated_at DESC, id ASC', [user]),
+      pool.query('SELECT card_id, rarity, quantity FROM user_cards WHERE user_id = ?', [user])
+    ]);
+    // A concurrent logout, replacement or expiry must win over a slow read.
+    authenticated(id, device);
+    const inventory = clientInventory(owned);
+    return { user, username: profile.username, displayName: profile.display_name || profile.username,
+      decks: rows.map((row: any, index: number) => clientDeck(row, index, inventory)), inventory };
+  }
   async function handle(req: IncomingMessage, res: ServerResponse) {
     if (req.method === 'GET' && req.url === '/api/client/health') return send(res, 200, { ok: true });
     if (req.method !== 'POST') throw new Failure(404, '接口不存在');
     if (req.url === '/api/client/login') return send(res, 200, await login(req));
     const logout = req.url === '/api/client/logout';
-    if (!logout && req.url !== '/api/client/ticket') throw new Failure(404, '接口不存在');
+    const reading = req.url === '/api/client/library';
+    if (!logout && !reading && req.url !== '/api/client/ticket') throw new Failure(404, '接口不存在');
     const bearer = /^Bearer ([a-f0-9]{64})$/.exec(req.headers.authorization || '');
     if (!bearer) throw new Failure(401, '请重新登录');
-    // Read the body first, so no await can race a logout after validation.
-    const device = logout ? '' : deviceId((await body(req)).device);
+    const data = logout ? null : await body(req);
+    if (reading && Object.keys(data).some(k => k !== 'device')) throw new Failure(400, '只需提供设备标识');
+    const device = logout ? undefined : deviceId(data.device);
     const id = digest(bearer[1]);
-    const s = sessions.get(id);
-    if (s && s.expires <= now()) revoke(id);
-    if (!s || current.get(s.user) !== id || (!logout && device !== s.device)) throw new Failure(401, '请重新登录');
+    const s = authenticated(id, device);
+    if (reading) return send(res, 200, await library(id, s));
     if (logout) {
       req.resume();
       revoke(id);

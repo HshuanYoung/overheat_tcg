@@ -21,10 +21,51 @@ const password = random(16);
 const user = 'fake-test-user';
 const account = { id: user, password_hash: await bcrypt.hash(password, 4) };
 const email = 'guest@example.invalid';
+const starter = ['105110348:C', '105110224:C', '105110226:C', '105120264:U', '105120265:U',
+  '205110041:U', '104020067:U', '104010219:C', '104020250:R', '104020251:R', '103090076:C',
+  '103090253:U', '103000215:C'];
+const deck = starter.flatMap((id, i) => Array(i === 12 ? 2 : 4).fill(id));
+const replace = (...ids) => [...ids, ...deck.slice(ids.length)];
+const adjusted = '102050090:SR:adjusted';
+const webCards = deck.map((ref, i) => i === 0 ? ref.split(':')[0] : i % 3 === 0 ? ref
+  : i % 3 === 1 ? { id: ref, skinEnabled: true } : { uniqueId: ref, id: 'ignored' });
+const webDecks = [
+  { name: '测试牌组', cards: JSON.stringify(webCards) },
+  { name: '空牌组', cards: [] },
+  { name: '损坏', cards: '{' },
+  { name: '未知', cards: replace('private_unknown_id') },
+  { name: '同名第五张', cards: replace(...Array(4).fill('102050085:U'), '102050085:PR') },
+  { name: '版本混用', cards: replace('102050090:SR', adjusted) },
+  { name: '神蚀超限', cards: replace(...['101000063:U', '101000282:SR', '101000293:SR'].flatMap(id => Array(4).fill(id))) },
+  { name: '仅调整版', cards: replace(adjusted, adjusted) },
+  { name: '不同稀有度', cards: replace('102050085:U', '102050085:U', '102050085:PR', '102050085:PR') },
+  { name: '多出损坏条目', cards: [...deck, {}] }
+];
+const owned = Object.fromEntries(starter.map(ref => [ref, deck.filter(id => id === ref).length]));
+Object.assign(owned, { '102050090:SR': 1, '102050085:U': 1, '102050085:PR': 1 });
+const inventory = Object.entries(owned).map(([id, quantity]) => ({
+  card_id: id.split(':')[0], rarity: id.split(':')[1], quantity: String(quantity)
+}));
+inventory.push({ card_id: '102050090', rarity: 'SR:adjusted', quantity: 99 },
+  { card_id: '101000063', rarity: 'U', quantity: 0 }, { card_id: 'unknown', rarity: 'U', quantity: 42 });
+let libraryCalls = 0;
+let pauseRead;
+let missing = false;
 let time = Date.now();
 let calls = 0;
 const pool = {
   async query(sql, args) {
+    if (!sql.includes('password_hash')) {
+      libraryCalls++;
+      assert.deepEqual(args, [user]);
+      if (sql === 'SELECT id, username, display_name FROM users WHERE id = ? LIMIT 1') {
+        return missing ? [] : [{ ...account, username: 'guest', display_name: '测试昵称', email, role: 'private_role' }];
+      }
+      if (sql === 'SELECT card_id, rarity, quantity FROM user_cards WHERE user_id = ?') return inventory;
+      assert.match(sql, /^SELECT name, .* AS cards FROM decks WHERE user_id = \? ORDER BY updated_at DESC, id ASC$/);
+      if (pauseRead) await pauseRead();
+      return webDecks;
+    }
     assert.ok(/^SELECT id, password_hash FROM users WHERE username = \? OR email = \? LIMIT 1$/.test(sql));
     assert.equal(args.length, 2);
     calls++;
@@ -100,6 +141,37 @@ try {
   checkToken(first.session);
   assert.ok(first.token !== first.session);
   checkTicket(first, device);
+  await request('library', 401, { device });
+  await request('library', 401, { device }, first.token);
+  await request('library', 401, { device: other }, first.session);
+  await request('library', 400, { device, user: 'another' }, first.session);
+  await request('library', 400, { device, user_id: 'another' }, first.session);
+  assert.equal(libraryCalls, 0);
+  const library = await request('library', 200, { device }, first.session);
+  assert.equal(libraryCalls, 3);
+  assert.deepEqual(Object.keys(library).sort(), ['decks', 'displayName', 'inventory', 'user', 'username']);
+  assert.deepEqual([library.user, library.username, library.displayName], [user, 'guest', '测试昵称']);
+  assert.deepEqual(library.inventory, owned);
+  assert.equal(library.decks.length, webDecks.length);
+  assert.deepEqual(library.decks[0], { index: 0, name: '测试牌组', count: 50, code: 'GihIjIjYAl8uKH2gEywlFmGYAA',
+    usable: true, reason: '', missingCount: 0 });
+  for (const index of [1, 2, 3, 4, 5, 6, 9]) {
+    const d = library.decks[index];
+    assert.ok(!d.usable && d.reason && !d.code);
+  }
+  assert.equal(library.decks[1].count, 0);
+  assert.match(library.decks[4].reason, /4 张/);
+  assert.match(library.decks[5].reason, /调整/);
+  assert.match(library.decks[6].reason, /神蚀/);
+  assert.ok(library.decks[7].usable && library.decks[7].missingCount === 1);
+  assert.ok(library.decks[8].usable && library.decks[8].missingCount === 2);
+  assert.ok(!JSON.stringify(library).includes('private') && !JSON.stringify(library).includes(first.session));
+  const original = webDecks[0].cards;
+  webDecks[0].cards = [];
+  assert.equal((await request('library', 200, { device }, first.session)).decks[0].usable, false);
+  assert.equal(library.decks[0].code, 'GihIjIjYAl8uKH2gEywlFmGYAA');
+  webDecks[0].cards = original;
+  checkTicket(first, device);
   await request('ticket', 401, { device }, first.token);
   await request('ticket', 401, { device: other }, first.session);
   await request('ticket', 401, { device });
@@ -118,17 +190,36 @@ try {
   assert.ok(second.session !== first.session && !existsSync(file(next.token)));
   checkTicket(second, other);
   await request('ticket', 401, { device }, first.session);
+  await request('library', 401, { device }, first.session);
   await request('logout', 401, {}, first.session);
+  let begin, release;
+  const started = new Promise(resolve => { begin = resolve; });
+  const blocked = new Promise(resolve => { release = resolve; });
+  pauseRead = () => { begin(); return blocked; };
+  const pending = request('library', 401, { device: other }, second.session);
+  await Promise.race([started, pending]);
   assert.deepEqual(await request('logout', 200, undefined, second.session), { ok: true });
+  release();
+  await pending;
+  pauseRead = undefined;
   assert.ok(!existsSync(file(second.token)));
+  await request('library', 401, { device: other }, second.session);
   await request('ticket', 401, { device: other }, second.session);
   const timed = await request('login', 200, creds);
   time += 86_400_000 - 1;
   const last = await request('ticket', 200, { device }, timed.session);
   checkTicket(last, device);
   time += 1;
+  await request('library', 401, { device }, timed.session);
   await request('ticket', 401, { device }, timed.session);
   assert.ok(!existsSync(file(last.token)));
+  const removed = await request('login', 200, creds);
+  missing = true;
+  await request('library', 401, { device }, removed.session);
+  await request('ticket', 401, { device }, removed.session);
+  assert.ok(!existsSync(file(removed.token)));
+  missing = false;
+  console.log('PASS private library, Web deck validation and codes, inventory, read-only access and revocation during reads');
   const attempts = await Promise.all([request('login', 200, creds), request('login', 200, creds)]);
   assert.equal(attempts.filter(a => existsSync(file(a.token))).length, 1);
   await close(server);

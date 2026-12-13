@@ -1,15 +1,17 @@
 param(
     [switch]$Live,
     [switch]$Library,
+    [switch]$Editor,
     [string]$CredentialFile,
     [switch]$Capture
 )
 # The default test never opens a socket. Live is opt-in and only for two
 # dedicated test identities in the staging service's isolated queue.
 $ErrorActionPreference = 'Stop'
+if ($Editor -and !$Live) {throw '-Editor requires explicit -Live and dedicated test accounts'}
 $root = [IO.Path]::GetFullPath("$PSScriptRoot\..")
 $tools = "$root\build\p1-godot"
-$editor = "$tools\standalone\Godot_v4.5.1-stable_win64_console.exe"
+$godot = "$tools\standalone\Godot_v4.5.1-stable_win64_console.exe"
 $profile = "$tools\qa-cloud-$PID"
 $label = if ($Live) {'live'} else {'mock'}
 $log = "$tools\verify-cloud-$label.log"
@@ -32,13 +34,14 @@ try {
         }
         $env:OVERHEAT_QA_CREDENTIALS = $file.FullName
         $opts += @('--headless','--','--live')
-        if ($Library) { $opts += '--library' }
+        if ($Library -or $Editor) { $opts += '--library' }
+        if ($Editor) { $opts += '--editor' }
     } elseif ($Capture) {
         $opts += @('--windowed','--resolution','1280x720','--position','-2600,20','--','--capture')
     } else {
         $opts += '--headless'
     }
-    $test = Start-Process -WindowStyle Hidden -FilePath $editor -PassThru -ArgumentList $opts -RedirectStandardOutput $log -RedirectStandardError $err
+    $test = Start-Process -WindowStyle Hidden -FilePath $godot -PassThru -ArgumentList $opts -RedirectStandardOutput $log -RedirectStandardError $err
     if (!$test.WaitForExit(180000)) {
         $test.Kill()
         throw 'Client verification timed out'

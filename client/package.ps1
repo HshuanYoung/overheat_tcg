@@ -3,6 +3,7 @@ param(
     [string]$Jdk = 'D:\software\Android\Android Studio\jbr',
     [string]$NdkVersion = '28.2.13676358',
     [string]$LlvmBin = "$PSScriptRoot\..\build\p1-tools\llvm-mingw-20261202-ucrt-x86_64\bin",
+    [ValidatePattern('^[0-9a-f]{64}$')][string]$ExpectedBackend,
     [switch]$SkipBuild,
     [switch]$WindowsOnly,
     [switch]$Capture
@@ -13,8 +14,8 @@ $tools = "$root\build\p1-godot"
 $game = "$PSScriptRoot\godot"
 $editor = "$tools\standalone\Godot_v4.5.1-stable_win64_console.exe"
 $settings = "$tools\standalone\editor_data\editor_settings-4.5.tres"
-$out = "$tools\out-p4-library"
-$reports = "$root\reports\P4-library"
+$out = "$tools\out-p4-editor"
+$reports = "$root\reports\P4-editor"
 $utf8 = [Text.UTF8Encoding]::new($false)
 if (-not (Test-Path "$tools\standalone\_sc_")) { throw 'Use a self-contained editor only' }
 if (-not $SkipBuild) {
@@ -29,6 +30,51 @@ $hashes = foreach ($target in $targets) {
 }
 if (@($hashes | Select-Object -Unique).Count -ne 1) { throw 'Rule pack versions differ. Rebuild all client platforms.' }
 Write-Output ("Full-library rules " + @($hashes)[0])
+$backends = foreach ($target in $targets) {
+    $digest = (Get-Content -LiteralPath "$tools\build-$target\core\full\backend.sha256" -Raw).Trim()
+    if ($digest -cnotmatch '^[a-f0-9]{64}$') { throw "Invalid Lua backend digest for $target" }
+    $digest
+}
+if (@($backends | Select-Object -Unique).Count -ne 1 -or ($ExpectedBackend -and @($backends)[0] -ne $ExpectedBackend)) {
+    throw 'Lua backend mismatch. Rebuild all client platforms.'
+}
+$backend = @($backends)[0]
+Write-Output "Full-library backend $backend"
+
+function Test-PackagedLibrary([string]$archivePath, [string]$target, [string]$entryName) {
+    $full = "$tools\build-$target\core\full"
+    $archive = [IO.Compression.ZipFile]::OpenRead($archivePath)
+    try {
+        $entry = $archive.GetEntry($entryName)
+        if (!$entry -or $entry.Length -gt 64MB) { throw "Invalid $target library in $archivePath" }
+        $stream = $entry.Open()
+        $buffer = [IO.MemoryStream]::new()
+        try {
+            $stream.CopyTo($buffer)
+            $buffer.Position = 0
+            $actual = (Get-FileHash -InputStream $buffer -Algorithm SHA256).Hash
+            # Latin-1 is a bijection on bytes. An ordinal search retains NULs,
+            # non-ASCII text, and the exact source line endings in the library.
+            $encoding = [Text.Encoding]::GetEncoding(28591)
+            $binary = $encoding.GetString($buffer.ToArray())
+        } finally {
+            $stream.Dispose()
+            $buffer.Dispose()
+        }
+    } finally { $archive.Dispose() }
+    $built = "$game\bin\$target\$([IO.Path]::GetFileName($entryName))"
+    if ($actual -ne (Get-FileHash -LiteralPath $built).Hash -or !$binary.Contains(@($hashes)[0])) {
+        throw "Stale or incompatible $target library"
+    }
+    foreach ($file in 'runtime.lua','src\services\EventEngine.lua') {
+        $source = $encoding.GetString([IO.File]::ReadAllBytes("$full\$file"))
+        if (!$source -or !$binary.Contains($source)) { throw "$target is missing the complete $file" }
+    }
+    $probe = $encoding.GetString([IO.File]::ReadAllBytes("$full\native\full\probe.lua"))
+    if ($binary.Contains('@native/full/probe.lua') -or $binary.Contains($probe)) { throw "Test probe embedded in $target" }
+    if ((Get-Content -LiteralPath "$full\backend.sha256" -Raw).Trim() -ne $backend) { throw "$target changed during export" }
+    "$target $entryName SHA256 $actual. Matched build, rule pack, complete runtime.lua and EventEngine.lua. No probe."
+}
 
 function Invoke-TrainingEditor([string]$stage, [string[]]$editorArgs) {
     $log = "$tools\$stage.log"
@@ -99,7 +145,8 @@ try {
     }
     $cloudTest = [IO.Path]::GetFullPath("$PSScriptRoot\verify_cloud.gd")
     Invoke-TrainingEditor 'verify-cloud' @('--script',$cloudTest,'--quit-after','3000')
-    if (-not (Select-String -Path "$tools\verify-cloud.log" -Pattern 'CLOUD MOCK passed' -Quiet)) {
+    if (-not (Select-String -Path "$tools\verify-cloud.log" -Pattern 'CLOUD MOCK passed' -Quiet) -or
+        -not (Select-String -Path "$tools\verify-cloud.log" -Pattern 'CLOUD editor passed' -Quiet)) {
         throw "Sign-in checks incomplete. See $tools\verify-cloud.log"
     }
     if ($Capture) {
@@ -125,13 +172,29 @@ try {
     }
     Copy-Item -LiteralPath "$game\NOTICES.txt" -Destination "$out\Windows\NOTICES.txt"
     $files = 'Overheat.exe', 'liboverheat.dll', 'NOTICES.txt' | ForEach-Object { "$out\Windows\$_" }
-    Compress-Archive -LiteralPath $files -DestinationPath "$reports\Overheat-P4-library-Windows.zip" -Force
-    Get-FileHash -Algorithm SHA256 -LiteralPath "$reports\Overheat-P4-library-Windows.zip"
+    $win = "$reports\Overheat-P4-editor-Windows.zip"
+    $apk = "$reports\Overheat-P4-editor-Android.apk"
+    Compress-Archive -LiteralPath $files -DestinationPath $win -Force
+    $checks = @("Rule pack $(@($hashes)[0])", "Lua backend $backend")
+    $checks += Test-PackagedLibrary $win 'win64' 'liboverheat.dll'
+    $archives = @($win)
     if (-not $WindowsOnly) {
         Invoke-TrainingEditor 'export-android' @('--export-debug', 'Android', "$out\Overheat.apk")
-        Copy-Item -LiteralPath "$out\Overheat.apk" -Destination "$reports\Overheat-P4-library-Android.apk"
-        Get-FileHash -Algorithm SHA256 -LiteralPath "$reports\Overheat-P4-library-Android.apk"
+        Copy-Item -LiteralPath "$out\Overheat.apk" -Destination $apk
+        foreach ($abi in 'arm64-v8a','x86_64') {
+            $checks += Test-PackagedLibrary $apk $abi "lib/$abi/liboverheat.so"
+        }
+        $archives += $apk
     }
+    foreach ($archive in $archives) {
+        $checks += "$([IO.Path]::GetFileName($archive)) SHA256 $((Get-FileHash -LiteralPath $archive).Hash)"
+    }
+    New-Item -ItemType Directory -Force -Path "$reports\verification" | Out-Null
+    foreach ($name in 'verify','verify-p4','verify-p4-bundled','verify-full','verify-cloud') {
+        Copy-Item -LiteralPath "$tools\$name.log" -Destination "$reports\verification\client-$name.log"
+    }
+    $checks | Set-Content -LiteralPath "$reports\verification\client-package.log" -Encoding utf8
+    $checks
 } finally {
     foreach ($key in $previous.Keys) {
         [Environment]::SetEnvironmentVariable($key, $previous[$key], 'Process')

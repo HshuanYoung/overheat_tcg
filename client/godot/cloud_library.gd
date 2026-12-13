@@ -4,6 +4,7 @@ const UI := preload("res://duel_theme.gd")
 const Board := preload("res://duel_board.gd")
 const Link := preload("res://online_link.gd")
 const Catalog := preload("res://full_lobby.gd")
+const Editor := preload("res://cloud_editor.gd")
 const DECK_PAGE := 5
 const CARD_PAGE := 12
 const STOCK_PAGE := 18
@@ -30,12 +31,20 @@ var category := ""
 var query := ""
 var error := ""
 var _room := ""
+var editor: Editor
+var _owner := ""
+var _inventory_counts := {}
+var _interrupted := {}
+var _saved := {}
+var _notice := ""
 
 func setup(connection: Link, data: Catalog) -> void:
 	link = connection
 	catalog = data
 	link.cloud.library_ready.connect(_received)
 	link.cloud.library_error.connect(_failed)
+	link.cloud.deck_saved.connect(_saved_deck)
+	link.cloud.deck_error.connect(_save_failed)
 	size = UI.SCREEN.size
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	hide()
@@ -46,6 +55,7 @@ func open(starter: String) -> void:
 	if get_viewport().gui_get_focus_owner():
 		get_viewport().gui_release_focus()
 	_room = str(link.room.get("room",""))
+	_owner = link.cloud.account
 	inventory = false
 	category = ""
 	query = ""
@@ -55,12 +65,24 @@ func open(starter: String) -> void:
 func current() -> bool:
 	return visible and link.can_select_deck() and _room==str(link.room.get("room",""))
 
-func close() -> void:
+func close(forced:=false) -> void:
+	if editor:
+		if not forced:
+			editor.back()
+			return
+		if editor.dirty():
+			_interrupted[_owner]=editor.snapshot()
+		if editor.saving:
+			link.cloud.cancel()
+		editor=null
 	if loading:
 		link.cloud.cancel()
 	loading = false
 	hide()
 	_reset()
+	_saved={}
+	_notice=""
+	_owner=""
 	query = ""
 	UI.clear(self)
 
@@ -68,6 +90,7 @@ func _reset() -> void:
 	decks = []
 	owned = []
 	counts = {}
+	_inventory_counts={}
 	filtered = []
 	preview = {}
 	error = ""
@@ -75,9 +98,12 @@ func _reset() -> void:
 	deck_page = 0
 	card_page = 0
 
-func _refresh() -> void:
-	if not current() or loading:
+func _refresh(after_save:=false) -> void:
+	if not current() or loading or editor:
 		return
+	if not after_save:
+		_saved={}
+		_notice=""
 	_reset()
 	loading = true
 	_screen()
@@ -87,13 +113,14 @@ func _failed(text: String) -> void:
 	if not current():
 		return
 	loading = false
-	error = text
+	error = (_notice+"\n" if _notice else "")+text
 	_screen()
 
 func _received(data: Dictionary) -> void:
 	if not current() or not loading:
 		return
 	loading = false
+	_inventory_counts=data.inventory
 	for row in data.decks:
 		if not row is Dictionary or not row.get("name") is String or not row.get("code") is String:
 			continue
@@ -106,9 +133,20 @@ func _received(data: Dictionary) -> void:
 				reason = "本机未能通过牌组校验"
 		if not refs and not reason:
 			reason="卡组不可用"
-		var title := str(row.name).strip_edges().replace("\n"," ").replace("\r"," ").left(80)
+		var title := str(row.name).strip_edges().replace("\n"," ").replace("\r"," ")
+		var entries: Variant=row.get("cards",[])
+		var editable: bool=row.get("editable")==true and row.get("id") is String and not row.id.is_empty() and (
+			row.get("revision") is String and row.revision.length()==64 and entries is Array and
+			entries.size()==int(row.get("count",-1)) and entries.size()<=50 and
+			entries.all(func(e):return e is Dictionary and catalog.cards.has(e.get("id"))))
 		decks.append({"title":title if title else "未命名卡组","refs":refs, "code":row.code if refs else "",
+			"cards":entries if editable else [],"editable":editable,"id":row.get("id",""),"revision":row.get("revision",""),
 			"count":int(row.get("count",0)), "reason":reason, "missing":int(row.get("missingCount",0))})
+		if _saved and row.get("id")==_saved.id:
+			deck_index=decks.size()-1
+			deck_page=floori(deck_index/float(DECK_PAGE))
+			if row.get("revision")!=_saved.revision:
+				_notice="保存后网页已有新修改，当前显示最新内容。"
 	for t in TYPES:
 		counts[t] = {"kinds":0,"copies":0}
 	# Iterate catalog order. The service represents a printing and its
@@ -123,7 +161,52 @@ func _received(data: Dictionary) -> void:
 		for t in ["",card.type]:
 			counts[t].kinds+=1
 			counts[t].copies+=amount
+	if _interrupted.has(_owner):
+		var draft: Dictionary=_interrupted[_owner]
+		_interrupted.erase(_owner)
+		_edit(draft.original,draft)
+	else:
+		_screen()
+
+func _edit(deck: Dictionary, recovered:={}) -> void:
+	if not current() or loading or editor or (deck and not deck.get("editable",false)):
+		return
+	UI.clear(self)
+	editor=Editor.new()
+	add_child(editor)
+	editor.inspect.connect(inspect.emit)
+	editor.leave.connect(_end_edit)
+	editor.save_requested.connect(_submit)
+	editor.open(catalog.cards,_inventory_counts,deck,recovered)
+
+func _end_edit() -> void:
+	editor=null
+	_notice=""
 	_screen()
+
+func _submit(request: Dictionary) -> void:
+	if not current() or not editor or not editor.saving:
+		return
+	link.cloud.save_deck(link.device,request)
+
+func _save_failed(code: int, text: String) -> void:
+	if current() and editor and editor.saving:
+		editor.rejected(code,text)
+
+func _saved_deck(deck: Dictionary) -> void:
+	if not current() or not editor or not editor.saving:
+		return
+	var sent:=editor.pending
+	if not deck.get("id") is String or not deck.id or not deck.get("revision") is String or deck.revision.length()!=64 or (
+			deck.get("name")!=sent.name or deck.get("cards")!=sent.cards or (sent.has("id") and sent.id!=deck.id)):
+		editor.rejected(0,"保存返回的卡组无法核对，请重试。")
+		return
+	_saved=deck
+	_notice="已保存到备用站。请选用卡组以更新下次出战。"
+	if deck.cards.size()<50:
+		_notice="草稿已保存到备用站。补齐 50 张后可出战。"
+	editor=null
+	_refresh(true)
 
 func _tab(stock: bool) -> void:
 	inventory = stock
@@ -135,7 +218,7 @@ func _screen() -> void:
 	UI.panel(self,UI.SCREEN.grow(4),Color("061420"))
 	UI.picture(self,preload("res://mark.svg"),Rect2(40,29,50,50))
 	UI.text(self,"我的卡库",Rect2(108,17,243,77),37,UI.ICE,true)
-	UI.text(self,"备用站   /   只读",Rect2(326,20,257,69),22,UI.PALE)
+	UI.text(self,"备用站",Rect2(309,20,155,69),22,UI.PALE)
 	for i in range(2):
 		var tint := UI.GOLD if inventory==(i==1) else Color.TRANSPARENT
 		UI.button(self,"卡牌库存" if i else "网页卡组",Rect2(593+i*210,21,197,68),_tab.bind(i==1),tint,24)
@@ -144,13 +227,15 @@ func _screen() -> void:
 	if loading or error:
 		UI.text(self,error if error else "正在读取备用站卡库…",Rect2(144,319,1312,200),31,UI.RED if error else UI.PALE,true,true)
 		return
+	if not inventory:
+		UI.button(self,"新建卡组",Rect2(400,21,179,68),_edit.bind({}),UI.GREEN,22)
 	if inventory:
 		_inventory()
 	elif decks:
 		_decks()
 	else:
 		UI.text(self,"还没有网页卡组",Rect2(248,325,1104,97),38,UI.ICE,true,true)
-		UI.text(self,"在备用站保存卡组后，点「重新读取」查看。",Rect2(157,445,1286,86),25,UI.PALE,false,true)
+		UI.button(self,"创建第一套卡组",Rect2(541,460,518,83),_edit.bind({}),UI.GOLD,28)
 
 func _decks() -> void:
 	UI.panel(self,Rect2(39,122,495,739),UI.INK,UI.LINE,19)
@@ -164,9 +249,10 @@ func _decks() -> void:
 		var row := UI.button(self,"",Rect2(60,226+n*109,451,98),_pick.bind(i))
 		if active:
 			row.add_theme_stylebox_override("normal",UI.style(Color("173843"),UI.GREEN,10,2))
-		UI.text(row,deck.title,Rect2(18,7,416,47),23,UI.ICE,true)
-		var detail := "可用" if deck.refs else "不可用"
-		UI.text(row,"%d 张   ·   %s" % [deck.count,detail],Rect2(18,54,409,36),19,UI.GREEN if deck.refs else UI.RED,true)
+		UI.text(row,deck.title.left(18),Rect2(18,7,416,47),23,UI.ICE,true)
+		var draft: bool = deck.editable and deck.count<50
+		var detail := "可用" if deck.refs else ("草稿" if draft else "不可用")
+		UI.text(row,"%d 张   ·   %s" % [deck.count,detail],Rect2(18,54,409,36),19,UI.GREEN if deck.refs else (UI.GOLD if draft else UI.RED),true)
 	_pager(self,Rect2(61,782,450,57),deck_page,decks.size(),DECK_PAGE,_goto_deck)
 	content=UI.layer(self)
 	_preview()
@@ -183,28 +269,33 @@ func _goto_deck(index: int) -> void:
 func _preview() -> void:
 	UI.clear(content)
 	preview = decks[deck_index]
-	UI.text(content,preview.title,Rect2(567,116,986,74),32,UI.ICE,true)
-	if preview.refs:
-		var cards := catalog._group(preview.refs)
+	UI.text(content,preview.title.left(36),Rect2(567,116,778,74),32,UI.ICE,true)
+	UI.button(content,"编辑卡组",Rect2(1358,122,191,65),_edit.bind(preview),UI.GREEN,22).disabled=not preview.editable
+	if preview.refs or preview.cards:
+		var refs: Array=preview.cards.map(func(entry):return entry.id) if preview.cards else preview.refs
+		var cards := catalog._group(refs)
 		var missing := int(preview.missing)
-		var message := "50 张    /    %d 种" % cards.size()
+		var message := "%d 张    /    %d 种" % [refs.size(),cards.size()]
+		if not preview.refs:
+			message+="     ·     "+str(preview.reason)
 		if missing>0:
-			message += "      ·      库存缺 %d 张，测试对战仍可使用" % missing
+			message += "      ·      库存缺 %d 张" % missing
 		UI.text(content,message,Rect2(570,187,987,48),21,UI.GOLD if missing else UI.GREEN,true)
 		_cards(content,cards,6,567,252)
 		_pager(content,Rect2(567,726,455,59),card_page,cards.size(),CARD_PAGE,_goto_preview)
 	else:
 		UI.text(content,preview.reason,Rect2(613,323,864,151),30,UI.RED,true,true)
-		UI.text(content,"请在备用站修改并保存卡组，再重新读取。",Rect2(570,472,983,92),24,UI.PALE,false,true)
+		var hint: String="点「编辑卡组」添加卡牌。" if preview.editable else "请在备用站修改并保存卡组，再重新读取。"
+		UI.text(content,hint,Rect2(570,472,983,92),24,UI.PALE,false,true)
 	UI.button(content,"选用此卡组" if preview.refs else "不可选用",Rect2(1104,718,447,74),_choose,UI.GOLD,27).disabled=not preview.refs
-	UI.text(content,"仅用于下次准备或匹配。不会修改网页卡组。",Rect2(569,806,983,61),22,UI.PALE)
+	UI.text(content,_notice if _notice else "选用仅影响下次准备或匹配。编辑并保存会同步到备用站。",Rect2(569,806,983,61),22,UI.GREEN if _notice else UI.PALE)
 
 func _goto_preview(index: int) -> void:
 	card_page = index
 	_preview()
 
 func _choose() -> void:
-	if not current() or loading or not preview.get("refs",[]):
+	if not current() or loading or editor or not preview.get("refs",[]):
 		return
 	var code: String=preview.code
 	var title: String=preview.title

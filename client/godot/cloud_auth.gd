@@ -10,6 +10,8 @@ signal failed(text: String)
 signal signed_out(confirmed: bool)
 signal library_ready(data: Dictionary)
 signal library_error(message: String)
+signal deck_saved(deck: Dictionary)
+signal deck_error(code: int, message: String)
 
 var account := ""
 var _session := ""
@@ -27,6 +29,14 @@ func refresh(device: String) -> void:
 func library(device: String) -> void:
 	if has_session() and not is_instance_valid(_pending):
 		_post("library", {"device":device})
+
+func save_deck(device: String, draft: Dictionary) -> void:
+	if not has_session() or is_instance_valid(_pending):
+		deck_error.emit(0,"暂时无法提交，请稍后重试。")
+		return
+	var body := draft.duplicate()
+	body.device = device
+	_post("deck/save",body)
 
 func cancel() -> void:
 	if is_instance_valid(_pending):
@@ -85,6 +95,22 @@ func _completed(result: int, code: int, _headers: PackedStringArray, bytes: Pack
 	var ok := result == HTTPRequest.RESULT_SUCCESS and code >= 200 and code < 300
 	if action=="logout":
 		signed_out.emit(ok)
+		return
+	if action=="deck/save":
+		if code in [401,403]:
+			forget()
+			failed.emit("登录已失效。重新登录同一账号，打开卡库可继续编辑。")
+			return
+		if not ok:
+			var messages := {400:"名称或构筑不符合要求，请检查并重试。",404:"网页卡组已删除。",
+				409:"网页卡组已被修改。",429:"保存过于频繁，请稍后重试。"}
+			deck_error.emit(code,messages.get(code,"未确认保存结果。请保持内容不变，再试一次。"))
+			return
+		var reply := JSON.new()
+		if reply.parse(bytes.get_string_from_utf8())!=OK or not reply.data is Dictionary or reply.data.get("user")!=account or not reply.data.get("deck") is Dictionary:
+			deck_error.emit(0,"保存结果无法核对，当前编辑内容已保留。")
+			return
+		deck_saved.emit(reply.data.deck)
 		return
 	if action=="library":
 		# A failed read must not disconnect an otherwise usable lobby.

@@ -44,7 +44,7 @@ func open(starter: String) -> void:
 
 func _changed() -> void:
 	if library.visible and not library.current():
-		library.close()
+		library.close(true)
 	if chosen_owner and chosen_owner!=link.cloud.account:
 		_edit_code(example)
 	if link.stage == "room" and link.room.state == "playing" and link.view and not link.view.done:

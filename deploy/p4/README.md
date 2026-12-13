@@ -2,6 +2,8 @@
 
 `hsyoung.icu` 在 Ubuntu 备用机上运行独立的测试库。沿用该站 Web 的账号表和 bcrypt 校验，游戏登录不修改网页 JWT。正式站 `ohtcg.cn` 和正式库均不参与。客户端入口见[联机测试](../../client/README.md)，房间规则见[对战服务](../../native/online/README.md)。
 
+备用机上的[自对弈训练](../../native/ai/README.md)可独立启动、限额运行和中断续训。查看与追加训练批次的方法见 [Friday 操作说明](FRIDAY.md)。
+
 ## 进程与目录
 
 - 根目录为 `/home/ubuntu/overheat-p4`。两个单元均以 ubuntu 运行。先用 `install -d -m 700` 创建独立的 `tickets` 和 `state` 目录。二者必须是所属用户的绝对路径，不能是符号链接。保留单元内的 `UMask=0077`。

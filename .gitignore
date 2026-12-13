@@ -1,6 +1,7 @@
 assets/
 node_modules/
 build/
+native/ai/__pycache__/
 dist/
 reports/
 *.log

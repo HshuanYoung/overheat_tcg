@@ -52,6 +52,13 @@ if(MINGW)
     target_link_options(overheat_public_vectors PRIVATE -static)
 endif()
 
+# Local line-oriented trainer, built only on explicit request.
+add_executable(overheat_selfplay EXCLUDE_FROM_ALL ai/engine.cpp)
+target_link_libraries(overheat_selfplay PRIVATE overheat_core)
+if(MINGW)
+    target_link_options(overheat_selfplay PRIVATE -static)
+endif()
+
 # Single-threaded offline CPU measurements using the production VM (no probes).
 option(OVERHEAT_CPU_BENCH "Build the deterministic public-match CPU benchmark" OFF)
 if(OVERHEAT_CPU_BENCH)

@@ -4,6 +4,8 @@
 
 `overheat_core` 是独立 C++17 静态库。它支持[全卡对战](full/README.md)、[四套独立预组](P3.md)和五个固定演练。客户端工程和打包流程见 [Godot 客户端](../client/README.md)。运行原生验证程序无需 Godot、Node.js、网络服务、账号或卡图。
 
+单独的[神经网络自对弈工具](ai/README.md)用相同的全卡内核训练和评估候选策略。它需要显式构建，不会随游戏客户端发布。
+
 ## 构建与比对
 
 在仓库根目录执行。下面的 Windows 命令使用已加入 PATH 的 LLVM-MinGW、CMake 3.22 及以上版本和 Ninja。构建前需要 Node.js 和已安装的项目依赖，CMake 会调用仓库中的 TypeScript 编译器生成 Lua 规则。

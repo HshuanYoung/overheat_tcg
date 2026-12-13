@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# Local command surface for the staging operator (or an authorized assistant).
+# No listening socket and no credentials. The game services are never touched.
+set -euo pipefail
+umask 077
+root=/home/ubuntu/overheat-p4
+base="$root/ai"
+unit=overheat-selfplay.service
+node=/home/ubuntu/.nvm/versions/node/v25.8.1/bin/node
+[[ $(id -un) = ubuntu && $(realpath "$base") = "$base" ]] || exit 2
+valid_id() { [[ $1 =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,39}$ ]]; }
+usage() {
+  echo "usage: ai-control status RUN | start RUN SEED GAMES PAIRS [PARENT] | resume RUN | stop RUN" >&2
+  exit 2
+}
+[[ $# -ge 2 ]] && valid_id "$2" || usage
+dir="$base/runs/$2"
+exec 9>"$base/control.lock"
+flock -n 9 || exit 3
+if [[ $1 = status && $# = 2 ]]; then
+  test -f "$dir/plan"
+  python3 -B - "$dir" "$unit" <<'PY'
+import json, subprocess, sys
+from pathlib import Path
+d = Path(sys.argv[1])
+live = subprocess.run(["systemctl","show",sys.argv[2],"-p","WorkingDirectory","--value"],
+                      capture_output=True, text=True).stdout.strip() == str(d)
+summary = json.loads((d/"progress.json").read_bytes()) if (d/"progress.json").exists() else {}
+print(json.dumps({"run":d.name,"active":live,"progress":summary}))
+PY
+  exit 0
+fi
+if [[ $1 = stop && $# = 2 ]]; then
+  [[ $(systemctl show "$unit" -p WorkingDirectory --value) = "$dir" ]] || exit 4
+  sudo -n systemctl stop "$unit"
+  exit 0
+fi
+if systemctl is-active --quiet "$unit"; then
+  echo "Another batch is active" >&2
+  exit 3
+fi
+case $1 in
+  start)
+    [[ $# = 5 || $# = 6 ]] || usage
+    seed=$3; games=$4; pairs=$5; parent=${6:--}
+    [[ $seed =~ ^[1-9][0-9]{0,8}$ && $games =~ ^[1-9][0-9]{0,2}$ && $pairs =~ ^[1-9][0-9]?$ ]] || usage
+    ((seed < 999990000 && games <= 128 && pairs <= 32)) || usage
+    if [[ $parent != - ]]; then
+      valid_id "$parent" && test -f "$base/runs/$parent/candidate.json" || usage
+    fi
+    mkdir -m 700 "$dir"
+    (cd "$root/auth"; "$node" ai-deck-pool.mjs --out "$dir/decks.json")
+    # Freeze both the worker and the rule engine for exact restarts.
+    mkdir "$dir/runner"
+    install -m 600 "$base/src/"{train,selfplay,actions,policy}.py "$dir/runner/"
+    install -m 700 "$base/overheat_selfplay" "$dir/runner/"
+    printf '%s %s %s %s\n' "$seed" "$games" "$pairs" "$parent" >"$dir/plan"
+    ;;
+  resume)
+    [[ $# = 2 ]] || usage
+    read -r seed games pairs parent <"$dir/plan"
+    [[ $parent = - ]] || valid_id "$parent" || usage
+    ;;
+  *) usage ;;
+esac
+opts=()
+if [[ $parent != - ]]; then opts+=(--parent "$base/runs/$parent/checkpoint.json"); fi
+sudo -n systemd-run --unit="$unit" --collect --uid=ubuntu --gid=ubuntu --working-directory="$dir" \
+  -p CPUQuota=65% -p MemoryMax=320M -p MemorySwapMax=0 -p TasksMax=12 -p Nice=15 \
+  -p RuntimeMaxSec=7200 -p UMask=0077 -p NoNewPrivileges=true -p PrivateNetwork=true \
+  -p PrivateTmp=true -p ProtectSystem=strict -p ReadWritePaths="$dir" \
+  -p InaccessiblePaths="$root/auth $root/tickets $root/state /home/ubuntu/.ssh /home/ubuntu/overheat-p0" \
+  /usr/bin/python3 -B "$dir/runner/train.py" --engine "$dir/runner/overheat_selfplay" --run "$dir" \
+  --pool "$dir/decks.json" --seed "$seed" --games "$games" --pairs "$pairs" "${opts[@]}"

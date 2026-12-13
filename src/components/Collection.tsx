@@ -45,7 +45,9 @@ export const Collection: React.FC = () => {
   const [profile, setProfile] = useState<{ favoriteCardId: string; favoriteBackId: string; coins: number; cardCrystals: number } | null>(null);
   const [loading, setLoading] = useState(true);
   const [selectedCard, setSelectedCard] = useState<Card | null>(null);
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<Deck | null>(null);
+  const [deleteError, setDeleteError] = useState('');
+  const [deleting, setDeleting] = useState(false);
   const [actionLoading, setActionLoading] = useState(false);
   const [shareCode, setShareCode] = useState('');
   const [shareCopied, setShareCopied] = useState(false);
@@ -97,11 +99,13 @@ export const Collection: React.FC = () => {
       ]);
 
       const collData = await readJsonResponse(collRes);
+      if (!deckRes.ok) throw new Error('读取卡组列表失败');
       const deckData = await readJsonResponse(deckRes);
+      if (!Array.isArray(deckData?.decks)) throw new Error('卡组列表格式无效');
       const profData = await readJsonResponse(profRes);
 
       setCollection(collData?.collection || {});
-      setDecks(deckData?.decks || []);
+      setDecks(deckData.decks);
       setProfile({
         favoriteCardId: profData?.favoriteCardId || 'fav_card',
         favoriteBackId: profData?.favoriteBackId || 'default',
@@ -181,18 +185,38 @@ export const Collection: React.FC = () => {
     setActionLoading(false);
   };
 
-  const deleteDeck = async (id: string) => {
+  const deleteDeck = async (deck: Deck) => {
+    if (deleting) return;
+    setDeleting(true);
     try {
-      const res = await fetch(`${BACKEND_URL}/api/user/decks/${id}`, {
-        method: 'DELETE',
-        headers: { Authorization: `Bearer ${token}` }
-      });
-      if (res.ok) {
-        setDecks(prev => prev.filter(d => d.id !== id));
-        setConfirmDeleteId(null);
+      const url = `${BACKEND_URL}/api/user/decks`;
+      if (deleteError) {
+        const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+        if (!res.ok) throw new Error();
+        const data = await readJsonResponse(res);
+        if (!Array.isArray(data?.decks)) throw new Error();
+        setDecks(data.decks);
+        setConfirmDelete(null);
+        return;
       }
-    } catch (e) {
-      console.error('Failed to delete deck:', e);
+      const res = await fetch(`${url}/${encodeURIComponent(deck.id)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ revision: deck.revision })
+      });
+      if (res.status === 409 || res.status === 404) {
+        setDeleteError(res.status === 409
+          ? '卡组已在别处修改，本次未删除。请重新读取列表，核对后再操作。'
+          : '原卡组已被删除，请重新读取列表。');
+        return;
+      }
+      if (!res.ok || !(await readJsonResponse(res))?.success) throw new Error();
+      setDecks(prev => prev.filter(d => d.id !== deck.id));
+      setConfirmDelete(null);
+    } catch {
+      setDeleteError(deleteError ? '重新读取失败，请稍后重试。' : '无法确认删除结果，请重新读取列表。');
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -420,7 +444,7 @@ export const Collection: React.FC = () => {
                     key={deck.id || `deck-${index}`}
                     deck={deck}
                     onClick={() => navigate(`/deck-builder?id=${deck.id}`)}
-                    onDelete={() => setConfirmDeleteId(deck.id)}
+                    onDelete={() => { setDeleteError(''); setConfirmDelete(deck); }}
                     onShare={() => shareDeck(deck)}
                     onPublish={() => publishDeck(deck)}
                     publishing={publishingDeckId === deck.id}
@@ -896,13 +920,13 @@ export const Collection: React.FC = () => {
 
         {/* Delete Confirmation Modal */}
         <AnimatePresence>
-          {confirmDeleteId && (
+          {confirmDelete && (
             <motion.div
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
               className="fixed inset-0 z-[110] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
-              onClick={() => setConfirmDeleteId(null)}
+              onClick={() => !deleting && setConfirmDelete(null)}
             >
               <motion.div
                 initial={{ scale: 0.9, y: 20 }}
@@ -917,22 +941,29 @@ export const Collection: React.FC = () => {
                   <div className="w-16 h-16 bg-red-600/10 rounded-2xl flex items-center justify-center mb-6 text-red-600 border border-red-600/20">
                     <Trash2 className="w-8 h-8" />
                   </div>
-                  <h3 className="text-2xl font-black italic tracking-tighter uppercase mb-2">删除卡组?</h3>
-                  <p className="text-zinc-500 font-medium">确定要永久删除这个卡组吗？<br />此操作无法被撤销。</p>
+                  <h3 className="text-2xl font-black italic tracking-tighter uppercase mb-2">
+                    {deleteError ? '请核对卡组' : '删除卡组？'}
+                  </h3>
+                  <p className="mb-2 max-w-full truncate text-sm font-bold text-white">{confirmDelete.name}</p>
+                  {deleteError
+                    ? <p role="alert" className="font-medium text-amber-300">{deleteError}</p>
+                    : <p className="font-medium text-zinc-400">确定要永久删除这个卡组吗？<br />此操作无法撤销。</p>}
                 </div>
 
                 <div className="flex gap-4">
                   <button
-                    onClick={() => setConfirmDeleteId(null)}
+                    disabled={deleting}
+                    onClick={() => setConfirmDelete(null)}
                     className="flex-1 py-4 bg-zinc-800 hover:bg-zinc-700 text-white font-black italic rounded-2xl transition-all uppercase tracking-widest text-xs"
                   >
                     取消
                   </button>
                   <button
-                    onClick={() => deleteDeck(confirmDeleteId)}
+                    disabled={deleting}
+                    onClick={() => void deleteDeck(confirmDelete)}
                     className="flex-1 py-4 bg-red-600 hover:bg-red-700 text-white font-black italic rounded-2xl transition-all shadow-lg shadow-red-600/20 uppercase tracking-widest text-xs"
                   >
-                    确认删除
+                    {deleting ? '处理中' : deleteError ? '重新读取列表' : '确认删除'}
                   </button>
                 </div>
               </motion.div>

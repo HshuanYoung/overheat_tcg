@@ -1,5 +1,5 @@
 import { getAuthUser } from '../socket';
-import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { motion, AnimatePresence } from 'motion/react';
 import { Save, Trash2, Plus, Search, Loader2, X, ArrowLeft, Shuffle, ListFilter, Check, Share2, Upload, Eraser, Zap, Menu, ChevronDown, AlertTriangle, Edit3 } from 'lucide-react';
@@ -42,8 +42,14 @@ export const DeckBuilder: React.FC = () => {
   const [deck, setDeck] = useState<DeckSlot[]>([]);
   const [deckName, setDeckName] = useState('我的新卡组');
   const [selectedDeckId, setSelectedDeckId] = useState<string | null>(null);
+  // The edit base belongs to this draft, even if a background list read sees
+  // a newer revision. Its identity also distinguishes A → B → A switches.
+  const editor = useRef<{ id: string | null; revision?: string }>({ id: null });
+  const openedRoute = useRef<string | null>(null);
+  const listRequest = useRef(0);
+  const [conflict, setConflict] = useState<'changed' | 'deleted' | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
-  const [saving, setSaving] = useState(false);
+  const [pending, setPending] = useState<'save' | 'delete' | 'reload' | null>(null);
   const [myDecks, setMyDecks] = useState<Deck[]>([]);
   const [zoomedCard, setZoomedCard] = useState<{ card: CardType; deckIndex?: number } | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -61,8 +67,6 @@ export const DeckBuilder: React.FC = () => {
   const [showManageModal, setShowManageModal] = useState(false);
   const [showRenameModal, setShowRenameModal] = useState(false);
   const [showNewDeckModal, setShowNewDeckModal] = useState(false);
-  const [isNewDeckDraft, setIsNewDeckDraft] = useState(false);
-  const isNewDeckDraftRef = useRef(false);
   const [initialDataLoading, setInitialDataLoading] = useState(true);
   const [importCode, setImportCode] = useState('');
   const [renameValue, setRenameValue] = useState('');
@@ -123,30 +127,32 @@ export const DeckBuilder: React.FC = () => {
 
     return () => {
       active = false;
+      listRequest.current++;
+      editor.current = { id: null };
     };
   }, []);
 
-  useEffect(() => {
-    if (!cardLibrary.length) {
-      return;
-    }
-
-    if (isNewDeckDraftRef.current || isNewDeckDraft) {
-      return;
-    }
-
-    if (!deckIdFromUrl) {
-      if (selectedDeckId) {
-        setSelectedDeckId(null);
+  useLayoutEffect(() => {
+    if (!cardLibrary.length || openedRoute.current === deckIdFromUrl) return;
+    if (editor.current.id !== deckIdFromUrl) {
+      if (deckIdFromUrl) {
+        const target = myDecks.find(d => d.id === deckIdFromUrl);
+        if (!target) {
+          if (initialDataLoading) return;
+          // A history entry may point to a deck that was deleted elsewhere.
+          // Do not leave the previous edit base under another deck's URL.
+          const currentId = editor.current.id;
+          setSearchParams(currentId ? { id: currentId } : {}, { replace: true });
+          showNotice('未找到所选卡组', '当前编辑内容已保留。');
+          return;
+        }
+        loadDeckToEditor(target);
+      } else {
+        bindEditor(null);
       }
-      return;
     }
-
-    const targetDeck = myDecks.find(d => d.id === deckIdFromUrl);
-    if (targetDeck && selectedDeckId !== targetDeck.id) {
-      loadDeckToEditor(targetDeck);
-    }
-  }, [cardLibrary, myDecks, deckIdFromUrl, selectedDeckId, isNewDeckDraft]);
+    openedRoute.current = deckIdFromUrl;
+  }, [cardLibrary, myDecks, deckIdFromUrl, initialDataLoading]);
 
   const loadCollection = async () => {
     if (!getAuthUser()) return;
@@ -234,18 +240,30 @@ export const DeckBuilder: React.FC = () => {
     setActionLoading(false);
   };
 
-  const loadDecks = async () => {
+  const loadDecks = async (): Promise<Deck[] | undefined> => {
     if (!getAuthUser()) return;
+    const request = ++listRequest.current;
     const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || '';
     const token = localStorage.getItem('token');
     try {
       const res = await fetch(BACKEND_URL + '/api/user/decks', { headers: { 'Authorization': `Bearer ${token}` } });
-      const data = await res.json();
-      const decks: Deck[] = data.decks || [];
-      setMyDecks(decks);
-    } catch (e) {
-      console.error('Failed to load decks:', e);
+      if (!res.ok) throw new Error();
+      const data = await readJsonResponse<{ decks: Deck[] }>(res);
+      if (!Array.isArray(data?.decks)) throw new Error();
+      if (request !== listRequest.current) return;
+      setMyDecks(data.decks);
+      return data.decks;
+    } catch {
+      if (request === listRequest.current) showNotice('读取卡组失败', '请检查网络和登录状态后重试。', 'error');
     }
+  };
+
+  const bindEditor = (id: string | null, revision?: string) => {
+    editor.current = { id, revision };
+    setSelectedDeckId(id);
+    setConflict(null);
+    setConfirmDeleteId(null);
+    setPending(null);
   };
 
   const loadDeckToEditor = (savedDeck: Deck) => {
@@ -256,71 +274,81 @@ export const DeckBuilder: React.FC = () => {
       })
       .filter((slot): slot is DeckSlot => !!slot);
 
-    if (isNewDeckDraftRef.current) {
-      return;
-    }
-
-    setIsNewDeckDraft(false);
+    bindEditor(savedDeck.id, savedDeck.revision);
     setDeck(slots);
     setDeckName(savedDeck.name);
-    setSelectedDeckId(savedDeck.id);
   };
 
-  const handleSave = async () => {
-    if (!getAuthUser()) return;
-    setSaving(true);
-    try {
-      const deckData = {
-        userId: getAuthUser().uid,
-        name: deckName,
-        cards: deckEntries,
-        isFavorite: false,
-        updatedAt: Date.now()
-      };
+  const reloadCurrentDeck = async () => {
+    const base = editor.current;
+    if (!base.id || pending) return;
+    setPending('reload');
+    const decks = await loadDecks();
+    if (editor.current !== base) return;
+    setPending(null);
+    if (!decks) return;
+    const latest = decks.find(d => d.id === base.id);
+    if (latest) {
+      loadDeckToEditor(latest);
+    } else {
+      setConflict('deleted');
+      showNotice('未找到原卡组', '当前编辑内容仍保留在这里。');
+    }
+  };
 
+  const handleSave = async (asCopy = false) => {
+    if (!getAuthUser() || pending) return;
+    const base = editor.current;
+    const id = asCopy ? null : base.id;
+    const name = asCopy ? Array.from(deckName).slice(0, 251).join('') + '（副本）' : deckName;
+    setPending('save');
+    try {
       const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || '';
       const token = localStorage.getItem('token');
-
-      if (selectedDeckId) {
-        await fetch(`${BACKEND_URL}/api/user/decks/${selectedDeckId}`, {
-          method: 'PUT',
-          headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify(deckData)
-        });
-      } else {
-        const res = await fetch(`${BACKEND_URL}/api/user/decks`, {
-          method: 'POST',
-          headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify(deckData)
-        });
-        const data = await res.json();
-        isNewDeckDraftRef.current = false;
-        setIsNewDeckDraft(false);
-        setSelectedDeckId(data.id);
-        setSearchParams({ id: data.id });
+      const res = await fetch(`${BACKEND_URL}/api/user/decks${id ? '/' + encodeURIComponent(id) : ''}`, {
+        method: id ? 'PUT' : 'POST',
+        headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, cards: deckEntries, revision: id ? base.revision : undefined })
+      });
+      if (editor.current !== base) return;
+      if (id && (res.status === 409 || res.status === 404)) {
+        setConflict(res.status === 409 ? 'changed' : 'deleted');
+        return;
       }
-      loadDecks();
-    } catch (e) {
-      console.error('Failed to save deck:', e);
+      if (!res.ok) throw new Error();
+      const data = await readJsonResponse<{ id?: string; success?: boolean; revision?: string }>(res);
+      if (editor.current !== base) return;
+      const savedId = id || data?.id;
+      if (typeof savedId !== 'string' || !savedId || (id && data?.success !== true) ||
+        (id && base.revision && !data?.revision)) {
+        throw new Error();
+      }
+      bindEditor(savedId, data?.revision);
+      if (!id) {
+        setDeckName(name);
+        setSearchParams({ id: savedId });
+      }
+      showNotice(asCopy ? '已另存副本' : '卡组已保存', undefined, 'success');
+      void loadDecks();
+    } catch {
+      if (editor.current === base) showNotice('无法确认保存结果', '已保留编辑内容，请检查网络和登录状态。', 'error');
     } finally {
-      setSaving(false);
+      if (editor.current === base) setPending(null);
     }
   };
 
   const createNewDeck = () => {
-    isNewDeckDraftRef.current = true;
-    setIsNewDeckDraft(true);
+    bindEditor(null);
     setDeck([]);
     setDeckName('新卡组');
-    setSelectedDeckId(null);
     setSearchParams({}, { replace: true });
     setShowManageModal(false);
   };
 
   const handleDeckSelect = (deckId: string) => {
-    if (!deckId) return;
-    isNewDeckDraftRef.current = false;
-    setIsNewDeckDraft(false);
+    const target = myDecks.find(d => d.id === deckId);
+    if (!target) return;
+    loadDeckToEditor(target);
     setSearchParams({ id: deckId });
   };
 
@@ -337,10 +365,8 @@ export const DeckBuilder: React.FC = () => {
       return;
     }
 
-    isNewDeckDraftRef.current = true;
-    setIsNewDeckDraft(true);
+    bindEditor(null);
     setDeckName(nextName);
-    setSelectedDeckId(null);
     setSearchParams({}, { replace: true });
     setDeck(currentDeck => keepCards ? currentDeck : []);
     setShowNewDeckModal(false);
@@ -360,9 +386,6 @@ export const DeckBuilder: React.FC = () => {
     }
 
     setDeckName(nextName);
-    if (selectedDeckId) {
-      setMyDecks(prev => prev.map(deck => deck.id === selectedDeckId ? { ...deck, name: nextName } : deck));
-    }
     setShowRenameModal(false);
   };
 
@@ -433,11 +456,9 @@ export const DeckBuilder: React.FC = () => {
         return;
       }
 
-      isNewDeckDraftRef.current = true;
-      setIsNewDeckDraft(true);
+      bindEditor(null);
       setDeck((importedCards as CardType[]).map(card => ({ card })));
       setDeckName('导入的卡组');
-      setSelectedDeckId(null);
       setSearchParams({}, { replace: true });
       setShowImportModal(false);
       setImportCode('');
@@ -446,21 +467,33 @@ export const DeckBuilder: React.FC = () => {
     }
   };
 
-  const deleteDeck = async (id: string, e?: React.MouseEvent) => {
-    if (e) e.stopPropagation();
-    if (!getAuthUser()) return;
+  const deleteDeck = async (id: string) => {
+    const base = editor.current;
+    if (!getAuthUser() || pending || base.id !== id) return;
+    setPending('delete');
+    setConfirmDeleteId(null);
     const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || '';
     const token = localStorage.getItem('token');
     try {
-      await fetch(`${BACKEND_URL}/api/user/decks/${id}`, {
+      const res = await fetch(`${BACKEND_URL}/api/user/decks/${encodeURIComponent(id)}`, {
         method: 'DELETE',
-        headers: { 'Authorization': `Bearer ${token}` }
+        headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ revision: base.revision })
       });
-      if (selectedDeckId === id) createNewDeck();
-      setConfirmDeleteId(null);
-      loadDecks();
-    } catch (e) {
-      console.error('Failed to delete deck:', e);
+      if (editor.current !== base) return;
+      if (res.status === 409 || res.status === 404) {
+        setConflict(res.status === 409 ? 'changed' : 'deleted');
+        return;
+      }
+      if (!res.ok || !(await readJsonResponse(res))?.success) throw new Error();
+      if (editor.current !== base) return;
+      createNewDeck();
+      setMyDecks(rows => rows.filter(row => row.id !== id));
+      void loadDecks();
+    } catch {
+      if (editor.current === base) showNotice('无法确认删除结果', '请重新读取卡组后再试。', 'error');
+    } finally {
+      if (editor.current === base) setPending(null);
     }
   };
 
@@ -715,8 +748,8 @@ export const DeckBuilder: React.FC = () => {
   const zoomedHasAdjustedVersion = !!zoomedVariantEntry?.adjusted;
   const zoomedSelectedVersion = zoomedDisplayCard ? getCardAdjustmentVersionKey(zoomedDisplayCard) : 'original';
 
-  const loadingOverlayTitle = saving ? '保存卡组中' : '处理中';
-  const loadingOverlayDescription = saving
+  const loadingOverlayTitle = pending === 'save' ? '保存卡组中' : '处理中';
+  const loadingOverlayDescription = pending === 'save'
     ? '正在同步你的卡组配置，请稍候...'
     : '正在处理当前卡牌操作，请稍候...';
 
@@ -732,7 +765,7 @@ export const DeckBuilder: React.FC = () => {
   return (
     <div className="flex h-screen overflow-hidden bg-zinc-950 relative pt-4">
       <LoadingOverlay
-        open={saving || actionLoading}
+        open={!!pending || actionLoading}
         title={loadingOverlayTitle}
         description={loadingOverlayDescription}
       />
@@ -797,6 +830,30 @@ export const DeckBuilder: React.FC = () => {
           </motion.div>
         )}
       </AnimatePresence>
+
+      {conflict && (
+        <div className="fixed inset-0 z-[125] flex items-center justify-center bg-black/80 p-4">
+          <div role="alertdialog" aria-modal="true" aria-labelledby="deck-conflict-title"
+            className="w-full max-w-sm rounded-2xl border border-amber-400/25 bg-zinc-950 p-6 shadow-2xl">
+            <h3 id="deck-conflict-title" className="flex items-center gap-2 text-xl font-black italic text-white">
+              <AlertTriangle className="h-5 w-5 text-amber-400" />
+              {conflict === 'deleted' ? '原卡组已被删除' : '卡组已在别处修改'}
+            </h3>
+            <p className="mt-3 text-sm leading-relaxed text-zinc-300">
+              本次操作未生效。当前编辑内容仍在本页，你可以另存副本。
+              重新读取时，若原卡组存在，将用最新版本替换当前编辑内容。
+            </p>
+            <div className="mt-5 grid grid-cols-2 gap-3 text-sm font-bold">
+              <button disabled={!!pending} onClick={() => void handleSave(true)}
+                className="rounded-xl bg-red-600 py-3 text-white hover:bg-red-500">另存副本</button>
+              <button disabled={!!pending} onClick={() => void reloadCurrentDeck()}
+                className="rounded-xl bg-zinc-800 py-3 text-white hover:bg-zinc-700">重新读取</button>
+              <button disabled={!!pending} onClick={() => setConflict(null)}
+                className="col-span-2 py-2 text-zinc-400 hover:text-white">继续编辑</button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Delete Confirmation Modal */}
       <AnimatePresence>
@@ -1029,10 +1086,10 @@ export const DeckBuilder: React.FC = () => {
                 </button>
                 <button
                   onClick={() => { void handleSave(); setShowManageModal(false); }}
-                  disabled={saving}
+                  disabled={!!pending}
                   className="flex aspect-square flex-col items-center justify-center gap-2 rounded-xl border border-red-400/20 bg-red-600/90 px-2 text-sm font-black italic text-white transition-colors hover:bg-red-600 disabled:opacity-60"
                 >
-                  {saving ? <Loader2 className="h-6 w-6 animate-spin" /> : <Save className="h-6 w-6" />} 保存
+                  {pending === 'save' ? <Loader2 className="h-6 w-6 animate-spin" /> : <Save className="h-6 w-6" />} 保存
                 </button>
                 <button onClick={() => { setShowClearConfirm(true); setShowManageModal(false); }} className="flex aspect-square flex-col items-center justify-center gap-2 rounded-xl border border-amber-400/20 bg-amber-500/10 px-2 text-sm font-black italic text-amber-200 transition-colors hover:bg-amber-500/20">
                   <Eraser className="h-6 w-6 text-amber-300" /> 清空
@@ -1203,9 +1260,13 @@ export const DeckBuilder: React.FC = () => {
                 className="h-10 w-full appearance-none rounded-xl border border-zinc-300 bg-white px-4 pr-10 text-sm font-black text-black outline-none transition-colors hover:bg-zinc-100 md:text-base"
                 title="切换卡组"
               >
-                {!selectedDeckId && <option value="" hidden>{deckName || '当前卡组'}</option>}
+                {!myDecks.some(d => d.id === selectedDeckId) && (
+                  <option value={selectedDeckId || ''} hidden>{deckName || '当前卡组'}</option>
+                )}
                 {myDecks.map(deckOption => (
-                  <option key={deckOption.id} value={deckOption.id}>{deckOption.name}</option>
+                  <option key={deckOption.id} value={deckOption.id}>
+                    {deckOption.id === selectedDeckId ? deckName : deckOption.name}
+                  </option>
                 ))}
               </select>
               <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-black" />

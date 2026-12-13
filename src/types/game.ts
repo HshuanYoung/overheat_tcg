@@ -677,6 +677,7 @@ export type DeckCardReference = string | DeckCardEntry;
 
 export interface Deck {
   id: string;
+  revision?: string;
   name: string;
   cards: DeckCardReference[];
   isFavorite: boolean;

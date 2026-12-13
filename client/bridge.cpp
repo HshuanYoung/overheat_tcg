@@ -1,9 +1,14 @@
 #include <overheat/session.hpp>
+#include <overheat/share.hpp>
+#include <overheat/full.hpp>
 #include <godot_cpp/classes/ref_counted.hpp>
 #include <godot_cpp/core/class_db.hpp>
 #include <godot_cpp/godot.hpp>
 #include <godot_cpp/variant/packed_int64_array.hpp>
+#include <godot_cpp/variant/packed_string_array.hpp>
 #include <cstdint>
+#include <exception>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -53,9 +58,77 @@ public:
     }
 };
 
+// Keep the full library lazy: P1 exercises and the four compact preset
+// sessions never allocate a Lua world for the entire card pool.
+class OverheatFullSession final : public RefCounted {
+    GDCLASS(OverheatFullSession, RefCounted)
+    std::unique_ptr<overheat::FullSession> session;
+    String error;
+
+    static std::string utf8(const String &input) {
+        auto bytes = input.utf8();
+        return std::string(bytes.get_data(), bytes.length());
+    }
+    bool valid(const overheat::DeckRefs &deck) {
+        using overheat::DeckIssue;
+        switch (overheat::validate_deck(deck)) {
+            case DeckIssue::None: return true;
+            case DeckIssue::GodMarkLimit: error = "god"; break;
+            case DeckIssue::GroupLimit: error = "copies"; break;
+            case DeckIssue::MixedVersions: error = "versions"; break;
+            case DeckIssue::Size: error = "size"; break;
+            default: error = "unknown"; break;
+        }
+        return false;
+    }
+
+protected:
+    static void _bind_methods() {
+        ClassDB::bind_method(D_METHOD("dispatch", "request"), &OverheatFullSession::dispatch);
+        ClassDB::bind_method(D_METHOD("decode_code", "code"), &OverheatFullSession::decode_code);
+        ClassDB::bind_method(D_METHOD("encode_code", "refs"), &OverheatFullSession::encode_code);
+        ClassDB::bind_method(D_METHOD("last_error"), &OverheatFullSession::last_error);
+    }
+
+public:
+    String last_error() const { return error; }
+    String dispatch(const String &request) {
+        error = String();
+        try {
+            if (!session) session = std::make_unique<overheat::FullSession>();
+            auto result = session->dispatch(utf8(request));
+            return String::utf8(result.data(), static_cast<int64_t>(result.size()));
+        } catch (const std::exception &e) {
+            error = String::utf8(e.what());
+            return {};
+        }
+    }
+    PackedStringArray decode_code(const String &code) {
+        error = String();
+        PackedStringArray out;
+        try {
+            const auto refs = overheat::decode_deck(utf8(code));
+            if (valid(refs)) {
+                for (const auto &ref : refs) out.push_back(String::utf8(ref.c_str()));
+            }
+        } catch (const std::exception &) { error = "invalid"; }
+        return out;
+    }
+    String encode_code(const PackedStringArray &refs) {
+        error = String();
+        try {
+            overheat::DeckRefs deck;
+            for (int64_t i = 0; i < refs.size(); ++i) deck.push_back(utf8(refs[i]));
+            if (valid(deck)) return String::utf8(overheat::encode_deck(deck).c_str());
+        } catch (const std::exception &) { error = "invalid"; }
+        return {};
+    }
+};
+
 void initialize(ModuleInitializationLevel level) {
     if (level == MODULE_INITIALIZATION_LEVEL_SCENE) {
         GDREGISTER_CLASS(OverheatSession);
+        GDREGISTER_CLASS(OverheatFullSession);
     }
 }
 

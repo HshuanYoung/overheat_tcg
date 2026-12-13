@@ -3,7 +3,9 @@ extends Control
 const UI := preload("res://duel_theme.gd")
 const Piece := preload("res://duel_piece.gd")
 const PAGE := 7
-const ZONES := {"hand": "手牌", "unit": "单位区", "erosion": "正面侵蚀", "grave": "墓地", "exile": "放逐区", "stack": "对抗中"}
+const ZONES := {"hand": "手牌", "unit": "单位区", "erosion": "正面侵蚀", "grave": "墓地", "exile": "放逐区", "stack": "对抗中",
+	"item":"道具", "deck":"牌库", "choice":"选项", "play":"使用中", "back":"背面侵蚀", "query":"候选", "payment":"待支付"}
+const TYPES := {"UNIT":"单位", "ITEM":"道具", "STORY":"故事", "CHOICE":"选项"}
 const COLORS := {"GREEN":"绿", "BLUE":"蓝", "YELLOW":"黄", "WHITE":"白", "RED":"红"}
 const ABILITY_STEPS := ["main", "skills", "counter", "reaction"]
 
@@ -15,6 +17,7 @@ var state: Dictionary
 var selected: Array[int] = []
 var pieces: Array[Button] = []
 var legal: Dictionary = {}
+var options_by_id := {}
 var focus: Dictionary
 var actions: Control
 var row: Control
@@ -27,6 +30,9 @@ var page := 0
 var quiet := false
 var primary: Button
 var message: Label
+var option_tiles: Array[Button] = []
+var options_row := false
+var button_page := 0
 
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -37,12 +43,15 @@ func present(data: Dictionary, previous: Dictionary, reduced: bool) -> void:
 	quiet = reduced
 	selected.clear()
 	legal.clear()
+	options_by_id.clear()
 	pieces.clear()
 	focus = {}
 	primary = null
+	button_page = 0
 	UI.clear(self)
 	for card in state.options:
 		legal[int(card.id)] = card.zone
+		options_by_id[int(card.id)] = card
 	if state.pending is Dictionary:
 		focus = state.pending
 	elif state.attackers.size():
@@ -69,7 +78,10 @@ func _header() -> void:
 	if not state.turn:
 		side = "我方先手" if mine else "电脑先手"
 	UI.text(self, side, Rect2(333,10,131,63), 24, UI.GREEN if mine else UI.RED, true)
-	UI.text(self, " /   " + str(state.phase), Rect2(465,10,265,63), 25, UI.PALE)
+	var stack: Array = state.get("chain",[]) if state.scenario == "full" else []
+	UI.text(self, " /   " + str(state.phase), Rect2(465,10,185 if stack else 265,63), 25, UI.PALE)
+	if stack:
+		UI.button(self,"对抗 %d" % stack.size(),Rect2(653,12,114,58),pile.emit.bind("对抗中 · 后发先结算",stack),UI.GOLD,19)
 	UI.button(self, deck_title + "牌表", Rect2(780,12,195,58), page_requested.emit.bind("catalog"), Color.TRANSPARENT, 21)
 	UI.button(self, "代打一步", Rect2(995,12,177,58), page_requested.emit.bind("auto"))
 	UI.button(self, "行动记录", Rect2(1192,12,181,58), page_requested.emit.bind("history"))
@@ -85,9 +97,15 @@ func _summary(owner: int) -> void:
 	if player.goddess:
 		UI.text(self, "女神化", Rect2(109, y + 12, 91, 40), 18, UI.GOLD, true, true)
 	UI.text(self, "牌库 %d" % int(player.deck_count), Rect2(37, y + 48, 114, 37), 22)
-	UI.text(self, "手牌 %d" % int(player.hand_count), Rect2(37, y + 83, 114, 37), 22)
+	if state.scenario == "full" and owner == 0:
+		UI.button(self, "手牌 %d" % int(player.hand_count), Rect2(31,y+80,105,41),pile.emit.bind("我的手牌",player.hand), Color.TRANSPARENT,19)
+	else:
+		UI.text(self, "手牌 %d" % int(player.hand_count), Rect2(37, y + 83, 114, 37), 22)
 	var sleeve := "res://art/default_card_bg.jpg"
-	if int(player.deck_count) > 0 and ResourceLoader.exists(sleeve):
+	var items: Array = player.get("items", [])
+	if items:
+		UI.button(self, "道具\n%d" % items.size(), Rect2(141,y+49,61,65), pile.emit.bind(name_tag + "道具",items), UI.GOLD,17)
+	elif int(player.deck_count) > 0 and ResourceLoader.exists(sleeve):
 		UI.picture(self, load(sleeve), Rect2(151, y + 56, 40, 57))
 	var back := int(player.back_count)
 	var front: Array = player.front
@@ -161,17 +179,23 @@ func _spawn(parent: Node, info: Dictionary, box: Rect2, hand: bool) -> Button:
 		tag = "防守"
 	var tile := Piece.new()
 	parent.add_child(tile)
-	tile.setup(info, box, legal.has(int(info.id)), tag, hand, faces.get(info.ref, {}))
-	tile.pressed.connect(_pick.bind(info))
+	tile.setup(info, box, legal.has(int(info.id)), tag, hand, faces.get(info.get("uniqueId",info.ref), {}))
+	tile.pressed.connect(_pick.bind(options_by_id.get(int(info.id),info)))
 	pieces.append(tile)
 	return tile
 
 func _hand() -> void:
 	row_cards = state.players[0].hand
 	row_caption = "我的手牌"
+	options_row = false
 	if state.step == "effect" and state.options and state.options[0].zone == "hand":
 		row_caption = "弃牌支付"
 	for choice in state.options:
+		if state.scenario == "full" and (state.step == "query" or choice.type == "CHOICE" or choice.get("kind","") == "activate" or choice.zone not in ["hand","unit"] or int(choice.get("cardId", choice.id)) != int(choice.id)):
+			options_row = true
+			row_cards = state.options
+			row_caption = "可选操作" if state.step in ["main","counter","effect"] else "可选对象"
+			break
 		if choice.zone != "hand" and choice.zone != "unit":
 			row_cards = state.options
 			row_caption = "墓地目标" if choice.zone == "grave" else "可选对象"
@@ -181,14 +205,16 @@ func _hand() -> void:
 	_show_page(0)
 
 func _show_page(index: int) -> void:
+	option_tiles.clear()
 	for child in row.get_children():
 		if child is Piece:
 			pieces.erase(child)
 	UI.clear(row)
 	page = index
-	var first := index * PAGE
-	var count := mini(row_cards.size() - first, PAGE)
-	var pages := ceili(row_cards.size() / float(PAGE))
+	var capacity := 5 if options_row else PAGE
+	var first := index * capacity
+	var count := mini(row_cards.size() - first, capacity)
+	var pages := ceili(row_cards.size() / float(capacity))
 	UI.panel(row, Rect2(22,648,1206,233), Color("04111bd9"), Color("25404c"), 17)
 	UI.text(row, row_caption.left(2) + "\n" + row_caption.right(2), Rect2(34,704,86,69 if pages > 1 else 106), 23, UI.PALE, true, true)
 	if pages > 1:
@@ -197,10 +223,41 @@ func _show_page(index: int) -> void:
 		UI.button(row, "下页", Rect2(33,816,90,54), _show_page.bind(page + 1), Color.TRANSPARENT, 18).disabled = page == pages - 1
 	if not count:
 		UI.text(row, "暂无手牌", Rect2(180,720,960,75), 26, UI.PALE, false, true)
+	if options_row:
+		for n in range(count):
+			_option(row_cards[first+n], 676-count*107+6+n*214)
+		_mark_options()
+		return
 	for n in range(count):
 		var x := 676 - (count * 154) / 2.0 + 5 + n * 154
 		var tile := _spawn(row, row_cards[first + n], Rect2(x,669,144,192), true)
 		tile.call("mark", selected.find(int(row_cards[first + n].id)) + 1, false, false)
+
+func _option(card: Dictionary, x: int) -> void:
+	var tile := UI.button(row, "", Rect2(x,661,202,207), _pick.bind(card))
+	tile.set_meta("choice_id",int(card.id))
+	option_tiles.append(tile)
+	var texture := UI.face(card)
+	if texture:
+		UI.picture(tile, texture, Rect2(9,9,84,112))
+		var side := "我方" if int(card.owner) == 0 else "对方"
+		var zone := zone_name(card)
+		UI.text(tile, side + "\n" + zone + "\n#%d" % int(card.get("cardId",card.id)), Rect2(92,12,109,109), 18, UI.PALE, true, true)
+		UI.text(tile, str(card.name), Rect2(7,122,188,79), 19, UI.ICE, true, true)
+	else:
+		UI.text(tile, str(card.name), Rect2(10,22,182,172), 21, UI.ICE, true, true)
+	UI.text(tile, "", Rect2(5,4,43,39), 21, UI.DEEP, true, true)
+
+func _mark_options() -> void:
+	for tile in option_tiles:
+		var rank := selected.find(int(tile.get_meta("choice_id"))) + 1
+		var tint := UI.GOLD if rank else UI.GREEN
+		for key in ["normal","hover","focus"]:
+			tile.add_theme_stylebox_override(key, UI.style(Color("203849") if rank else UI.INK, tint, 11, 4 if rank else 2))
+		var badge := tile.get_child(-1) as Label
+		badge.text = str(rank)
+		badge.add_theme_stylebox_override("normal",UI.style(UI.GOLD))
+		badge.visible = rank > 0
 
 func _pick(card: Dictionary) -> void:
 	var id := int(card.id)
@@ -222,17 +279,24 @@ func _pick(card: Dictionary) -> void:
 	_refresh()
 
 func _refresh() -> void:
+	_mark_options()
 	for piece in pieces:
 		var id := int(piece.get("card").id)
 		piece.call("mark", selected.find(id) + 1, id == int(focus.get("id", -1)), not quiet)
 	UI.clear(actions)
 	UI.panel(actions, Rect2(1243,100,334,781), UI.INK, Color("376071"), 16)
-	UI.text(actions, str(state.prompt), Rect2(1263,107,294,136), 24, UI.ICE, true)
+	var prompt := str(state.prompt)
+	if prompt.length()>64:
+		UI.button(actions,"查看完整提示",Rect2(1260,185,300,52),page_requested.emit.bind("prompt"),UI.GREEN,20)
+		prompt=prompt.left(28)+"…"
+		UI.text(actions,prompt,Rect2(1263,104,294,80),19,UI.ICE,true)
+	else:
+		UI.text(actions, prompt, Rect2(1263,107,294,136), 24, UI.ICE, true)
 	if focus:
 		_preview(focus)
 	else:
 		var desc := "亮框表示可选择的牌。\n点击卡牌查看详情，再确认操作。"
-		if state.step in ABILITY_STEPS and legal.values().has("unit"):
+		if state.scenario != "full" and state.step in ABILITY_STEPS and legal.values().has("unit"):
 			desc = "点场上亮框单位发动能力。"
 			if legal.values().has("hand"):
 				desc += "也可选择手牌发动「逃脱」。" if state.step == "counter" else "也可选择手牌打出新单位。"
@@ -249,6 +313,8 @@ func _refresh() -> void:
 		hint += "  ·  可跳过"
 	elif state.step == "attack" and int(state.max) == 2:
 		hint += "  ·  可联合攻击"
+	elif state.scenario == "full" and selected and int(state.max) == 1:
+		hint = "已选 1 项"
 	elif state.step in ABILITY_STEPS and selected:
 		hint = "已选场上单位" if legal[selected[0]] == "unit" else "已选手牌"
 	elif state.step == "effect" and selected:
@@ -265,27 +331,55 @@ func _refresh() -> void:
 		var title := str(state.action)
 		if state.step == "defense" and selected.is_empty():
 			title = "不防守"
-		elif state.step in ABILITY_STEPS and selected:
+		elif state.scenario == "full" and selected and int(state.max) == 1:
+			var chosen: Dictionary = options_by_id[selected[0]]
+			if chosen.kind == "activate":
+				title = "发动能力"
+			elif chosen.kind == "play":
+				title = "打出" + str(TYPES.get(chosen.type,"卡牌"))
+		elif state.scenario != "full" and state.step in ABILITY_STEPS and selected:
 			title = "发动能力" if legal[selected[0]] == "unit" else ("发动逃脱" if state.step == "counter" else "打出单位")
+		if title.length() > 11:
+			title = "确认选择"
 		primary = UI.button(actions, title, Rect2(1260,785,300,76), _confirm, UI.GOLD, 26)
 		primary.disabled = selected.size() < int(state.min) or selected.size() > int(state.max)
 	var buttons: Array = state.buttons
+	if buttons.size() > 3:
+		var pages := ceili(buttons.size()/2.0)
+		UI.button(actions, "上页", Rect2(1260,584,94,52), _buttons.bind(button_page-1), Color.TRANSPARENT,19).disabled = button_page == 0
+		UI.text(actions, "%d / %d" % [button_page+1,pages], Rect2(1354,584,112,52),19,UI.PALE,false,true)
+		UI.button(actions, "下页", Rect2(1466,584,94,52), _buttons.bind(button_page+1), Color.TRANSPARENT,19).disabled = button_page+1 == pages
+		buttons = buttons.slice(button_page*2, button_page*2+2)
 	for n in range(buttons.size()):
 		var op: Dictionary = buttons[n]
-		var compact := show_primary and buttons.size() >= 3
+		var compact: bool = (show_primary and buttons.size() >= 3) or state.buttons.size() > 3
 		var y := (715 if compact else (708 if show_primary else 788)) - (65 if compact else 75) * (buttons.size() - 1 - n)
 		var accent := UI.GREEN if op.kind in ["battle", "pass"] else Color.TRANSPARENT
 		if op.kind == "skills":
 			accent = Color("a3d4ff")
-		UI.button(actions, str(op.label), Rect2(1260, y, 300, 58 if compact else 65), _direct.bind(int(op.id)), accent)
+		var direct := UI.button(actions, "", Rect2(1260, y, 300, 58 if compact else 65), _direct.bind(int(op.id)), accent)
+		if UI.body.get_string_size(str(op.label),HORIZONTAL_ALIGNMENT_LEFT,-1,23).x > 285:
+			UI.text(direct, str(op.label), Rect2(4,0,292,direct.size.y),20,UI.DEEP if accent.a else UI.ICE,true,true)
+		else:
+			direct.text = str(op.label)
+
+func _buttons(index: int) -> void:
+	button_page = index
+	_refresh()
 
 func _preview(card: Dictionary) -> void:
-	var image := UI.art(card.ref)
+	var image := UI.face(card)
+	if card.type == "CHOICE" or not card.get("ref", ""):
+		var details := str(card.name)
+		if card.get("desc","") and card.desc != card.name:
+			details += "\n" + str(card.desc)
+		UI.text(actions, details, Rect2(1261,247,298,267), 22, UI.ICE, true, true)
+		return
 	var heading := "我方" if int(card.owner) == 0 else "对方"
-	var zone: String = ZONES.get(card.zone, "卡牌")
+	var zone := zone_name(card)
 	if state.step == "reaction" and state.pending is Dictionary and card.id == state.pending.id:
 		zone = "待响应"
-	heading += "  /  %s    #%d" % [zone, int(card.id)]
+	heading += "  /  %s    #%d" % [zone, int(card.get("cardId", card.id))]
 	UI.text(actions, heading, Rect2(1260,242,300,34), 18, UI.PALE, false, true)
 	if image:
 		UI.picture(actions, image, Rect2(1328,278,165,158))
@@ -303,6 +397,25 @@ static func color_names(card: Dictionary) -> String:
 	for value in card.get("colors", [card.color]):
 		labels.append(COLORS.get(value, "无"))
 	return " / ".join(labels)
+
+static func zone_name(card: Dictionary) -> String:
+	var source := str(card.get("source","")).to_lower()
+	if source == "erosion_front":
+		source = "erosion"
+	if source == "erosion_back":
+		source = "back"
+	return ZONES.get(source,ZONES.get(card.zone,"卡牌"))
+
+static func requirements(card: Dictionary) -> String:
+	var labels := PackedStringArray()
+	var req = card.get("colorReq", {})
+	if req is Dictionary:
+		for value in req:
+			if int(req[value]) > 0:
+				labels.append("%s × %d" % [COLORS.get(value,"无"),int(req[value])])
+	if card.get("godMark",false):
+		labels.append("神蚀")
+	return "    ".join(labels)
 
 func _confirm() -> void:
 	if is_instance_valid(primary) and not primary.disabled:

@@ -1,8 +1,17 @@
-# Overheat P3b 离线对战
+# Overheat 全卡离线对战 0.3.2
 
 Windows x64 解压 ZIP 后运行 `Overheat.exe`，保留同目录的 DLL 和许可文件。Android 调试 APK 包含 arm64-v8a 与 x86_64 两种原生库，包名为 `org.overheat.offline.p3`。两端共用 `native/` 的 C++ 和 Lua 规则，无需登录或连接服务器。Android 使用内置 Noto Sans SC，Windows 优先使用系统字体，缺字时使用内置字体。
 
-## 操作
+## 全卡对战
+
+首页点「全卡对战」可进入全卡图鉴。650 个可用版本覆盖 644 个基础编号和 649 张不同牌面。图鉴按类型、颜色筛选，也可搜索编号、名字、系列、势力、效果或「调整版」。点卡图查看当前版本的规则文字。第二王女「赛利亚」的调整版与原版共用原图，以旁边的规则说明为准。
+
+- **试一张卡**。在图鉴选中版本，再点「单卡试用」。该模式用五色集结的 49 张牌补齐一副 50 张牌组，试用卡固定放在我方第一张手牌，电脑使用完整五色集结。仍须满足原来的登场费用、颜色要求和发动时机。
+- **导入一副牌组**。在「导入牌组」中输入网页版分享码，点「读取」。也可以点「粘贴」直接读取，或「载入示例牌组」体验导入。通过构筑校验后，核对牌表并选择先后手，点「开始对局」。双方使用相同的 50 张牌组，独立随机洗牌。离线导入不查询账号库存。
+- **处理选择**。底部候选区可以翻页，序号表示选择的顺序。同一卡的多种能力会分开显示。点选后在右侧查看效果、费用或确认操作。点左侧的手牌数和道具数查看相应卡牌，顶部「对抗」按钮可查待结算卡牌。电脑结算期间暂时禁用操作。
+- **继续对局**。导入对局和单卡试用共用 `user://offline-p3-full.save`，在全卡页点「继续上局」。有存档时，另开一局会先要求确认。规则包版本不一致时保留文件并提示无法恢复。四套内置预组使用原来的独立存档。
+
+## 预组与战术演练
 
 首页先选择预组，点击「查看牌表」可翻页查看收录张数、费用和效果。点击牌表中的卡牌可以放大，返回后仍停留在原页。选择先手或后手，再点「开始对局」。双方各使用同一套 50 张预组，独立洗牌。
 
@@ -19,13 +28,13 @@ Windows x64 解压 ZIP 后运行 `Overheat.exe`，保留同目录的 DLL 和许�
 
 五彩应援中，场上单位的彩色圆点表示当前具备的颜色。点开预览可对照原色、当前数值与本回合增益。「禁防」标记表示该单位本回合不能防御。进入战斗后，点「单位能力」可以选择场上单位。对抗中可选场上单位发动能力、用手牌发动「逃脱」，或放行结算。若需弃牌，即使在电脑回合也只能选择自己的手牌。
 
-「代打一步」会立刻执行内核推荐的合法操作。切换到演练场或返回首页会保留未结束的对局。四套预组各有独立的本机存档。每步提交后自动保存到 `user://offline-p3-<场景名>.save`，预组与先后手偏好保存在 `user://offline-p3.json`。重启后点「继续对局」恢复，尚未确认的选择不会保存。认输需要二次确认。对局结束时只清理这一组的存档，可按相同预组与先后手再来一局，或返回首页重新选择。Android 0.3.1 使用版本号 4，沿用 0.3 的包名与存档路径。覆盖安装时需保留相同签名。
+「代打一步」会立刻执行内核推荐的操作。切换到演练场或返回首页会保留未结束的对局。四套预组各有独立的本机存档。每步提交后自动保存到 `user://offline-p3-<场景名>.save`，预组与先后手偏好保存在 `user://offline-p3.json`。重启后点「继续对局」恢复，尚未确认的选择不会保存。认输需要二次确认。对局结束时只清理这一组的存档，可按相同预组与先后手再来一局，或返回首页重新选择。Android 0.3.2 使用版本号 5，沿用 0.3 的包名与存档路径。覆盖安装时需保留相同签名。
 
 「战术演练」保留起手换牌、异兽急袭、急袭对抗、第二王女和占卜术学徒。每次切换从固定初态重新开始。演练中卡牌左上角标明来源和实例号。回顶时先选的牌位于牌顶。撤回使用本次演练的内存快照，退出后不保留。
 
 ## Windows 构建环境
 
-在仓库根目录使用 PowerShell 7，确保 Python 3、curl.exe 和 tar.exe 可用。编译使用 Android SDK 自带的 CMake 3.22.1 和 Ninja，NDK 28.2.13676358，Android 平台与 Build Tools 35，JDK 21，以及 LLVM-MinGW x64。默认 SDK 位于当前用户的 LocalAppData，默认 LLVM 工具在 `build/p1-tools/llvm-mingw-20261202-ucrt-x86_64/bin/`。其他安装位置可传入 `-Sdk`、`-Jdk`、`-LlvmBin`。
+在仓库根目录使用 PowerShell 7，确保 Node.js、仓库内的 TypeScript 依赖、Python 3、curl.exe 和 tar.exe 可用。Node.js 只用于构建期编译规则。编译使用 Android SDK 自带的 CMake 3.22.1 和 Ninja，NDK 28.2.13676358，Android 平台与 Build Tools 35，JDK 21，以及 LLVM-MinGW x64。默认 SDK 位于当前用户的 LocalAppData，默认 LLVM 工具在 `build/p1-tools/llvm-mingw-20261202-ucrt-x86_64/bin/`。其他安装位置可传入 `-Sdk`、`-Jdk`、`-LlvmBin`。
 
 ```powershell
 ./client/prepare.ps1
@@ -34,8 +43,8 @@ Windows x64 解压 ZIP 后运行 `Overheat.exe`，保留同目录的 DLL 和许�
 ```
 
 1. `prepare.ps1` 在 `build/p1-godot/` 下载并校验 Godot 4.5.1 官方 Windows 编辑器、导出模板和 godot-cpp 4.5，启用便携模式。已有文件通过散列校验后复用。不会安装系统工具或代为接受 SDK 许可。
-2. 卡图脚本从项目自带的 `pics.tar.gz` 提取五个演练和四套预组共 52 张牌面，并从 `assets.tar.gz` 提取默认卡背。打包验收会检查离线卡图和内置字体。
-3. `package.ps1` 构建 GDExtension、导入工程并生成第三方许可。验收包括五个演练、撤回重放、牌表翻页、切换预组、各组独立存档与重启恢复、先后手完整对局、支付取消和恢复、演练往返、认输与重赛。通过后启动 Windows 发布版做退出检查，再导出 Android 调试版。可选的 `-Capture` 还会启动图形后端并将对局画面写入 `reports/P3-support/verification/`。结果位于 `reports/P3-support/Overheat-P3b-Windows.zip` 与 `reports/P3-support/Overheat-P3b-Android.apk`。调试密钥仅存在便携编辑器的本机缓存中。
+2. 卡图脚本依据 `native/src/printings.hpp` 从项目自带的 `pics.tar.gz` 提取 644 张基础牌面和 5 张 PR 替代牌面，并从 `assets.tar.gz` 提取默认卡背。打包验收会检查离线卡图和内置字体。
+3. `package.ps1` 构建 GDExtension、核对三种目标的规则包版本、导入工程并生成第三方许可。验收包括五个演练、四套独立预组、全卡图鉴、导入、试用、费用、目标、存档、认输与重赛。通过后启动 Windows 发布版做退出检查，再导出 Android 调试版。可选的 `-Capture` 还会启动图形后端并将对局画面写入 `reports/P3-full/verification/`。结果位于 `reports/P3-full/Overheat-P3full-Windows.zip` 与 `reports/P3-full/Overheat-P3full-Android.apk`。调试密钥仅存在便携编辑器的本机缓存中。
 
 ## 单独验证
 
@@ -46,11 +55,14 @@ $godot = './build/p1-godot/standalone/Godot_v4.5.1-stable_win64_console.exe'
 & $godot --headless --path client/godot --script res://verify.gd
 & $godot --headless --path client/godot --script res://verify_duel.gd
 & $godot --headless --path client/godot --script res://verify_duel.gd -- --bundled
+& $godot --headless --path client/godot --script "$PWD/client/verify_full.gd"
 & $godot --path client/godot --windowed --resolution 1600x720 --script "$PWD/client/verify_pointer.gd"
 & $godot --path client/godot
 ```
 
 `verify_duel.gd` 验证默认字体和内置字体下的文字行数与控件交互。在固定种子 1884 的银乐共鸣对局中，三张同名银乐风琴师分别留场、被放逐和弃入墓地，测试还会在能力和抽弃选择前重启以对照实例号。五彩应援使用种子 728 验证临时补色、数值提升、对方回合弃牌支付、战斗能力和对抗取消。种子 8 验证侍女护卫单独攻击后，禁防标记和卡面说明在重启后仍可见。`verify_pointer.gd` 使用 20∶9 图形窗口，通过视口注入鼠标按下和释放，检查居中布局、牌表翻页、卡图详情、后手换牌和菜单。两种测试都使用独立的临时存档并模拟剪贴板写入。四套预组的分享码与 Web v1 编码结果逐一比对。
+
+`verify_full.gd` 逐项核对 650 个版本可生成合法试用牌组，加载 649 张不同的卡图。固定种子 7 复现「无名的武器工匠」「寂静的圣域」「空的幻想」「炽月·球迷」的选择流程和一局导入对战。在费用、目标、模式选择和换牌步骤重新创建场景，比较完整局面。分页控制用独立的界面用例，测试选项不会发送至对战内核。全卡测试覆盖图鉴与代表性操作，未穷举卡牌间的所有组合。
 
 单独编译 Android 用 `-Platform arm64-v8a` 或 `-Platform x86_64`。仅打包桌面端用 `./client/package.ps1 -WindowsOnly`。原生库已经与源码一致时可加 `-SkipBuild`。
 

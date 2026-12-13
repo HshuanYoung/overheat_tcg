@@ -3,6 +3,7 @@ extends Node3D
 const UI := preload("res://duel_theme.gd")
 const Board := preload("res://duel_board.gd")
 const Panels := preload("res://duel_panels.gd")
+const FullLobby := preload("res://full_lobby.gd")
 const Training := preload("res://table.tscn")
 const DECKS := {
 	"offline": {"title":"黄蓝绿", "hint":"熟悉出牌、菲晶支付与联军进攻", "cover":["103090076","105120265","104010219"]},
@@ -22,6 +23,9 @@ var save_error := ""
 var home: Control
 var board := Board.new()
 var panels := Panels.new()
+var full := FullLobby.new()
+var playing_full := false
+var thinking := false
 var training: Node3D
 @onready var hud: CanvasLayer = $HUD
 
@@ -29,12 +33,17 @@ func _ready() -> void:
 	UI.fonts()
 	home = UI.layer(hud)
 	hud.add_child(board)
+	hud.add_child(full)
 	hud.add_child(panels)
 	board.command.connect(_submit)
 	board.page_requested.connect(_page)
 	board.inspect.connect(panels.inspect)
 	board.pile.connect(panels.pile)
 	panels.request.connect(_page)
+	full.battle.connect(_enter_full)
+	full.leave.connect(_close_full)
+	full.problem.connect(panels.problem)
+	full.details.connect(panels.inspect)
 	if not ClassDB.class_exists("OverheatSession"):
 		UI.text(home, "未能加载对战内核，请检查安装包。", UI.SCREEN, 32, UI.RED, true, true)
 		push_error("Missing OverheatSession extension")
@@ -100,16 +109,20 @@ func _load_deck(key: String) -> void:
 
 func _save() -> void:
 	save_error = ""
-	var path := checkpoint(deck)
+	var path := checkpoint("full" if playing_full else deck)
 	if state.done:
 		if FileAccess.file_exists(path) and DirAccess.remove_absolute(path) != OK:
 			save_error = "旧存档清理失败。请检查应用存储空间。"
 		return
 	# Only persist the core's confirmed actions, never a partially selected hand.
+	var snapshot: String = full.snapshot() if playing_full else session.save()
+	if not snapshot:
+		save_error = "未能生成存档。请重试。"
+		return
 	var temp := path + ".tmp"
 	var file := FileAccess.open(temp, FileAccess.WRITE)
 	if file:
-		var written := file.store_string(session.save())
+		var written := file.store_string(snapshot)
 		file.flush()
 		var ok := written and file.get_error() == OK
 		file.close()
@@ -118,6 +131,15 @@ func _save() -> void:
 	save_error = "未能保存进度，请检查应用存储空间。"
 
 func _home() -> void:
+	if playing_full:
+		if save_error and not state.done:
+			_save()
+			if save_error:
+				panels.problem(save_error)
+				return
+		playing_full = false
+		_load_deck(deck)
+		return
 	panels.dismiss()
 	board.hide()
 	home.show()
@@ -151,10 +173,40 @@ func _home() -> void:
 		UI.button(home, "开始对局", Rect2(99,558,570,90), _new_game, UI.GOLD, 32)
 	UI.button(home, "战术演练", Rect2(99,670,278,70), _practice, Color.TRANSPARENT, 25)
 	UI.button(home, "玩法说明", Rect2(391,670,278,70), _page.bind("rules"), Color.TRANSPARENT, 25)
+	var access := "全卡对战    /    导入牌组 · 单卡试用"
+	if FileAccess.file_exists(checkpoint("full")):
+		access = "全卡对战    /    继续上局 · 查看图鉴"
+	UI.button(home,access,Rect2(99,758,570,68),_open_full,Color("a8cfff"),24)
 	var note := save_error if save_error else "各预组独立存档，绿点表示可继续对局"
-	UI.text(home, note, Rect2(101,766,626,54), 20, UI.RED if save_error else UI.PALE)
+	UI.text(home, note, Rect2(101,832,626,54), 20, UI.RED if save_error else UI.PALE)
 	if FileAccess.file_exists("res://NOTICES.txt"):
 		UI.button(home, "第三方许可", Rect2(1374,794,163,61), panels.notices, Color.TRANSPARENT, 19)
+
+func _open_full() -> void:
+	if save_error and state and not state.done:
+		_save()
+		if save_error:
+			panels.problem(save_error)
+			return
+	full.open(checkpoint("full"),session.share_code("offline-plain"))
+	if full.visible:
+		home.hide()
+		$Arena.set_lobby(false)
+
+func _close_full() -> void:
+	full.hide()
+	_home()
+
+func _enter_full(view: Dictionary) -> void:
+	playing_full = true
+	state = view
+	catalog = full.decklist
+	board.faces = full.cards
+	panels.faces = full.cards
+	panels.share_code = full.engine.encode_code(PackedStringArray(full.current.deck))
+	board.deck_title = "单卡试用" if full.current.get("practice","") else "全卡对战"
+	_save()
+	_resume()
 
 func _choose(value: String) -> void:
 	order = value
@@ -187,12 +239,27 @@ func _resume(previous: Dictionary = {}) -> void:
 		panels.problem(save_error)
 
 func _submit(ids: Array) -> void:
-	var encoded := PackedInt64Array()
-	for id in ids:
-		encoded.append(int(id))
-	var result: Variant = JSON.parse_string(session.apply(int(state.revision), encoded))
+	if thinking:
+		return
+	var result: Variant
+	if playing_full:
+		thinking = true
+		var shield := UI.layer(hud)
+		shield.mouse_filter = Control.MOUSE_FILTER_STOP
+		var notice := UI.panel(shield,Rect2(1247,707,326,165),UI.INK,UI.GREEN)
+		UI.text(notice,"正在结算…",Rect2(12,30,302,100),26,UI.GREEN,true,true)
+		notice.modulate.a = 0.0
+		var tween := notice.create_tween()
+		tween.tween_interval(.16)
+		tween.tween_property(notice,"modulate:a",1.0,.1)
+		result = await full.act(int(state.revision),ids)
+		shield.hide()
+		shield.queue_free()
+		thinking = false
+	else:
+		result = JSON.parse_string(session.apply(int(state.revision),PackedInt64Array(ids)))
 	if not result is Dictionary or not result.has("players"):
-		panels.problem("内核未返回有效局面。请重新打开对局。")
+		panels.problem(str(result.error) if result is Dictionary and result.get("error","") else "内核未返回有效局面。请重新打开对局。")
 		return
 	var previous := state
 	state = result
@@ -201,18 +268,21 @@ func _submit(ids: Array) -> void:
 	_resume(previous)
 
 func _page(page: String) -> void:
+	if thinking:
+		return
 	match page:
 		"auto":
 			if not state.done:
 				_submit(state.suggested)
 		"rules": panels.rules()
+		"prompt": panels.instructions(str(state.prompt))
 		"history": panels.history(state.events)
 		"catalog":
 			if catalog.is_empty():
 				panels.problem("牌表未能读取，请检查对战内核版本。")
 			else:
 				var previous := _page.bind("menu") if panels.visible else Callable()
-				panels.catalog(DECKS[deck].title, catalog, previous)
+				panels.catalog(board.deck_title, catalog, previous)
 		"menu": panels.menu(quiet)
 		"practice": _practice()
 		"motion":
@@ -223,7 +293,11 @@ func _page(page: String) -> void:
 		"surrender": panels.confirm()
 		"concede": _submit([9999])
 		"home": _home()
-		"again": _new_game()
+		"again":
+			if playing_full:
+				full.start(full.current)
+			else:
+				_new_game()
 
 func _practice() -> void:
 	panels.dismiss()
@@ -243,10 +317,14 @@ func _return() -> void:
 	hud.show()
 
 func _back() -> void:
+	if thinking:
+		return
 	if training:
 		_return()
 	elif panels.visible:
 		panels.back()
+	elif full.visible:
+		_close_full()
 	elif board.visible:
 		_page("menu")
 	elif OS.has_feature("android"):

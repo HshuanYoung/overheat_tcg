@@ -31,6 +31,7 @@ func _run() -> void:
 	game.panels.write_clipboard = func(code: String) -> bool:
 		copied = code
 		return true
+	game.full.read_clipboard = func(): return copied
 	root.add_child(game)
 	await create_timer(.28).timeout
 	var size := DisplayServer.window_get_size()
@@ -77,7 +78,34 @@ func _run() -> void:
 		_check(game.panels.visible, "menu")
 		await _click(789,245)
 		_check(not game.panels.visible, "continue")
-	for path in [game.checkpoint(game.deck), game.slot + ".json"]:
+		await _click(83,35)
+		await _click(803,635)
+		_check(game.home.visible,"back to home")
+		var preset_view: String = game.session.view()
+		await _click(386,794)
+		_check(game.full.visible and game.full.cards.size()==650,"open full library")
+		await _click(609,833)
+		_check(game.full.page==1,"page through library")
+		await _click(1320,700)
+		_check(game.panels.visible,"open printing")
+		await _click(1295,96)
+		await _click(706,39)
+		await _click(845,137)
+		_check(game.full.imported.size()==50 and game.full.code==copied, "import last copied preset")
+		await _click(1330,822)
+		_check(game.playing_full and game.state.step=="mulligan","start shared deck")
+		await _click(1402,825)
+		while game.thinking:
+			await process_frame
+		_check(game.state.step!="mulligan" and not game.state.error,"confirm opening")
+		await _click(83,35)
+		await _click(803,635)
+		_check(game.home.visible and game.session.view()==preset_view,"preset unchanged after full game")
+		await _click(386,794)
+		await _click(925,39)
+		_check(game.playing_full and game.state.step!="mulligan","resume shared deck")
+		print("FULL POINTER library, inspect, import, start, resume and legacy save")
+	for path in [game.checkpoint(game.deck),game.checkpoint("full"),game.slot+".json"]:
 		if FileAccess.file_exists(path):
 			DirAccess.remove_absolute(path)
 	print("POINTER ", "failed" if failed else "passed")

@@ -4,6 +4,24 @@ const UI := preload("res://duel_theme.gd")
 const Board := preload("res://duel_board.gd")
 const Piece := preload("res://duel_piece.gd")
 const CATALOG_PAGE := 6
+# Full games use the Web winReason codes (BattleField.tsx) and card-specific
+# outcomes. Preset games already supply localized, more detailed sentences.
+const WIN_REASONS := {
+	"DECK_OUT_DRAW": "{loser}在抽牌阶段牌库已空",
+	"DECK_OUT_DRAW_EFFECT": "{loser}因效果抽牌时牌库已空",
+	"DECK_OUT_DAMAGE": "{loser}受到伤害时牌库不足",
+	"DECK_OUT_BATTLE_DAMAGE": "{loser}受到战斗伤害时牌库不足",
+	"DECK_OUT_EFFECT_DAMAGE": "{loser}受到效果伤害时牌库不足",
+	"DECK_OUT_DECK_MOVE": "{loser}从牌库移动卡牌时牌库不足",
+	"DECK_OUT_COST": "{loser}支付费用时牌库不足",
+	"EROSION_BACK_FULL": "{loser}的背面侵蚀达到 10 张",
+	"SURRENDER": "{loser}认输",
+	"TIMEOUT_LOSS": "{loser}操作超时",
+	"CARD_EFFECT_SPECIAL_WIN": "{winner}因卡牌效果获得特殊胜利",
+	"KATHERINE_BACKLASH": "{loser}未能用「凯萨琳」的效果击败对手，因而败北",
+	"BT06_R01_SPECIAL_WIN": "{winner}因「迪凯」的效果获得特殊胜利",
+	"BT08_B09_WEALTH_SPECIAL_WIN": "{winner}的财富达到 15 以上，触发「财富的马车」获胜",
+}
 const RULES := """初次对战
 可先用黄蓝绿预组。换牌后选择带亮框的手牌，确认出牌并支付费用。若没有合适的行动，可以结束回合。在菜单里查看本局牌表，或点「代打一步」让电脑执行当前选择。
 
@@ -23,7 +41,13 @@ const RULES := """初次对战
 五色集结中部分单位有额外的场上颜色要求。银乐共鸣预组中，主要阶段点带「能力」标记的场上单位可发动能力。若需要墓地目标，从底部候选区选取。点双方的墓地与放逐按钮可查对应区域。
 
 五彩应援与战斗能力
-应援单位可以弃 1 张手牌，获得额外颜色和本回合的力量、伤害加成。彩色圆点表示当前颜色。攻击阶段可通过战斗能力按钮选单位，对抗时按提示选场上单位或手牌。弃牌费用只能从自己的手牌中选择。点右侧卡图查看原色、当前数值和增益。
+应援单位可以弃 1 张手牌，获得额外颜色和本回合的力量、伤害加成。彩色圆点表示当前颜色。攻击阶段可点「单位能力」选单位，对抗时按提示选场上单位或手牌。弃牌费用只能从自己的手牌中选择。点右侧卡图查看原色、当前数值和增益。
+
+全卡对战
+从首页进入图鉴，搜索卡名、编号或效果。单卡试用固定把选中的卡放进起手，仍需满足费用、颜色和发动时机。也可在「导入牌组」粘贴网页分享码进行随机起手的对战。导入与单卡试用共用一个独立存档。
+
+效果与选择
+底部列出当前可以打出的牌、发动的能力或选择的对象。同一张卡的不同能力会分开显示，角标表示选择顺序。可翻页继续选择。点左侧「手牌」查看自己的全部手牌，有道具时点「道具」查看。对抗时可在顶部查看待结算的卡牌。
 
 查看与操作
 牌面下方数字依次是力量与伤害。点卡牌后，再点右侧预览可查看完整牌面。点已选卡牌可取消。点侵蚀或墓地可查看对应卡牌。代打一步会直接执行当前一步，动作无法撤回。"""
@@ -83,14 +107,20 @@ func problem(description: String) -> void:
 func outcome(state: Dictionary) -> void:
 	_open(Rect2(409,151,782,598), "", request.emit.bind("home"))
 	var won := int(state.winner) == 0
+	var reason := str(state.reason)
+	if state.scenario == "full":
+		reason = str(WIN_REASONS.get(reason, "本局已结束，详情请查看行动记录")).format({
+			"winner": "我方" if won else "对方",
+			"loser": "对方" if won else "我方",
+		})
 	UI.text(self, "第 %d 回合     /     对局结束" % int(state.turn), Rect2(410,205,780,57), 24, UI.PALE, false, true)
 	UI.text(self, "胜 利" if won else "败 北", Rect2(410,257,780,147), 86, UI.GOLD if won else UI.RED, true, true)
-	UI.text(self, state.reason, Rect2(450,406,700,70), 29, UI.ICE, false, true)
+	UI.text(self, reason, Rect2(450,406,700,70), 29, UI.ICE, false, true)
 	UI.button(self, "再来一局", Rect2(482,509,636,86), request.emit.bind("again"), UI.GOLD, 30)
 	UI.button(self, "行动记录", Rect2(482,619,301,74), history.bind(state.events, outcome.bind(state)), Color.TRANSPARENT, 25)
 	UI.button(self, "返回首页", Rect2(817,619,301,74), request.emit.bind("home"), Color.TRANSPARENT, 25)
 
-func _copy(words: String, rect: Rect2, points: int, paging := false) -> void:
+func _copy(words: String, rect: Rect2, points: int, paging := false, compact := false) -> void:
 	var copy := RichTextLabel.new()
 	copy.text = words
 	copy.add_theme_font_override("normal_font", UI.body)
@@ -98,7 +128,12 @@ func _copy(words: String, rect: Rect2, points: int, paging := false) -> void:
 	copy.add_theme_color_override("default_color", UI.ICE)
 	copy.add_theme_constant_override("line_separation", 8)
 	copy.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	if paging:
+	if compact:
+		rect.size.x -= 85
+		var center := rect.get_center().y
+		UI.button(self,"上翻",Rect2(rect.end.x+9,center-69,76,58),_scroll.bind(copy,-1), Color.TRANSPARENT,18)
+		UI.button(self,"下翻",Rect2(rect.end.x+9,center+9,76,58),_scroll.bind(copy,1), Color.TRANSPARENT,18)
+	elif paging:
 		rect.size.x -= 144
 		UI.button(self, "上翻", Rect2(1220,383,118,77), _scroll.bind(copy, -1), Color.TRANSPARENT, 22)
 		UI.button(self, "下翻", Rect2(1220,483,118,77), _scroll.bind(copy, 1), Color.TRANSPARENT, 22)
@@ -111,6 +146,10 @@ func _scroll(copy: RichTextLabel, direction: int) -> void:
 func rules() -> void:
 	_open(Rect2(209,60,1182,780), "玩法说明")
 	_copy(RULES, Rect2(259,185,1082,601), 25, true)
+
+func instructions(words: String) -> void:
+	_open(Rect2(209,60,1182,780), "操作提示")
+	_copy(words,Rect2(259,185,1082,601),25,true)
 
 func history(events: Array, previous := Callable()) -> void:
 	_open(Rect2(209,60,1182,780), "行动记录    /    最近 %d 条" % events.size(), previous)
@@ -164,7 +203,7 @@ func catalog(title: String, cards: Array, previous := Callable(), index := 0) ->
 		var previous_page := catalog.bind(title, cards, previous, index)
 		var entry := UI.button(self, "", box, inspect.bind(card, previous_page))
 		entry.set_meta("face", card.ref)
-		var face := UI.art(card.ref)
+		var face := UI.face(card)
 		var color: Color = Piece.TONES.get(card.color, UI.ICE)
 		if face:
 			UI.picture(entry, face, Rect2(14,10,121,167))
@@ -175,7 +214,7 @@ func catalog(title: String, cards: Array, previous := Callable(), index := 0) ->
 		if card.type == "UNIT":
 			line += "     力量 %d     伤害 %d" % [int(card.power), int(card.damage)]
 		else:
-			line += "     故事"
+			line += "     道具" if card.type == "ITEM" else "     故事"
 		UI.text(entry, line, Rect2(169,60,497,38), 21, color, true)
 		var words := str(card.desc)
 		if words.length() > 48:
@@ -208,21 +247,23 @@ func _copy_share(code: String, status: Label) -> void:
 
 func inspect(card: Dictionary, previous := Callable()) -> void:
 	var heading := ""
-	if card.has("copies"):
+	if card.get("zone") == "library":
+		heading = "全卡图鉴    /    " + str(card.uniqueId)
+	elif card.has("copies"):
 		heading = "预组牌面    /    收录 %d 张" % int(card.copies)
 	else:
 		heading = "我方" if int(card.owner) == 0 else "对方"
-		heading += "    /    %s    #%d" % [Board.ZONES.get(card.zone, "卡牌"), int(card.id)]
+		heading += "    /    %s    #%d" % [Board.zone_name(card), int(card.get("cardId",card.id))]
 		if card.zone == "exile" and card.get("exiled_by", 0):
 			heading += "    /    放逐来源 #%d" % int(card.exiled_by)
 	_open(Rect2(202,38,1196,824), heading, previous)
-	var face := UI.art(card.ref)
+	var face := UI.face(card)
 	if face:
 		UI.picture(self, face, Rect2(242,149,479,674))
 	else:
 		UI.text(self, card.name, Rect2(258,160,453,629), 52, UI.GOLD, true, true)
 	UI.text(self, card.name, Rect2(779,164,555,116), 38, UI.ICE, true)
-	var kind := "单位" if card.type == "UNIT" else "故事"
+	var kind: String = Board.TYPES.get(card.type, "选项")
 	var multicolor: bool = card.get("zone") == "unit" and card.get("colors", []).size() > 1
 	var info := "%s  /  %s%s色  /  费用 %d" % [kind, "原色 " if multicolor else "", Board.COLORS.get(card.color, "无"), int(card.cost)]
 	if card.feijing:
@@ -240,13 +281,20 @@ func inspect(card: Dictionary, previous := Callable()) -> void:
 		if multicolor:
 			UI.text(self, "当前颜色    " + Board.color_names(card), Rect2(780,cursor,553,46), 23, UI.GREEN)
 			cursor += 46
-		var bonus := Piece.bonus(card, faces.get(card.ref, {}))
+		var bonus := Piece.bonus(card, faces.get(card.get("uniqueId", card.ref), {}))
 		if bonus:
-			UI.text(self, "本回合    " + bonus, Rect2(780,cursor,553,46), 23, UI.GREEN, true)
+			UI.text(self, ("当前    " if card.has("uniqueId") else "本回合    ") + bonus, Rect2(780,cursor,553,46), 23, UI.GREEN, true)
 			cursor += 46
 		if card.get("blocked", false):
 			UI.text(self, "本回合不能防御", Rect2(780,cursor,553,46), 23, UI.RED, true)
 			cursor += 46
 	cursor += 26
-	_copy(card.desc if card.desc else "无额外效果", Rect2(780,cursor,552,738-cursor), 24)
-	UI.text(self, card.ref, Rect2(780,751,532,51), 19, UI.PALE)
+	var desc := str(card.desc) if card.desc else "无额外效果"
+	var needs := Board.requirements(card)
+	if needs:
+		desc = needs + "\n" + desc
+	_copy(desc, Rect2(780,cursor,552,738-cursor), 24, false, desc.length()>90 or desc.count("\n")>=4)
+	var identity := str(card.get("uniqueId", card.ref))
+	if card.get("faction", ""):
+		identity += "   /   " + str(card.faction)
+	UI.text(self, identity, Rect2(780,751,532,51), 19, UI.PALE)

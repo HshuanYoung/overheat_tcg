@@ -45,13 +45,25 @@ static func fonts(force_bundled := false) -> void:
 
 static func art(ref: String) -> Texture2D:
 	var base := ref.left(9)
+	if not base.is_valid_int() or base.length() != 9:
+		return null
+	if ref.get_slice(":", 1) == "PR":
+		if ResourceLoader.exists("res://art/PR/" + base + ".jpg") or ResourceLoader.exists("res://art/PR/" + base + ".png"):
+			base = "PR/" + base
 	if not cache.has(base):
 		for ext in [".png", ".jpg", ".webp"]:
 			var path: String = "res://art/" + base + ext
 			if ResourceLoader.exists(path):
+				# Visible textures are held by their nodes. Bound the warm set when
+				# paging through all printings on devices with limited memory.
+				if cache.size() >= 32:
+					cache.erase(cache.keys()[0])
 				cache[base] = load(path)
 				break
 	return cache.get(base)
+
+static func face(card: Dictionary) -> Texture2D:
+	return art(card.get("uniqueId", card.get("ref", "")))
 
 static func clear(parent: Node) -> void:
 	for child in parent.get_children():

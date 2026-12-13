@@ -1,24 +1,23 @@
-# Copy the P1 exercises, P2 starter and P3 fixtures from the original pack.
+# Copy just the playable printings. A second rarity uses a separate PR image
+# while an adjusted printing shares its original face.
 param(
     [string]$Archive = (Join-Path $PSScriptRoot '../pics.tar.gz'),
     [string]$Assets = (Join-Path $PSScriptRoot '../assets.tar.gz')
 )
 $ErrorActionPreference = 'Stop'
-$ids = @(
-    '103000080','103000081','103000083','103000137','103000138','103000189',
-    '103000274','103000333','103000420','103090074','103090253','103090076',
-    '103000334','103090329','203000096','102050090','105110110','104030307',
-    '304020009','304030075','105000116',
-    # P2 also reuses 103090076 and 103090253 above.
-    '105110348','105110224','105110226','105120264','105120265','205110041',
-    '104020067','104010219','104020250','104020251','103000215',
-    # Remaining P3 A units.
-    '101130231','101130233','102000245','102050240','102050356','104000263',
-    # Resonance reuses 103000081 above. Pursuit uses the original U face.
-    '103090422','103090327','104000175','102000092','102050144','102050085','103000493',
-    # Five-color support also reuses five plain units and Escape.
-    '101000280','102000278','105000324','102000277','102050086','104020121','102000483'
-)
+$printings = foreach ($line in Get-Content -LiteralPath (Join-Path $PSScriptRoot '../native/src/printings.hpp')) {
+    if ($line -match '^\s*\{"(\d{9}):([A-Z]+)(:adjusted)?"') {
+        [PSCustomObject]@{ Id=$Matches[1]; Rarity=$Matches[2]; Adjusted=[bool]$Matches[3] }
+    }
+}
+$ids = foreach ($group in $printings | Where-Object { !$_.Adjusted } | Group-Object Id) {
+    $group.Name
+    if ($group.Count -gt 1) {
+        if ($group.Count -ne 2 -or 'PR' -notin $group.Group.Rarity) { throw "Unexpected printings for $($group.Name)" }
+        "PR/$($group.Name)"
+    }
+}
+if ($printings.Count -ne 650 -or $ids.Count -ne 649) { throw 'Check the P3 printing list and image mapping' }
 $destination = Join-Path $PSScriptRoot '../client/godot/art'
 $files = $ids | ForEach-Object { "pics/$_.jpg" }
 if ((Get-FileHash -LiteralPath $Archive -Algorithm SHA256).Hash -ne '392e451b6dfabe21babd5aaba63d733229c3002e22f75d9aea01c0cb127c498b') {
@@ -42,4 +41,4 @@ foreach ($id in $ids) {
         throw "Unexpected image format $id"
     }
 }
-Write-Output "Verified $($ids.Count) P1/P2/P3 card faces."
+Write-Output "Verified $($ids.Count) card faces for $($printings.Count) playable printings."

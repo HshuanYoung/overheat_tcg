@@ -30,7 +30,7 @@ static func bonus(info: Dictionary, printed: Dictionary) -> String:
 func setup(info: Dictionary, box: Rect2, can_select: bool, combat: String, hand: bool, printed: Dictionary = {}) -> void:
 	card = info
 	boost = bonus(info, printed)
-	texture = UI.art(card.ref)
+	texture = UI.face(card)
 	legal = can_select
 	in_hand = hand
 	role = combat
@@ -41,6 +41,8 @@ func setup(info: Dictionary, box: Rect2, can_select: bool, combat: String, hand:
 	shown_name = str(card.name)
 	if "「" in shown_name:
 		shown_name = shown_name.get_slice("「", 1).trim_suffix("」")
+		if shown_name.length()>12:
+			shown_name = str(card.name).get_slice("「",0)
 	flat = true
 	mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
@@ -132,7 +134,7 @@ func _draw() -> void:
 		draw_line(Vector2(92, 162), Vector2(92, 181), UI.LINE, 2)
 		draw_string(UI.bold, Vector2(94, 179), str(int(card.damage)), HORIZONTAL_ALIGNMENT_CENTER, 43, 22, UI.GOLD)
 	else:
-		draw_string(UI.bold, Vector2(0, 179), "故事", HORIZONTAL_ALIGNMENT_CENTER, 144, 20, tone)
+		draw_string(UI.bold, Vector2(0, 179), "道具" if card.type == "ITEM" else "故事", HORIZONTAL_ALIGNMENT_CENTER, 144, 20, tone)
 	if marked:
 		draw_circle(Vector2(125, 19), 22, UI.DEEP)
 		draw_circle(Vector2(125, 19), 19, UI.GOLD)

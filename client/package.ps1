@@ -13,14 +13,22 @@ $tools = "$root\build\p1-godot"
 $game = "$PSScriptRoot\godot"
 $editor = "$tools\standalone\Godot_v4.5.1-stable_win64_console.exe"
 $settings = "$tools\standalone\editor_data\editor_settings-4.5.tres"
-$out = "$tools\out-p3b"
-$reports = "$root\reports\P3-support"
+$out = "$tools\out-p3full"
+$reports = "$root\reports\P3-full"
 $utf8 = [Text.UTF8Encoding]::new($false)
 if (-not (Test-Path "$tools\standalone\_sc_")) { throw 'Use a self-contained editor only' }
 if (-not $SkipBuild) {
     $platform = if ($WindowsOnly) { 'win64' } else { 'all' }
     & "$PSScriptRoot\build.ps1" -Platform $platform -Sdk $Sdk -NdkVersion $NdkVersion -LlvmBin $LlvmBin
 }
+$targets = if ($WindowsOnly) { 'win64' } else { 'win64','arm64-v8a','x86_64' }
+$hashes = foreach ($target in $targets) {
+    $version = Get-Content -LiteralPath "$tools\build-$target\core\full\pack.inc" -Tail 1
+    if ($version -notmatch 'PACK_VERSION=.*?([a-f0-9]{64})') { throw "Missing rule pack for $target" }
+    $Matches[1]
+}
+if (@($hashes | Select-Object -Unique).Count -ne 1) { throw 'Rule pack versions differ. Rebuild all client platforms.' }
+Write-Output ("Full-library rules " + @($hashes)[0])
 
 function Invoke-TrainingEditor([string]$stage, [string[]]$editorArgs) {
     $log = "$tools\$stage.log"
@@ -76,21 +84,33 @@ try {
     if ((Select-String -Path "$tools\verify.log" -Pattern 'GDExtension .* step=done').Count -ne 5) {
         throw 'Missing scenario completions'
     }
-    foreach ($stage in 'verify-p3b', 'verify-p3b-bundled') {
+    foreach ($stage in 'verify-p3full', 'verify-p3full-bundled') {
         $verifyArgs = @('--script', 'res://verify_duel.gd', '--quit-after', '3000')
-        if ($stage -eq 'verify-p3b-bundled') { $verifyArgs += @('--', '--bundled') }
+        if ($stage -eq 'verify-p3full-bundled') { $verifyArgs += @('--', '--bundled') }
         Invoke-TrainingEditor $stage $verifyArgs
         if (-not (Select-String -Path "$tools\$stage.log" -Pattern 'OFFLINE UI passed' -Quiet)) {
             throw "Offline UI checks incomplete. See $tools\$stage.log"
         }
     }
+    $fullTest = [IO.Path]::GetFullPath("$PSScriptRoot\verify_full.gd")
+    Invoke-TrainingEditor 'verify-full' @('--script',$fullTest,'--quit-after','20000')
+    if (-not (Select-String -Path "$tools\verify-full.log" -Pattern 'FULL UI passed' -Quiet)) {
+        throw "Full-library UI checks incomplete. See $tools\verify-full.log"
+    }
     if ($Capture) {
         $editorArgs = @('--path', ('"' + $game + '"'), '--windowed', '--resolution', '1280x720',
             '--position', '-2600,20', '--script', 'res://verify_duel.gd', '--quit-after', '6000', '--', '--capture')
-        $process = Start-Process -FilePath $editor -WindowStyle Hidden -ArgumentList $editorArgs -Wait -PassThru -RedirectStandardOutput "$tools\capture-p3b.log" -RedirectStandardError "$tools\capture-p3b.err"
-        if ($process.ExitCode -or (Select-String -Path "$tools\capture-p3b.err" -Pattern 'ERROR:|FAIL:' -Quiet) -or
-            -not (Select-String -Path "$tools\capture-p3b.log" -Pattern 'OFFLINE UI passed' -Quiet)) {
-            throw "Graphical checks failed. See $tools\capture-p3b.err"
+        $process = Start-Process -FilePath $editor -WindowStyle Hidden -ArgumentList $editorArgs -Wait -PassThru -RedirectStandardOutput "$tools\capture-p3full.log" -RedirectStandardError "$tools\capture-p3full.err"
+        if ($process.ExitCode -or (Select-String -Path "$tools\capture-p3full.err" -Pattern 'ERROR:|FAIL:' -Quiet) -or
+            -not (Select-String -Path "$tools\capture-p3full.log" -Pattern 'OFFLINE UI passed' -Quiet)) {
+            throw "Graphical checks failed. See $tools\capture-p3full.err"
+        }
+        $editorArgs = @('--path', ('"' + $game + '"'), '--windowed', '--resolution', '1280x720',
+            '--position', '-2600,20', '--script', ('"' + $fullTest + '"'), '--quit-after', '20000', '--', '--capture', '--bundled')
+        $process = Start-Process -FilePath $editor -WindowStyle Hidden -ArgumentList $editorArgs -Wait -PassThru -RedirectStandardOutput "$tools\capture-full.log" -RedirectStandardError "$tools\capture-full.err"
+        if ($process.ExitCode -or (Select-String -Path "$tools\capture-full.err" -Pattern 'ERROR:|FAIL:' -Quiet) -or
+            -not (Select-String -Path "$tools\capture-full.log" -Pattern 'FULL UI passed' -Quiet)) {
+            throw "Full library graphical checks failed. See $tools\capture-full.err"
         }
     }
     Invoke-TrainingEditor 'export-windows' @('--export-release', 'Windows', "$out\Windows\Overheat.exe")
@@ -100,12 +120,12 @@ try {
     }
     Copy-Item -LiteralPath "$game\NOTICES.txt" -Destination "$out\Windows\NOTICES.txt"
     $files = 'Overheat.exe', 'liboverheat.dll', 'NOTICES.txt' | ForEach-Object { "$out\Windows\$_" }
-    Compress-Archive -LiteralPath $files -DestinationPath "$reports\Overheat-P3b-Windows.zip" -Force
-    Get-FileHash -Algorithm SHA256 -LiteralPath "$reports\Overheat-P3b-Windows.zip"
+    Compress-Archive -LiteralPath $files -DestinationPath "$reports\Overheat-P3full-Windows.zip" -Force
+    Get-FileHash -Algorithm SHA256 -LiteralPath "$reports\Overheat-P3full-Windows.zip"
     if (-not $WindowsOnly) {
         Invoke-TrainingEditor 'export-android' @('--export-debug', 'Android', "$out\Overheat.apk")
-        Copy-Item -LiteralPath "$out\Overheat.apk" -Destination "$reports\Overheat-P3b-Android.apk"
-        Get-FileHash -Algorithm SHA256 -LiteralPath "$reports\Overheat-P3b-Android.apk"
+        Copy-Item -LiteralPath "$out\Overheat.apk" -Destination "$reports\Overheat-P3full-Android.apk"
+        Get-FileHash -Algorithm SHA256 -LiteralPath "$reports\Overheat-P3full-Android.apk"
     }
 } finally {
     foreach ($key in $previous.Keys) {

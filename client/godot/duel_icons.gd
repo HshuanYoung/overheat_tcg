@@ -223,23 +223,21 @@ class IconGlyph extends Control:
 					tip + Vector2(r * 0.44, r * 0.06),
 				]), color, stroke * 1.15, true)
 			"collapse":
-				var r := radius * 0.78
-				for dy in [-0.28, 0.28]:
-					var y: float = dy * r
-					canvas.draw_polyline(PackedVector2Array([
-						center + Vector2(-r * 0.68, y - r * 0.32),
-						center + Vector2(0, y + r * 0.28),
-						center + Vector2(r * 0.68, y - r * 0.32),
-					]), color, stroke * 1.2, true)
+				var r := radius * 0.84
+				canvas.draw_line(center + Vector2(0, -r * 0.78), center + Vector2(0, r * 0.62), color, stroke * 1.35, true)
+				canvas.draw_polyline(PackedVector2Array([
+					center + Vector2(-r * 0.66, r * 0.04),
+					center + Vector2(0, r * 0.74),
+					center + Vector2(r * 0.66, r * 0.04),
+				]), color, stroke * 1.35, true)
 			"expand":
-				var r := radius * 0.78
-				for dy in [-0.28, 0.28]:
-					var y: float = dy * r
-					canvas.draw_polyline(PackedVector2Array([
-						center + Vector2(-r * 0.68, y + r * 0.28),
-						center + Vector2(0, y - r * 0.32),
-						center + Vector2(r * 0.68, y + r * 0.28),
-					]), color, stroke * 1.2, true)
+				var r := radius * 0.84
+				canvas.draw_line(center + Vector2(0, r * 0.78), center + Vector2(0, -r * 0.62), color, stroke * 1.35, true)
+				canvas.draw_polyline(PackedVector2Array([
+					center + Vector2(-r * 0.66, -r * 0.04),
+					center + Vector2(0, -r * 0.74),
+					center + Vector2(r * 0.66, -r * 0.04),
+				]), color, stroke * 1.35, true)
 			"info":
 				var r := radius * 0.86
 				canvas.draw_arc(center, r, 0.0, TAU, 28, color, stroke, true)
@@ -306,6 +304,52 @@ class IconGlyph extends Control:
 				canvas.draw_colored_polygon(pts, Color(color, 0.24))
 				pts.append(pts[0])
 				canvas.draw_polyline(pts, color, stroke, true)
+			"unit":
+				var r := radius * 0.88
+				var pts := PackedVector2Array([
+					center + Vector2(-r * 0.62, -r * 0.82),
+					center + Vector2(r * 0.62, -r * 0.82),
+					center + Vector2(r * 0.62, r * 0.22),
+					center + Vector2(0, r * 0.84),
+					center + Vector2(-r * 0.62, r * 0.22),
+				])
+				canvas.draw_colored_polygon(pts, Color(color, 0.22))
+				pts.append(pts[0])
+				canvas.draw_polyline(pts, color, stroke, true)
+				canvas.draw_line(center + Vector2(-r * 0.34, r * 0.24), center + Vector2(r * 0.34, -r * 0.44), accent, stroke, true)
+			"erosion":
+				var r := radius * 0.88
+				var sun := PackedVector2Array([
+					center + Vector2(0, -r * 0.90),
+					center + Vector2(r * 0.26, -r * 0.26),
+					center + Vector2(r * 0.90, 0),
+					center + Vector2(r * 0.26, r * 0.26),
+					center + Vector2(0, r * 0.90),
+					center + Vector2(-r * 0.26, r * 0.26),
+					center + Vector2(-r * 0.90, 0),
+					center + Vector2(-r * 0.26, -r * 0.26),
+				])
+				canvas.draw_colored_polygon(sun, Color(color, 0.28))
+				sun.append(sun[0])
+				canvas.draw_polyline(sun, color, stroke, true)
+				canvas.draw_circle(center, r * 0.22, accent, true, -1, true)
+			"erosion_back":
+				var r := radius * 0.82
+				var rect := Rect2(center - Vector2(r * 0.62, r * 0.84), Vector2(r * 1.24, r * 1.68))
+				canvas.draw_rect(rect, Color(color, 0.20), true)
+				canvas.draw_rect(rect, color, false, stroke, true)
+				canvas.draw_line(rect.position + Vector2(r * 0.22, r * 0.26), rect.end - Vector2(r * 0.22, r * 0.26), accent, stroke * 1.1, true)
+			"play", "stack":
+				var r := radius * 0.86
+				var bolt := PackedVector2Array([
+					center + Vector2(0.18, -0.92) * r,
+					center + Vector2(-0.56, 0.12) * r,
+					center + Vector2(-0.04, 0.12) * r,
+					center + Vector2(-0.22, 0.92) * r,
+					center + Vector2(0.58, -0.10) * r,
+					center + Vector2(0.05, -0.10) * r,
+				])
+				canvas.draw_colored_polygon(bolt, color)
 
 static func icon_button(parent: Node, icon_name: String, box: Rect2, callback: Callable, tooltip: String,
 		accent := Color.TRANSPARENT, icon_radius := 11.0, pill := false, icon_color := Color.TRANSPARENT) -> Button:
@@ -360,3 +404,16 @@ static func draw_god_mark(canvas: CanvasItem, center: Vector2, radius := 11.0) -
 
 static func draw_icon(canvas: CanvasItem, kind: String, center: Vector2, radius: float, color: Color, secondary := Color.TRANSPARENT) -> void:
 	IconGlyph.render(canvas, kind, center, radius, color, secondary)
+
+static func zone_color(zone: String) -> Color:
+	match zone:
+		"deck": return UI.GOLD
+		"grave": return Color("c4b5fd")
+		"exile": return Color("93c5fd")
+		"item": return Color("5eead4")
+		"hand": return UI.ICE
+		"unit": return Color("86efac")
+		"erosion": return Color("fbbf24")
+		"back", "erosion_back": return Color("f87171")
+		"play", "stack": return Color("fde047")
+	return UI.PALE

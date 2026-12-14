@@ -14,7 +14,7 @@ static func key(owner: int, zone: String, slot: int) -> String:
 	if zone=="back":
 		zone="erosion"
 		slot+=10
-	if zone in ["deck","grave","exile","player"]:
+	if zone in ["deck","grave","exile","item","player"]:
 		slot=0
 	return "%d/%s/%d" % [owner,zone,slot]
 

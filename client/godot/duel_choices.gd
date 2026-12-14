@@ -5,6 +5,7 @@ extends Control
 const UI := preload("res://duel_theme.gd")
 const Icons := preload("res://duel_icons.gd")
 const EXPANDED := Rect2(236,658,1080,232)
+const MAX_WIDTH := 1064.0
 const COMPACT := Rect2(472,390,656,56)
 const PICK := Color("ffa044")
 const LEGAL := Color("f9c553")
@@ -55,6 +56,24 @@ class Candidate extends Button:
 				suppress=true
 				held=false
 				preview.emit()
+
+class SourceBadge extends Control:
+	var zone_key := ""
+	var owner_side := 0
+
+	func _init() -> void:
+		mouse_filter = MOUSE_FILTER_IGNORE
+
+	func _draw() -> void:
+		if zone_key.is_empty():
+			return
+		var r := minf(13.0, size.x * 0.145)
+		var c := Vector2(size.x * 0.5, size.y - r - 3.0)
+		draw_circle(c, r + 1.5, Color("040914e6"), true, -1, true)
+		draw_circle(c, r, Color("091322f2"), true, -1, true)
+		draw_arc(c, r, 0.0, TAU, 32, Color(UI.GREEN if owner_side == 0 else UI.RED, 0.86), 1.6, true)
+		var icon_name := "erosion_back" if zone_key == "back" else zone_key
+		Icons.draw_icon(self, icon_name, c, r * 0.64, Icons.zone_color(zone_key))
 
 var state: Dictionary
 var selected: Array
@@ -245,6 +264,41 @@ func _pill(parent: Control, title: String, box: Rect2, callback: Callable, accen
 		b.add_theme_stylebox_override(key,UI.style(bg,edge if key!="disabled" else UI.LINE,26))
 	return b
 
+func _is_text_choice() -> bool:
+	if state.step == "payment":
+		return false
+	var options: Array = state.get("options", [])
+	if options.is_empty():
+		return false
+	return options.all(func(c): return c.get("type") == "CHOICE" and not c.get("faceDown", false))
+
+func _compute_expanded_rect() -> Rect2:
+	if _reading:
+		var rw := 720.0
+		var rh := 260.0
+		return Rect2(roundf((1600.0 - rw) * 0.5), 890.0 - rh, rw, rh)
+	var options: Array = state.get("options", [])
+	var n := options.size()
+	var buttons: Array = state.get("buttons", [])
+	if state.step == "payment":
+		var cards_w := 180.0 if n == 0 else n * 112.0 + 16.0
+		var pw := clampf(236.0 + cards_w + 116.0 + 24.0, 520.0, MAX_WIDTH)
+		return Rect2(roundf((1600.0 - pw) * 0.5), 658.0, pw, 232.0)
+	if _is_text_choice():
+		var max_txt := 0.0
+		for opt in options:
+			var label := str(opt.get("name", "选择"))
+			max_txt = maxf(max_txt, UI.bold.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, 21).x)
+		var title_w := UI.bold.get_string_size(_title(), HORIZONTAL_ALIGNMENT_LEFT, -1, 23).x + 150.0
+		var tw := clampf(maxf(maxf(460.0, title_w), max_txt + 150.0), 460.0, 620.0)
+		var rows := clampi(n, 1, 3)
+		var th := clampf(138.0 + rows * 68.0, 274.0, 342.0)
+		return Rect2(roundf((1600.0 - tw) * 0.5), 890.0 - th, tw, th)
+	var extra_w := buttons.size() * 88.0
+	var base_min := 460.0 if buttons.is_empty() else 520.0
+	var cw := clampf(440.0 + extra_w, 440.0, 640.0) if n == 0 else clampf(maxf(base_min, n * 108.0 + 56.0), base_min, MAX_WIDTH)
+	return Rect2(roundf((1600.0 - cw) * 0.5), 658.0, cw, 232.0)
+
 func _render() -> void:
 	UI.clear(self)
 	option_tiles.clear()
@@ -255,7 +309,7 @@ func _render() -> void:
 	_secondary=null
 	_remaining=null
 	_extra=null
-	var rect:=_compact if collapsed else _expanded
+	var rect:=_compact if collapsed else (_compute_expanded_rect() if _expanded==EXPANDED else _expanded)
 	position=rect.position
 	size=rect.size
 	var base:=UI.panel(self,Rect2(Vector2.ZERO,size),FILL,Color("55748f"),28 if collapsed else 18)
@@ -288,7 +342,7 @@ func _prompt() -> String:
 	return str(state.get("error","")) if state.get("error","") else str(state.get("prompt",""))
 
 func _prompt_panel() -> void:
-	_icon_pill(self,"back",Rect2(size.x-84,14,62,48),_read.bind(false),"返回选择",false,false,11.5)
+	_icon_pill(self,"back",Rect2(size.x-84,12,66,48),_read.bind(false),"返回选择",false,false,13.5)
 	UI.text(self,_title(),Rect2(23,10,size.x-124,58),23,UI.ICE,true)
 	var box:=ScrollContainer.new()
 	box.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
@@ -311,11 +365,11 @@ func _compact_panel() -> void:
 	var h:=size.y
 	var x:=w-8
 	if _manual():
-		x-=76
-		primary=_icon_pill(self,"confirm",Rect2(x,5,76,h-10),confirm,"确认",true,false,12.0)
+		x-=78
+		primary=_icon_pill(self,"confirm",Rect2(x,5,78,h-10),confirm,"确认",true,false,14.5)
 		x-=10
-	x-=64
-	toggle=_icon_pill(self,"expand",Rect2(x,5,64,h-10),set_collapsed.bind(false),"展开",false,false,11.0)
+	x-=68
+	toggle=_icon_pill(self,"expand",Rect2(x,5,68,h-10),set_collapsed.bind(false),"展开",false,false,14.5)
 	progress=UI.text(self,"",Rect2(14,1,x-24,h-2),21,LEGAL,true,true)
 
 func _payment_panel() -> void:
@@ -323,50 +377,53 @@ func _payment_panel() -> void:
 	var h:=size.y
 	var extra: Array=state.get("buttons",[])
 	var right:=w-108
-	UI.text(self,_title(),Rect2(24,9,227,64),24,UI.ICE,true)
+	UI.text(self,_title(),Rect2(22,9,218,64),24,UI.ICE,true)
 	var cost:=int(_payment.get("cost",0))
 	var caption:="%d 费"%cost if _payment else _prompt()
 	if _kind=="erosion": caption="正面侵蚀 × %d"%_maximum
 	elif _kind=="tap" and _payment and _owed!=cost: caption="总 %d · 剩 %d 费"%[cost,_owed]
-	UI.text(self,caption,Rect2(24,72,217,38),19,MUTED)
-	UI.panel(self,Rect2(24,113,208,2),Color("304257"))
-	progress=UI.text(self,"",Rect2(24,120,225,44),22,LEGAL,true)
-	_remaining=UI.text(self,"",Rect2(24,165,223,53),19,MUTED)
+	UI.text(self,caption,Rect2(22,72,212,38),19,MUTED)
+	UI.panel(self,Rect2(22,113,204,2),Color("304257"))
+	progress=UI.text(self,"",Rect2(22,120,218,44),22,LEGAL,true)
+	_remaining=UI.text(self,"",Rect2(22,165,216,53),19,MUTED)
 	var dy:=61 if extra else 68
 	var y:=(h-dy*(3 if extra else 2))*.5
-	toggle=_icon_pill(self,"collapse",Rect2(right,y,84,50),set_collapsed.bind(true),"收起",false,false,11.5)
+	toggle=_icon_pill(self,"collapse",Rect2(right,y,88,50),set_collapsed.bind(true),"收起",false,false,14.5)
 	if extra:
-		_extra_buttons(Rect2(right,y+dy,84,50))
-	primary=_icon_pill(self,"confirm",Rect2(right,y+dy*(2 if extra else 1),84,50),confirm,"确认支付",true,false,12.5)
-	_candidates(Rect2(250,16,right-266,h-32))
+		_extra_buttons(Rect2(right,y+dy,88,50))
+	primary=_icon_pill(self,"confirm",Rect2(right,y+dy*(2 if extra else 1),88,50),confirm,"确认支付",true,false,15.0)
+	_candidates(Rect2(242,16,right-256,h-32))
 
 func _target_panel() -> void:
 	var w:=size.x
 	var h:=size.y
-	toggle=_icon_pill(self,"collapse",Rect2(w-84,9,62,44),set_collapsed.bind(true),"收起",false,false,11.0)
+	toggle=_icon_pill(self,"collapse",Rect2(w-88,9,68,46),set_collapsed.bind(true),"收起",false,false,14.5)
 	var title:=_title()
-	var name_width:=clampf(UI.bold.get_string_size(title,HORIZONTAL_ALIGNMENT_LEFT,-1,23).x+10,110,272)
+	var name_width:=clampf(UI.bold.get_string_size(title,HORIZONTAL_ALIGNMENT_LEFT,-1,23).x+10,96,minf(240.0,w*0.42))
 	UI.text(self,title,Rect2(21,4,name_width,52),23,UI.ICE,true)
 	var prompt:=_prompt()
-	var field:=Rect2(30+name_width,6,w-name_width-130,49)
-	if UI.body.get_string_size(prompt,HORIZONTAL_ALIGNMENT_LEFT,-1,19).x>field.size.x or "\n" in prompt:
-		_icon_pill(self,"info",Rect2(field.end.x-48,11,44,40),_read.bind(true),"完整说明",false,false,10.5)
-		field.size.x-=58
-		prompt=prompt.get_slice("\n",0).left(int(field.size.x/20.0)-1)+"…"
-	UI.text(self,prompt,field,19,UI.RED if state.get("error","") else MUTED)
+	var field:=Rect2(28+name_width,6,w-name_width-124,49)
+	if field.size.x > 40 and (UI.body.get_string_size(prompt,HORIZONTAL_ALIGNMENT_LEFT,-1,19).x>field.size.x or "\n" in prompt):
+		_icon_pill(self,"info",Rect2(field.end.x-48,10,46,42),_read.bind(true),"完整说明",false,false,13.5)
+		field.size.x-=56
+		prompt=prompt.get_slice("\n",0).left(maxi(4,int(field.size.x/20.0)-1))+"…"
+	if field.size.x > 30:
+		UI.text(self,prompt,field,19,UI.RED if state.get("error","") else MUTED)
 	UI.panel(self,Rect2(23,h-61,w-46,2),Color("304257"))
-	progress=UI.text(self,"",Rect2(23,h-58,150,55),21,LEGAL,true)
+	progress=UI.text(self,"",Rect2(23,h-58,116,55),21,LEGAL,true)
 	var end:=w-21
 	if _manual():
-		end-=84
-		primary=_icon_pill(self,"confirm",Rect2(end,h-54,84,46),confirm,"确认选择",true,false,12.0)
+		end-=88
+		primary=_icon_pill(self,"confirm",Rect2(end,h-55,88,48),confirm,"确认选择",true,false,15.0)
 	if state.get("buttons",[]):
-		var avail := float(end-190)
-		var btn_w := minf(avail, maxf(90.0, state.buttons.size()*92.0))
+		var avail := maxf(88.0, float(end-146))
+		var btn_w := minf(avail, maxf(88.0, state.buttons.size()*92.0))
 		end-=btn_w+8
-		_extra_buttons(Rect2(end,h-54,btn_w,46))
-	_secondary=UI.text(self,"",Rect2(176,h-58,end-188,55),19,MUTED)
-	_candidates(Rect2(24,55,w-48,h-120))
+		_extra_buttons(Rect2(end,h-55,btn_w,48))
+	var sec_w := end-146
+	_secondary=UI.text(self,"",Rect2(142,h-58,maxf(0.0,sec_w),55),19,MUTED)
+	_secondary.visible = sec_w >= 64
+	_candidates(Rect2(22,58,w-44,h-124))
 
 func _extra_buttons(rect: Rect2) -> void:
 	if is_instance_valid(_extra):
@@ -375,7 +432,7 @@ func _extra_buttons(rect: Rect2) -> void:
 	_extra=Control.new()
 	UI.place(self,_extra,rect)
 	var buttons: Array=state.get("buttons",[])
-	var min_w := 64.0 if buttons.all(func(op): return op.kind in ["cancel","accept","pass","decline"]) else 140.0
+	var min_w := 68.0 if buttons.all(func(op): return op.kind in ["cancel","accept","pass","decline"]) else 140.0
 	var pages:=buttons.size()>maxi(1,floori(rect.size.x/(min_w+8.0)))
 	var pad:=42 if pages else 0
 	var per:=maxi(1,floori((rect.size.x-2*pad)/min_w))
@@ -384,7 +441,7 @@ func _extra_buttons(rect: Rect2) -> void:
 	if pages:
 		for side in [0,1]:
 			var arrow:=_icon_pill(_extra,"prev" if side==0 else "next",Rect2(0 if side==0 else rect.size.x-pad,0,pad,rect.size.y),
-				_more.bind(-1 if side==0 else 1,rect),"上一页" if side==0 else "下一页",false,false,10.0)
+				_more.bind(-1 if side==0 else 1,rect),"上一页" if side==0 else "下一页",false,false,12.5)
 			arrow.disabled=start==0 if side==0 else start+count>=buttons.size()
 	var stride:=(rect.size.x-pad*2)/maxi(1,count)
 	for i in count:
@@ -394,11 +451,11 @@ func _extra_buttons(rect: Rect2) -> void:
 		var box := Rect2(pad+i*stride,0,stride-4,rect.size.y)
 		var b: Button
 		if kind == "cancel":
-			b = _icon_pill(_extra,"undo",box,_submit.bind([int(op.id)]),label,false,true,11.5)
+			b = _icon_pill(_extra,"undo",box,_submit.bind([int(op.id)]),label,false,true,14.0)
 		elif kind in ["pass","decline"] and label in ["放弃","取消","不发动","放行"]:
-			b = _icon_pill(_extra,"cancel",box,_submit.bind([int(op.id)]),label,false,true,10.5)
+			b = _icon_pill(_extra,"cancel",box,_submit.bind([int(op.id)]),label,false,true,13.5)
 		elif kind == "accept" and buttons.size() <= 2:
-			b = _icon_pill(_extra,"confirm",box,_submit.bind([int(op.id)]),label,true,false,11.5)
+			b = _icon_pill(_extra,"confirm",box,_submit.bind([int(op.id)]),label,true,false,14.5)
 		else:
 			b=_pill(_extra,"",box,_submit.bind([int(op.id)]))
 			UI.text(b,label,Rect2(4,1,b.size.x-8,b.size.y-2),19,UI.ICE,true,true)
@@ -428,9 +485,32 @@ func _draw_page(delta: int) -> void:
 		elif state.get("buttons",[]): fallback="请选择下方操作"
 		UI.text(_tiles,fallback,Rect2(0,0,w,h),22,MUTED,false,true)
 		return
-	var text_only:=options.any(func(c): return c.get("type")=="CHOICE" and not c.get("faceDown",false))
+	if _is_text_choice():
+		var capacity := maxi(1, mini(3, floori((h + 8.0) / 56.0)))
+		var pages := ceili(options.size() / float(capacity))
+		page = clampi(page + delta, 0, pages - 1)
+		var start := page * capacity
+		var count := mini(capacity, options.size() - start)
+		var margin := 60.0 if pages > 1 else 6.0
+		var row_w := w - margin * 2.0
+		var gap := 10.0
+		var row_h := clampf((h - gap * maxi(0, count - 1)) / maxi(1, count), 48.0, 66.0)
+		var top_y := (h - (count * row_h + maxi(0, count - 1) * gap)) * 0.5
+		if pages > 1:
+			for side in 2:
+				var ax := 0.0 if side == 0 else w - 50.0
+				var arrow := _icon_pill(_tiles, "prev" if side == 0 else "next", Rect2(ax, (h - 56.0) * 0.5 - 10.0, 50.0, 56.0),
+					_draw_page.bind(-1 if side == 0 else 1), "上一页" if side == 0 else "下一页", false, false, 13.0)
+				arrow.disabled = page == 0 if side == 0 else page == pages - 1
+				arrow.set_meta("page_step", -1 if side == 0 else 1)
+				UI.text(_tiles, "%d/%d" % [page + 1, pages], Rect2(ax - 3.0, (h + 38.0) * 0.5, 56.0, 26.0), 16, MUTED, true, true)
+		for i in count:
+			var card: Dictionary = options[start + i]
+			_candidate(card, Rect2(margin, top_y + i * (row_h + gap), row_w, row_h))
+		_mark()
+		return
 	var pay: bool=state.step=="payment"
-	var normal:=248 if text_only else mini(108 if pay else 96,roundi((h-6)*.74))
+	var normal:=mini(108 if pay else 96,roundi((h-6)*.74))
 	var many:=options.size()*(normal+11)>w
 	var margin:=59 if many else 0
 	var capacity:=maxi(1,floori((w-margin*2)/(normal+11.0)))
@@ -445,7 +525,8 @@ func _draw_page(delta: int) -> void:
 	if pages>1:
 		for side in 2:
 			var ax:=0.0 if side==0 else w-51
-			var arrow:=_pill(_tiles,"‹" if side==0 else "›",Rect2(ax,(h-60)*.5-10,51,60),_draw_page.bind(-1 if side==0 else 1),false,31)
+			var arrow:=_icon_pill(_tiles,"prev" if side==0 else "next",Rect2(ax,(h-60)*.5-10,51,60),
+				_draw_page.bind(-1 if side==0 else 1),"上一页" if side==0 else "下一页",false,false,13.5)
 			arrow.disabled=page==0 if side==0 else page==pages-1
 			arrow.set_meta("page_step",-1 if side==0 else 1)
 			UI.text(_tiles,"%d/%d"%[page+1,pages],Rect2(ax-3,(h+40)*.5,57,28),16,MUTED,true,true)
@@ -470,6 +551,7 @@ func _candidate(card: Dictionary, box: Rect2) -> void:
 		texture=UI.face(card)
 	var w:=box.size.x
 	var h:=box.size.y
+	var src:=str(card.get("sourceZone",card.get("zone","")))
 	if texture:
 		UI.picture(tile,texture,Rect2(3,3,w-6,h-6))
 		var label:=_location(card)
@@ -478,18 +560,25 @@ func _candidate(card: Dictionary, box: Rect2) -> void:
 			UI.text(tile,label,Rect2(3,2,w-6,24),16,UI.ICE,true,true)
 		if not secret and card.get("chainOrders",[]):
 			var links: Array=card.chainOrders.map(func(n):return str(int(n)))
-			UI.panel(tile,Rect2(2,h-26,w-4,24),Color("060e18e6"),Color.TRANSPARENT,5)
-			UI.text(tile," · ".join(links),Rect2(3,h-26,w-6,24),17,LEGAL,true,true)
+			var cy := 26.0 if label else 2.0
+			UI.panel(tile,Rect2(2,cy,w-4,22),Color("060e18e6"),Color.TRANSPARENT,5)
+			UI.text(tile," · ".join(links),Rect2(3,cy,w-6,22),16,LEGAL,true,true)
+		if src in ["grave","exile","deck","hand","unit","item","erosion","back","play","stack"]:
+			tile.set_meta("source_zone",src)
+			var src_badge := SourceBadge.new()
+			src_badge.zone_key = src
+			src_badge.owner_side = clampi(int(card.get("owner",0)),0,1)
+			UI.place(tile,src_badge,Rect2(Vector2.ZERO,box.size))
 	else:
 		var words: String="背面牌" if secret else str(card.get("name","选择"))
-		UI.text(tile,words,Rect2(5,6,w-10,h-12),20,UI.ICE,true,true)
+		var text_box := Rect2(38,4,w-76,h-8) if card.get("type")=="CHOICE" and not secret else Rect2(10,4,w-20,h-8)
+		UI.text(tile,words,text_box,21,UI.ICE,true,true)
 	if not secret and card.get("type")!="CHOICE":
-		var source:=str(card.get("sourceZone",card.get("zone","")))
 		var side:=clampi(int(card.get("owner",0)),0,1)
-		tile.tooltip_text=SIDES[side]+str(ZONES.get(source,""))+"  "+str(card.get("name",""))
-	var circle:=Rect2((w-46)*.5,(h-46)*.5,46,46)
-	var badge:=UI.text(tile,"",circle,23,UI.DEEP,true,true)
-	var bg:=UI.style(PICK,Color("ffe4a8"),23,2)
+		tile.tooltip_text=SIDES[side]+str(ZONES.get(src,""))+"  "+str(card.get("name",""))
+	var circle:=Rect2(w-46,(h-36)*.5,36,36) if card.get("type")=="CHOICE" and not secret else Rect2((w-46)*.5,(h-46)*.5,46,46)
+	var badge:=UI.text(tile,"",circle,20 if card.get("type")=="CHOICE" and not secret else 23,UI.DEEP,true,true)
+	var bg:=UI.style(PICK,Color("ffe4a8"),18 if card.get("type")=="CHOICE" and not secret else 23,2)
 	bg.shadow_color=Color("100600ab")
 	bg.shadow_size=7
 	badge.add_theme_stylebox_override("normal",bg)

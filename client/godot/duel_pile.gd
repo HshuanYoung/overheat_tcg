@@ -5,7 +5,7 @@ const Piece := preload("res://duel_piece.gd")
 const Icons := preload("res://duel_icons.gd")
 static var SLEEVE: Texture2D:
 	get: return UI.sleeve
-const TITLE := {"deck":"牌库","grave":"墓地","exile":"放逐"}
+const TITLE := {"deck":"牌库","grave":"墓地","exile":"放逐","item":"道具"}
 
 var zone: String
 var seat: int
@@ -21,7 +21,7 @@ var covered := false:
 		covered=value
 		queue_redraw()
 
-func setup(side: int, key: String, stack: Array, amount: int, pos: Vector2, active: bool) -> void:
+func setup(side: int, key: String, stack: Array, amount: int, pos: Vector2, active: bool, box_size := Vector2(83,111)) -> void:
 	seat = side
 	zone = key
 	cards = stack
@@ -31,7 +31,7 @@ func setup(side: int, key: String, stack: Array, amount: int, pos: Vector2, acti
 	depth = maxf(0.0,(count - 1) * .39)
 	actionable = active
 	position = pos
-	size = Vector2(83,111)
+	size = box_size
 	tooltip_text = "%s · %d" % [TITLE[zone], count]
 	set_meta("label", "%s %d" % [TITLE[zone], count])
 	flat = true
@@ -57,13 +57,13 @@ func _draw() -> void:
 			for i in range(1,ceili(depth),2):
 				var y := size.y + i - 1
 				draw_line(Vector2(2,y),Vector2(size.x-2,y),Color("978678"),1)
-	var edge := Color("ac885f") if zone == "deck" else Color("637e92")
+	var edge := Color("ac885f") if zone == "deck" else (Color("4f8c84") if zone == "item" else Color("637e92"))
 	if actionable:
 		edge = Piece.TARGET
 	if not disabled and is_hovered():
 		edge = edge.lightened(.35)
 	draw_style_box(UI.style(Color("070e19a8"),edge if count else Color("90a5c232"),6,3 if actionable else 1),box)
-	var zone_tone := UI.GOLD if zone == "deck" else (Color("a5b4fc") if zone == "exile" else Color("c4b5fd"))
+	var zone_tone := Icons.zone_color(zone)
 	if face and count and not covered:
 		draw_texture_rect(face,box.grow(-3),false)
 	else:

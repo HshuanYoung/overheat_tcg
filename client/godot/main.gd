@@ -24,6 +24,11 @@ var _resync := false
 var _from_sandbox := false
 var _pending_concede := false
 var _refresh_generation := 0
+var _local_match := false
+var _local_strategy := "AUTO"
+var _local_clocks := [300000, 300000]
+var _local_clock_owner := -1
+var _local_clock_tick := 0
 
 func _ready() -> void:
 	UI.fonts()
@@ -93,6 +98,8 @@ func _logout(message: String) -> void:
 	played_id=0
 	_from_sandbox=false
 	_pending_concede=false
+	_local_match=false
+	_reset_local_hud()
 	front.login(false,message)
 
 func _connection(ready: bool) -> void:
@@ -268,6 +275,7 @@ func _join(id: String) -> void:
 	if not id or not net.online or game_id==id:
 		return
 	game_id=id
+	_local_match=false
 	_refresh_generation+=1
 	state={}
 	_pending_concede=false
@@ -291,12 +299,25 @@ func _sync() -> void:
 	pending_since=Time.get_ticks_msec()
 	net.send("joinGame",{"gameId":game_id,"seat":"player"})
 
+func _reset_local_hud() -> void:
+	_local_clocks=[300000,300000]
+	_local_clock_owner=-1
+	_local_clock_tick=0
+
+func _tick_local_clock() -> void:
+	if _local_clock_owner in [0,1] and _local_clock_tick>0 and not board.cinema.active:
+		var elapsed := maxi(0,Time.get_ticks_msec()-_local_clock_tick)
+		_local_clocks[_local_clock_owner]=maxi(0,_local_clocks[_local_clock_owner]-elapsed)
+	_local_clock_tick=Time.get_ticks_msec()
+
 func _local(request: Dictionary) -> void:
 	if not net.authenticated or game_id or thinking:
 		return
 	state={}
 	_pending_concede=false
 	_from_sandbox=false
+	_local_match=true
+	_reset_local_hud()
 	full.start(request)
 
 func _present(view: Dictionary) -> void:
@@ -321,6 +342,17 @@ func _present(view: Dictionary) -> void:
 	else:
 		board.deck_title="简单人机"
 		panels.share_code=full.encode_code(PackedStringArray(full.current.deck))
+		if _local_match and not view.has("remote") and not view.get("online",false):
+			_tick_local_clock()
+			if not view.has("strategy"):
+				view.strategy=_local_strategy
+			if view.get("players",[]).size()==2 and not view.players[0].has("timeRemaining"):
+				view.players[0].timeRemaining=_local_clocks[0]
+				view.players[1].timeRemaining=_local_clocks[1]
+				var active_clock := -1 if view.get("done",false) or view.get("step","") in ["waiting","order","first","rps","mulligan"] else int(view.get("actor",0))
+				view.timerOwner=active_clock
+				_local_clock_owner=active_clock
+				_local_clock_tick=Time.get_ticks_msec()
 	state=view
 	if view.get("done",false):
 		_pending_concede=false
@@ -337,6 +369,16 @@ func _present(view: Dictionary) -> void:
 	if not board.cinema.active:
 		_cinema_done()
 
+func _maybe_auto_pass_local() -> void:
+	if not _local_match or game_id or not state or state.get("done",false) or thinking or board.cinema.active:
+		return
+	if state.get("step","")!="counter" and state.get("phaseKey","")!="BATTLE_FREE":
+		return
+	if not state.get("buttons",[]).any(func(b): return int(b.get("id",0))==1007):
+		return
+	if _local_strategy=="OFF" or (_local_strategy=="AUTO" and state.get("options",[]).is_empty()):
+		_submit.call_deferred([1007])
+
 func _cinema_done() -> void:
 	if not state or not board.visible:
 		return
@@ -347,11 +389,23 @@ func _cinema_done() -> void:
 		_send_concede()
 	elif state.get("error"):
 		panels.problem(str(state.error))
+	else:
+		_maybe_auto_pass_local()
 
 func _submit(ids: Array) -> void:
 	if board.cinema.active or thinking or not net.authenticated or not state or state.done:
 		return
 	if game_id and not net.online:
+		return
+	if not game_id and ids.size()==1 and int(ids[0]) in [1013,1014,1015]:
+		_local_strategy=["ON","AUTO","OFF"][int(ids[0])-1013]
+		state.strategy=_local_strategy
+		_tick_local_clock()
+		if state.get("players",[]).size()==2:
+			state.players[0].timeRemaining=_local_clocks[0]
+			state.players[1].timeRemaining=_local_clocks[1]
+		board.present(state,state,true,played_id,false)
+		_maybe_auto_pass_local()
 		return
 	board.stop_motion()
 	for item in state.options:
@@ -440,9 +494,12 @@ func _home() -> void:
 	if game_id:
 		net.send("leaveGame",game_id)
 	game_id=""
+	_local_match=false
 	thinking=false
 	_resync=false
 	_pending_concede=false
+	_local_match=false
+	_reset_local_hud()
 	played_id=0
 	state={}
 	board.hide()

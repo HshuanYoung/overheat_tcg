@@ -40,7 +40,7 @@ func _card(id: int, pair: bool) -> bool:
 		if int(board.row_cards[i].id)==int(op.cardId):
 			board._show_page(floori(i/float(Board.PAGE)))
 			break
-	if op.zone in ["grave","exile"]:
+	if op.zone in ["grave","exile","item"]:
 		for stack in board.stacks:
 			if stack.seat==op.owner and stack.zone==op.zone:
 				stack.pressed.emit()

@@ -628,6 +628,7 @@ function publicView(s: any, m: any, seat?: number) {
     payment: m.payment || {}, timing: timing(g, m), mulliganHand,
     callbackKey: m.query || '', queryType: m.queryType || '', resolutions,
     actor: m.actor, active: g.currentTurnPlayer, turn: g.turnCount || 1, prompt: m.prompt, action: m.action,
+    strategy: g.players[seats[viewer]].confrontationStrategy || 'AUTO',
     min: m.min, max: m.max, options: m.options, buttons: m.buttons, players, events: [...s.events], chain,
     attackers: (battle?.attackers || []).map((id: string) => numberFor(s, id)),
     defender: numberFor(s, battle?.defender), pending: m.pending || (chain.length ? chain[chain.length - 1] : null),
@@ -696,7 +697,8 @@ function suggest(v: any, m: any, tried: any) {
 function validate(m: any, ids: number[]) {
   check(Array.isArray(ids), '操作需要选择列表');
   check(m.step !== 'done', '对局已结束');
-  if (ids.length === 1 && (ids[0] === 9999 || m.buttons.some((b: any) => b.id === ids[0]))) return;
+  if (ids.length === 1 && (ids[0] === 9999 || (ids[0] >= 1013 && ids[0] <= 1015) ||
+      m.buttons.some((b: any) => b.id === ids[0]))) return;
   check(!!m.action && ids.length >= m.min && ids.length <= m.max, '选择的数量不符合要求');
   for (let i = 0; i < ids.length; i++) {
     check(typeof ids[i] === 'number' && !!m.entries[ids[i]] && ids.indexOf(ids[i]) === i, '选择无效或重复');
@@ -746,6 +748,8 @@ async function apply(s: any, m: any, ids: number[], automatic = false) {
   if (n === 9999) {
     await web.surrender(g, uid);
     event(s, who + '认输。', m.actor, '认输。');
+  } else if (n >= 1013 && n <= 1015) {
+    p.confrontationStrategy = ['ON', 'AUTO', 'OFF'][n - 1013];
   } else if (n === 1006) {
     s.payment = null;
     s.crystal = undefined;

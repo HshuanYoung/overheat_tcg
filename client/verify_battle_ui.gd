@@ -152,6 +152,12 @@ func _public_erosion() -> void:
 		panels.back()
 	_check(not UI.can_inspect({"faceDown":true,"zone":"back","type":"CHOICE","ref":""}),"old server placeholder stays hidden")
 
+func _stack(seat: int, zone: String) -> Board.Pile:
+	for s in board.stacks:
+		if s.seat == seat and s.zone == zone:
+			return s
+	return null
+
 func _chain_and_piles() -> void:
 	sent.clear()
 	var v := _view()
@@ -196,15 +202,18 @@ func _chain_and_piles() -> void:
 	await process_frame
 	await _move(Vector2(5,10))
 	var tiles := board._visible_cards()
-	var deck := board.stacks[0]
-	var grave := board.stacks[1]
-	var other := board.stacks[3]
+	var deck := _stack(0,"deck")
+	var grave := _stack(0,"grave")
+	var item_pile := _stack(0,"item")
+	var other := _stack(1,"deck")
+	var opp_exile := _stack(1,"exile")
 	_check(board.row_cards.size()==4 and tiles[3].card.zone=="play" and tiles[35].card.zone=="hand","no phantom hand")
 	_check(tiles[20].card.chainOrders==[3,8] and not tiles[41].card.has("chainOrders"),"numbers belong to instance")
 	_check(tiles[20].get_global_rect().get_center().x==886 and tiles[12].size.x>tiles[12].size.y,"slot gap and horizontal")
 	_check(board.chain_fx.tiles.size()==8 and board.chain_fx.tiles[0].get_meta("order")==8,"right rail latest first")
 	_check(deck.count==50 and deck.size==other.size and deck.depth>other.depth and deck.face==Board.Pile.SLEEVE,"50 vs 40 deck")
-	_check(grave.orders==[4,6] and grave.top.id==52 and board.stacks[5].orders==[5,7],"area badges and top")
+	_check(grave.orders==[4,6] and grave.top.id==52 and opp_exile.orders==[5,7],"area badges and top")
+	_check(item_pile != null and item_pile.count==1 and item_pile.actionable,"unified item pile shows count and highlight")
 	await _capture("field-chain")
 	await _click(board.chain_fx.tiles[0].get_global_rect().get_center())
 	_check(panels.visible and panels.find_children("*","RichTextLabel",true,false).any(func(n): return n.get_parsed_text().contains("无名的武器工匠")),"inspect chain influences")
@@ -224,11 +233,17 @@ func _chain_and_piles() -> void:
 	if board.action_popup:
 		await _click(board.action_popup.first.get_global_rect().get_center())
 	_check(sent==[[851]] and not board.drawer,"grave command once "+str(sent))
-	for physical in [20,41,42]:
+	for physical in [20,41]:
 		await _click(tiles[physical].get_global_rect().get_center())
 		_check(board.action_popup and board.action_popup.first.text=="发动","zone action "+str(physical))
 		if board.action_popup:
 			await _click(board.action_popup.first.get_global_rect().get_center())
+	await _click(item_pile.get_global_rect().get_center())
+	_check(board.drawer and board.drawer_tiles.size()==1 and board.drawer_tiles[0].card.id==42,"item pile opens drawer")
+	await _click(board.drawer_tiles[0].get_global_rect().get_center())
+	_check(board.action_popup and board.action_popup.first.text=="发动","item drawer activation")
+	if board.action_popup:
+		await _click(board.action_popup.first.get_global_rect().get_center())
 	_check(sent==[[851],[820],[841],[842]],"unit, erosion and item use command ids")
 	sent.clear()
 	mine.grave.pop_back()
@@ -239,10 +254,13 @@ func _chain_and_piles() -> void:
 	rival.revealedHand=[]
 	board.present(v,{},true)
 	await process_frame
-	_check(board.stacks[0].face==null and board.stacks[0].depth==0 and board.stacks[1].top.id==51 and board.stacks[1].depth==0,"zero, one and top removal")
-	_check(board.stacks[5].face==Board.Pile.SLEEVE and not board.inspect_at(board.stacks[5].get_global_rect().get_center()),"concealed exile")
+	deck = _stack(0,"deck")
+	grave = _stack(0,"grave")
+	opp_exile = _stack(1,"exile")
+	_check(deck.face==null and deck.depth==0 and grave.top.id==51 and grave.depth==0,"zero, one and top removal")
+	_check(opp_exile.face==Board.Pile.SLEEVE and not board.inspect_at(opp_exile.get_global_rect().get_center()),"concealed exile")
 	_check(not board._visible_cards().has(35) and board.chain_fx.tiles.size()==1,"cover before chain ends")
-	await _click(board.stacks[5].get_global_rect().get_center())
+	await _click(opp_exile.get_global_rect().get_center())
 	_check(board.drawer_tiles[0].disabled and board.drawer_tiles[0].texture==Board.Pile.SLEEVE,"no hidden inspection")
 	board.back()
 	var pay := _view()
@@ -368,6 +386,8 @@ func _card_face_and_menu_persistence() -> void:
 	await process_frame
 	_check(panels.visible and panels.page_kind == "confirm", "opponent action does not dismiss surrender confirm")
 	panels.dismiss()
+	_check(board.timer_labels.size() == 2 and board.timer_labels[0].size.x >= 90 and board.timer_labels[0].autowrap_mode == TextServer.AUTOWRAP_OFF, "timer labels stay single-line for Android")
+	_check(board.strategy_controls.find_children("*","Button",true,false).any(func(b): return b.text == "AUTO" and b.visible), "strategy buttons visible")
 
 func _run() -> void:
 	for arg in OS.get_cmdline_user_args():

@@ -81,7 +81,17 @@ func _targets() -> void:
 	var v:=_state()
 	_open(v)
 	await process_frame
-	_check(panel.get_global_rect()==Choices.EXPANDED and panel.contains_point(_point()),"expanded below unit row")
+	_check(panel.position.y>=658.0 and panel.size.x<=1066.0 and panel.contains_point(_point()),"expanded below unit row and capped <= 2/3")
+	var w3 := panel.size.x
+	_open(_state(0,2,7))
+	await process_frame
+	var w7 := panel.size.x
+	_open(_state(0,2,14))
+	await process_frame
+	var w14 := panel.size.x
+	_check(w3<w7 and w7<=1066.0 and w14<=1066.0,"dynamic width scales and stays <= 2/3 width")
+	_open(v)
+	await process_frame
 	_check(not panel.contains_point(Vector2(660,520)),"board remains interactive")
 	await _click(_point(1))
 	_check(chosen==[2] and sent.is_empty() and changed>0,"shared selection")
@@ -230,12 +240,27 @@ func _gestures() -> void:
 	_check(inspected==[1,1] and chosen==[2] and not sent,"tray back long press never selects")
 	v=_state(1,1,2)
 	v.queryType="ASK_TRIGGER"
-	v.options=[{"id":10000,"name":"发动效果","type":"CHOICE"},{"id":10001,"name":"放弃","type":"CHOICE"}]
+	v.options=[{"id":10000,"name":"发动效果","type":"CHOICE"},{"id":10001,"name":"放弃发动","type":"CHOICE"}]
 	_open(v)
+	await process_frame
+	_check(panel.size.x<=620.0 and panel.size.y>=270.0,"text choice popup is narrower and taller")
+	_check(panel.option_tiles[0].size.x>panel.option_tiles[0].size.y,"text choice options stay wide rows")
+	await _capture("choices-text")
 	panel.pick(10000)
 	_check(not sent and panel.primary.get_meta("action_text","")=="确认选择","trigger is not a target")
 	panel.confirm()
 	_check(sent==[[10000]],"explicit trigger answer")
+	var zones := ["grave","exile","deck","item","hand","unit","erosion","back"]
+	var src_v := _state(0,3,zones.size())
+	src_v.buttons=[{"id":1006,"kind":"cancel","label":"重新选择"}]
+	for i in zones.size():
+		src_v.options[i].sourceZone = zones[i]
+		src_v.options[i].owner = i % 2
+	_open(src_v)
+	await process_frame
+	for i in zones.size():
+		_check(panel.option_tiles[i].get_meta("source_zone","") == zones[i], "candidate source icon " + zones[i])
+	await _capture("choices-sources")
 	v=_state(0,0,0)
 	v.action=""
 	v.buttons=[{"id":1008,"label":"发动神依","kind":"accept"},{"id":1007,"label":"放弃","kind":"pass"}]

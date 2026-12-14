@@ -480,9 +480,22 @@ func _card_face_and_menu_persistence() -> void:
 	var opp_labels: Array = tiles[int(v.players[1].units[0].id)]._keywords().map(func(item): return item.text)
 	_check(opp_labels == ["禁"], "blocked keyword icon " + str(opp_labels))
 	await _capture("keywords-godmark")
-	panels.online_menu({"room":"2043","seat":0,"mode":"match","players":[{"user":"A"},{"user":"B"}]}, "A", true)
+	var opp_tile = tiles[int(v.players[1].units[0].id)]
+	_check(not opp_tile.card.get("godMark",false) or opp_tile.position != Vector2.ZERO, "opponent godmark unit present")
+	panels.online_menu({"room":"2043","seat":0,"mode":"match","players":[{"user":"A"},{"user":"B"}]}, "A", true, false)
 	await process_frame
 	_check(panels.visible and panels.is_persistent_overlay(), "online menu stays persistent")
+	var p0_lbl := panels.find_child("MenuPlayer0", true, false) as Label
+	var p1_lbl := panels.find_child("MenuPlayer1", true, false) as Label
+	var vs_lbl := panels.find_child("MenuVS", true, false) as Label
+	_check(p0_lbl != null and p0_lbl.text == "A" and p1_lbl != null and p1_lbl.text == "B" and vs_lbl != null and vs_lbl.text == "VS", "menu displays separate player IDs and VS")
+	_check(p0_lbl.position.y < vs_lbl.position.y and vs_lbl.position.y < p1_lbl.position.y, "menu displays one ID per row")
+	var menu_buttons: Array = panels.find_children("*", "Button", true, false).map(func(b): return b.text)
+	var menu_texts: Array = panels.find_children("*", "Label", true, false).map(func(l): return l.text)
+	for req_btn in ["返回", "返回牌桌", "关闭音效", "认输", "简易规则书"]:
+		_check(req_btn in menu_buttons, "menu has button " + req_btn)
+	for bad_text in ["服务器裁决", "联机对局", "换端登录"]:
+		_check(not menu_texts.any(func(t): return bad_text in t), "menu omits " + bad_text)
 	panels.confirm()
 	await process_frame
 	_check(panels.visible and panels.page_kind == "confirm" and panels.is_persistent_overlay(), "surrender confirm stays persistent")

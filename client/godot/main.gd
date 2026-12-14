@@ -477,11 +477,14 @@ func _page(key: String) -> void:
 				var users: Array = state.players.map(func(p):return {"user":p.get("name",p.uid)})
 				panels.online_menu({"room":game_id,"seat":0,"mode":state.mode,"players":users},net.user.username,quiet,board.cinema.audio.muted)
 			else:
-				panels.menu(quiet,board.cinema.audio.muted)
+				var players_list: Array = state.get("players", [])
+				var p0_name := str(players_list[0].get("displayName", players_list[0].get("name", net.user.get("displayName", net.user.get("username", "我方"))))) if players_list.size() > 0 else "我方"
+				var p1_name := str(players_list[1].get("displayName", players_list[1].get("name", "简单人机"))) if players_list.size() > 1 else "简单人机"
+				panels.menu(quiet,board.cinema.audio.muted,[p0_name,p1_name])
 		"catalog":
 			if not game_id:
 				panels.catalog(board.deck_title,full.decklist,_page.bind("menu"))
-		"rules": panels.rules()
+		"rules": panels.rules(_page.bind("menu") if panels.visible and panels.page_kind == "menu" else Callable())
 		"prompt": panels.instructions(str(state.prompt))
 		"history": panels.history(state.events)
 		"auto":

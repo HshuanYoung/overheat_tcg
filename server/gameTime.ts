@@ -74,11 +74,13 @@ export function scheduleCinema(state: GameState, now = Date.now()) {
     if (!track) return;
     const oldEnd = track.until;
     let end = Math.max(now, oldEnd);
+    let lastStart = end;
     track.events = track.events.filter(event => {
         if (event.startAt === undefined) {
-            event.startAt = end;
-            end += event.ms;
+            event.startAt = event.parallel ? lastStart : end;
         }
+        lastStart = event.startAt;
+        end = Math.max(end, event.startAt + event.ms);
         return event.startAt + event.ms > now;
     });
     const active = getActiveTimerPlayerUid(state);

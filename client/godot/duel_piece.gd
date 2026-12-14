@@ -183,7 +183,8 @@ func _draw() -> void:
 		draw_string(UI.bold,dot+Vector2(-16,8),str(int(card.cost)),HORIZONTAL_ALIGNMENT_CENTER,32,21,Color.WHITE)
 	if card.get("godMark",false):
 		var mark_r := minf(10.5,size.x*0.13)
-		Icons.draw_god_mark(self,Vector2(size.x*.5,size.y-mark_r-4.5),mark_r)
+		var mark_y := (mark_r + 4.5) if (not mine and not hand) else (size.y - mark_r - 4.5)
+		Icons.draw_god_mark(self,Vector2(size.x*.5,mark_y),mark_r)
 	if size.x >= 60.0:
 		var badges := _keywords()
 		var badge_size := 22.0

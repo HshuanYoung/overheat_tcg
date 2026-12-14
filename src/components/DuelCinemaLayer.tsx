@@ -164,9 +164,12 @@ export function DuelCinemaLayer({game,clock,locked,active,reduced,cardBackUrl}:L
     const waiting=departure?.card && active && active.seq<departure.seq &&
       !clock.queue.some(e=>e.seq<departure.seq && e.to.zone==='waiting')
       ? images.face(departure.card.ref,departure.card.rarity) : null;
+    const extras=active ? clock.queue.filter(e=>e.seq!==active.seq && e.startAt!==undefined && e.startAt<=active.startAt! && e.startAt+e.ms>active.startAt!) : [];
+    const extraFaces=extras.map(e=>e.card ? images.face(e.card.ref,e.card.rarity) : back);
     let rail:Point;
     let raf=0, width=0, height=0;
     let lines:Pair[]=[], pair:Pair;
+    let extraPairs:Pair[]=[];
     const motion=window.matchMedia('(prefers-reduced-motion: reduce)');
     let quiet=false;
     const frame=()=>{
@@ -187,6 +190,14 @@ export function DuelCinemaLayer({game,clock,locked,active,reduced,cardBackUrl}:L
         // naturalWidth may become available from the header while the body
         // is still in flight. Drawing that image produces a transparent card.
         const readyBack = back.complete && back.naturalWidth ? back : null;
+        for(let i=0;i<extras.length;i++){
+          const extra=extras[i];
+          const extraElapsed=clock.now()-extra.startAt!;
+          if(extraElapsed>=0 && extraElapsed<extra.ms && extraPairs[i]){
+            const ef=extraFaces[i];
+            drawCinemaFrame(ctx,width,height,extra,extraElapsed,extraPairs[i],ef.complete && ef.naturalWidth ? ef : readyBack,readyBack,quiet);
+          }
+        }
         const shot=quiet ? undefined : movie.sample(active,elapsed);
         drawCinemaFrame(ctx,width,height,active,elapsed,pair,face.complete && face.naturalWidth ? face : readyBack,readyBack,quiet,shot);
         raf=requestAnimationFrame(frame);
@@ -207,6 +218,7 @@ export function DuelCinemaLayer({game,clock,locked,active,reduced,cardBackUrl}:L
       if(canvas.width!==dw||canvas.height!==dh){canvas.width=dw;canvas.height=dh;}
       ctx.setTransform(ratio,0,0,ratio,0,0);
       if(active) pair=[locateCinemaPoint(game,active.from),locateCinemaPoint(game,active.to)];
+      extraPairs=extras.map(e=>[locateCinemaPoint(game,e.from),locateCinemaPoint(game,e.to)]);
       if(waiting) rail=locateCinemaPoint(game,departure.from);
       lines=battleLines(game);
       frame();

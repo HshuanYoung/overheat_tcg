@@ -79,7 +79,7 @@ func back() -> void:
 	else:
 		dismiss()
 
-func _open(box: Rect2, title: String, previous := Callable(), kind := "") -> void:
+func _open(box: Rect2, title: String, previous := Callable(), kind := "", close_label := "") -> void:
 	dismiss()
 	page_kind = kind
 	if get_viewport().gui_get_focus_owner():
@@ -90,20 +90,36 @@ func _open(box: Rect2, title: String, previous := Callable(), kind := "") -> voi
 	UI.panel(self, box, Color("0d2132"), Color("436270"), 21)
 	if title:
 		UI.text(self, title, Rect2(box.position + Vector2(45,24), Vector2(box.size.x - 254,67)), 33, UI.GOLD, true)
-		UI.button(self, "返回" if previous.is_valid() else "关闭", Rect2(box.end.x-162,box.position.y+28,124,60), back)
+		var back_text := close_label if close_label else ("返回" if previous.is_valid() else "关闭")
+		UI.button(self, back_text, Rect2(box.end.x-162,box.position.y+28,124,60), back)
 
-func menu(reduced: bool, muted: Variant=null) -> void:
-	_open(Rect2(487,106,626,688), "对局菜单", Callable(), "menu")
-	var animation := "开启动态效果" if reduced else "减少动态效果"
-	var labels := ["继续对局", "本局牌表", animation, "退出练习", "认输"]
-	var handlers := [dismiss, request.emit.bind("catalog"), request.emit.bind("motion"), _exit_practice, request.emit.bind("surrender")]
-	if muted!=null:
-		labels.insert(3,"开启音效" if muted else "关闭音效")
-		handlers.insert(3,request.emit.bind("sound"))
-	var gap := 82 if muted!=null else 98
-	for i in range(labels.size()):
-		var tint := UI.GREEN if i == 0 else (UI.RED if i == labels.size()-1 else Color.TRANSPARENT)
-		UI.button(self, labels[i], Rect2(540,226+gap*i,520,gap-16), handlers[i], tint, 26)
+func _duel_menu(players: Array, muted: Variant, observer := false) -> void:
+	var panel_h := 616.0 if muted != null else 530.0
+	var box := Rect2(500, 108, 600, panel_h)
+	_open(box, "对局菜单", Callable(), "menu", "返回")
+	var p1 := str(players[0]) if players.size() > 0 else "我方"
+	var p2 := str(players[1]) if players.size() > 1 else "对手"
+	for idx in 2:
+		var id_label := UI.text(self, p1 if idx == 0 else p2, Rect2(540, 204 if idx == 0 else 272, 520, 40), 24, UI.ICE, true, true)
+		id_label.name = "MenuPlayer%d" % idx
+		id_label.autowrap_mode = TextServer.AUTOWRAP_OFF
+		id_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	var vs_label := UI.text(self, "VS", Rect2(540, 244, 520, 28), 18, UI.GOLD, true, true)
+	vs_label.name = "MenuVS"
+	UI.panel(self, Rect2(560, 326, 480, 1), Color("43627088"), Color.TRANSPARENT, 0)
+	var rows := [
+		["返回牌桌", dismiss, UI.GREEN]
+	]
+	if muted != null:
+		rows.append(["开启音效" if muted else "关闭音效", request.emit.bind("sound"), Color.TRANSPARENT])
+	rows.append(["离开观战" if observer else "认输", request.emit.bind("leave" if observer else "surrender"), UI.RED])
+	rows.append(["简易规则书", request.emit.bind("rules"), Color.TRANSPARENT])
+	for i in range(rows.size()):
+		var entry: Array = rows[i]
+		UI.button(self, str(entry[0]), Rect2(560, 350 + i * 86, 480, 68), entry[1], entry[2], 26)
+
+func menu(_reduced: bool, muted: Variant=null, players: Array=[]) -> void:
+	_duel_menu(players if players.size() >= 2 else ["我方", "简单人机"], muted, false)
 
 func _exit_practice() -> void:
 	_open(Rect2(470,280,660,340), "退出练习？", request.emit.bind("menu"), "exit_practice")
@@ -111,21 +127,16 @@ func _exit_practice() -> void:
 	UI.button(self,"继续对局",Rect2(518,500,267,75),dismiss,UI.GREEN,25)
 	UI.button(self,"退出练习",Rect2(815,500,267,75),request.emit.bind("home"),UI.RED,25)
 
-func online_menu(room: Dictionary, user: String, reduced := false, muted: Variant=null) -> void:
-	_open(Rect2(398,122,804,646),"联机对局    /    " + str(room.room), Callable(), "menu")
-	var observer := int(room.seat)==2
-	var role := "观战" if observer else ("A 席" if int(room.seat)==0 else "B 席")
-	var host := "服务器裁决" if room.mode=="match" or not room.get("host") else "托管玩家   " + str(room.host)
-	UI.text(self,user+"   ·   "+role+"     /     "+host,Rect2(442,228,714,87),22,UI.PALE,false,true)
-	UI.text(self,"A 席   %s      对阵      B 席   %s" % [room.players[0].user,room.players[1].user],Rect2(440,321,718,87),25,UI.ICE,true,true)
-	UI.button(self,"返回牌桌",Rect2(455,451,334,80),dismiss,UI.GREEN,28)
-	UI.button(self,"开启动态效果" if reduced else "减少动态效果",Rect2(811,451,334,80),request.emit.bind("motion"),Color.TRANSPARENT,25)
-	var label := "离开观战" if observer else "认输"
-	UI.button(self,label,Rect2(455,553,334 if muted!=null else 690,80),request.emit.bind("leave" if observer else "surrender"),UI.RED,27)
-	if muted!=null:
-		UI.button(self,"开启音效" if muted else "关闭音效",Rect2(811,553,334,80),request.emit.bind("sound"),Color.TRANSPARENT,25)
-	var tip := "换端登录后可继续对局，断线期间仍会计时。" if not room.get("host") else "好友房断线后请在原设备重连"
-	UI.text(self,tip,Rect2(441,650,718,70),22,UI.PALE,false,true)
+func online_menu(room: Dictionary, _user: String, _reduced := false, muted: Variant=null) -> void:
+	var observer := int(room.get("seat", 0)) == 2
+	var list: Array = room.get("players", [])
+	var names := []
+	for entry in list:
+		if entry is Dictionary:
+			names.append(str(entry.get("user", "")))
+		else:
+			names.append(str(entry))
+	_duel_menu(names, muted, observer)
 
 func confirm() -> void:
 	_open(Rect2(470,280,660,340), "确认认输", request.emit.bind("menu"), "confirm")
@@ -202,8 +213,8 @@ func _scroll(copy: RichTextLabel, direction: int) -> void:
 	var bar := copy.get_v_scroll_bar()
 	bar.value += direction * maxf(1.0, bar.page - 48.0)
 
-func rules() -> void:
-	_open(Rect2(209,60,1182,780), "玩法说明", Callable(), "rules")
+func rules(previous := Callable()) -> void:
+	_open(Rect2(209,60,1182,780), "玩法说明", previous, "rules")
 	_copy(RULES, Rect2(259,185,1082,601), 25, true)
 
 func instructions(words: String) -> void:

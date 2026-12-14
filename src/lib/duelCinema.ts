@@ -16,6 +16,7 @@ export type CinemaEvent = {
   amount?: number;
   selfDamage?: boolean;
   holdMs?: number;
+  parallel?: boolean;
 };
 
 export type CinemaState = {
@@ -126,11 +127,12 @@ export function beginUnopposedPlay(game: GameState, automatic: boolean) {
 // substitutions and capacity checks, before the next triggered effect runs.
 export function recordMovement(game: GameState, card: Card, uid: string, source: TriggerLocation,
     index: number, targetUid: string, kind: 'move' | 'pay' | 'damage' | 'draw' | 'play' | 'destroy' = 'move',
-    cause?: 'battle' | 'effect', first?: boolean, damage?: { amount: number; selfDamage?: boolean }) {
+    cause?: 'battle' | 'effect', first?: boolean, damage?: { amount: number; selfDamage?: boolean }, parallel?: boolean) {
   const to = arrival(game, targetUid, card);
   if (!to || index < 0) return;
   const from = point(game.playerIds.indexOf(uid), source, index);
-  const hidden = to.zone === 'deck' || to.zone === 'hand' || card.cardlocation === 'EROSION_BACK' ||
+  const publicErosionToHand = source === 'EROSION_FRONT' && to.zone === 'hand';
+  const hidden = to.zone === 'deck' || (to.zone === 'hand' && !publicErosionToHand) || card.cardlocation === 'EROSION_BACK' ||
     (to.zone === 'exile' && card.displayState === 'FRONT_FACEDOWN');
   const face = hidden ? undefined : card;
   if (kind === 'move' && source === card.cardlocation && uid === targetUid && from.index === to.index) return;
@@ -150,6 +152,7 @@ export function recordMovement(game: GameState, card: Card, uid: string, source:
     const ms = kind === 'damage' || kind === 'pay' ? 500 :
       kind === 'destroy' ? (cause === 'battle' ? 800 : 900) : 400;
     const event: CinemaEvent = { seq: 0, kind, from, to, ms };
+    if (parallel) event.parallel = true;
     if (cause) event.cause = cause;
     if (first !== undefined) event.first = first;
     if (kind === 'damage' && first && damage) {
@@ -186,9 +189,11 @@ export function projectCinema(game: GameState, viewerSeat: number, relative = fa
       if (Number.isInteger(e.amount) && e.amount > 0) out.amount = e.amount;
       if (typeof e.selfDamage === 'boolean') out.selfDamage = e.selfDamage;
     }
-    if (e.card && e.to.zone !== 'deck' && e.to.zone !== 'hand' && !(e.to.zone === 'erosion' && e.to.index >= 10)) {
+    const publicErosionToHand = e.from.zone === 'erosion' && e.from.index < 10 && e.to.zone === 'hand';
+    if (e.card && e.to.zone !== 'deck' && (e.to.zone !== 'hand' || publicErosionToHand) && !(e.to.zone === 'erosion' && e.to.index >= 10)) {
       out.card = { ref: e.card.ref, name: e.card.name, rarity: e.card.rarity };
     }
+    if (e.parallel) out.parallel = true;
     return out;
   });
   const waiting = game.cinema?.waiting;

@@ -402,3 +402,43 @@ test('private destinations and draw faces never expose a printing, even to a spe
   moveCard(atomicMove, host, atomicMove.players[host].unitZone[1]!, 'HAND');
   assert(!events(atomicMove)[0].card);
 });
+
+test('erosion choice C sends chosen card face-up to hand first, then sends remaining cards together to grave before back erosion', () => {
+  const g = fixture([], []);
+  const p = g.players[host];
+  p.erosionFront = [];
+  const refs = ['101100096', '102050090', '103000082'];
+  for (let i = 0; i < 3; i++) {
+    const c = p.deck.find(d => d.id === refs[i]) || p.deck[p.deck.length - 1 - i];
+    p.deck = p.deck.filter(d => d.gamecardId !== c.gamecardId);
+    Object.assign(c, { cardlocation: 'EROSION_FRONT', displayState: 'FRONT_UPRIGHT' });
+    p.erosionFront[i] = c;
+  }
+  const chosen = p.erosionFront[1]!;
+  rules.executeErosionMovements(g, host, 'C', chosen.gamecardId);
+  const evs = events(g);
+  assert.equal(evs.length, 4);
+  assert.deepEqual(
+    evs.map(e => [e.from.zone, e.to.zone, !!e.parallel]),
+    [
+      ['erosion', 'hand', false],
+      ['erosion', 'grave', false],
+      ['erosion', 'grave', true],
+      ['deck', 'erosion', false],
+    ]
+  );
+  assert.equal(evs[0].card?.ref, chosen.id);
+  assert.equal(evs[3].card, undefined);
+  assert.equal(evs[3].to.index, 10);
+
+  scheduleCinema(g, 1000);
+  assert.deepEqual(evs.map(e => e.startAt), [1000, 1400, 1400, 1800]);
+  assert.equal(g.cinema!.until, 2200);
+
+  for (const uid of g.playerIds) {
+    const projected = projectCinema(g, g.playerIds.indexOf(uid), false, 1000);
+    assert.equal(projected.events[0].card?.ref, chosen.id);
+    assert.equal(projected.events[2].parallel, true);
+    assert.equal(projected.events[3].card, undefined);
+  }
+});

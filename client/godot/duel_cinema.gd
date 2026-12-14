@@ -32,6 +32,8 @@ var _batch := 0
 var _stamp := ""
 var _last_kind := ""
 var _last_owner := -1
+var _last_start := 0.0
+var _extra_cuts := {}
 
 func _ready() -> void:
 	size=UI.SCREEN.size
@@ -44,15 +46,25 @@ func _ready() -> void:
 	skip_button.add_theme_stylebox_override("normal",UI.style(Color("090f1be8"),Color("e3bd78"),16))
 	reset()
 
+func _clear_extras() -> void:
+	for key in _extra_cuts.keys():
+		var extra: Node = _extra_cuts[key]
+		if is_instance_valid(extra):
+			extra.hide()
+			extra.queue_free()
+	_extra_cuts.clear()
+
 func reset() -> void:
 	audio.silence()
 	pending.clear()
+	_clear_extras()
 	_waiting.clear()
 	_unmask()
 	_controlled.clear()
 	_stamp=""
 	_last_kind=""
 	_last_owner=-1
+	_last_start=0.0
 	clock=0
 	deadline=0
 	_latest_server_time=0
@@ -119,9 +131,10 @@ func _enqueue(raw: Dictionary, before: RefCounted, after: RefCounted, restored: 
 	var length := int(raw.get("ms",0))
 	if length<=0 or not raw.has("from") or not raw.has("to") or (not online and restored):
 		return
-	var start := float(raw.get("startAt",maxf(clock,deadline)))
+	var start := float(raw.get("startAt",maxf(clock,deadline))) if online else (_last_start if bool(raw.get("parallel",false)) and not pending.is_empty() else maxf(clock,deadline))
 	if online and (not raw.has("startAt") or start+length<=clock):
 		return
+	_last_start=start
 	var entry := raw.duplicate()
 	entry.start=start
 	entry.end=start+length
@@ -142,7 +155,8 @@ func _enqueue(raw: Dictionary, before: RefCounted, after: RefCounted, restored: 
 	_last_kind=entry.kind
 	_last_owner=int(entry.to.owner)
 	var card: Dictionary=entry.get("card",{})
-	if entry.to.zone in ["hand","deck","back"] or (entry.to.zone=="erosion" and int(entry.to.index)>=10):
+	var public_erosion_to_hand: bool = entry.from.zone=="erosion" and int(entry.from.index)<10 and entry.to.zone=="hand"
+	if (entry.to.zone=="hand" and not public_erosion_to_hand) or entry.to.zone in ["deck","back"] or (entry.to.zone=="erosion" and int(entry.to.index)>=10):
 		card={}
 		entry.erase("card")
 	var ref:=str(card.get("ref","")).left(9)
@@ -203,8 +217,11 @@ func resume_local() -> void:
 		_settle(true)
 
 func _settle(notify: bool) -> void:
-	while pending and pending.front().end<=clock:
-		pending.pop_front()
+	var remaining: Array[Dictionary] = []
+	for item in pending:
+		if item.end>clock:
+			remaining.append(item)
+	pending=remaining
 	# After a network spike the next action can be in hand while the last
 	# cut-in is still playing. Skip only the already elapsed idle gap, never
 	# the tail of the cut-in or the start of the following action.
@@ -216,6 +233,7 @@ func _settle(notify: bool) -> void:
 		_unmask()
 		_controlled.clear()
 		_waiting.clear()
+		_clear_extras()
 		cut.clear()
 		current=-1
 		hide()
@@ -231,6 +249,7 @@ func _settle(notify: bool) -> void:
 
 func _sample() -> void:
 	if paused or pending.is_empty() or pending.front().start>clock:
+		_clear_extras()
 		cut.clear()
 		current=-1
 		return
@@ -249,6 +268,29 @@ func _sample() -> void:
 	audio.pulse(event,_last_beat,elapsed)
 	_last_beat=elapsed
 	cut.sample(elapsed)
+	var active_extras := {}
+	for i in range(1, pending.size()):
+		var extra: Dictionary = pending[i]
+		if float(extra.start)<=clock and float(extra.end)>clock:
+			var extra_seq := int(extra.seq)
+			active_extras[extra_seq]=true
+			var extra_cut: Cut = _extra_cuts.get(extra_seq)
+			if not is_instance_valid(extra_cut):
+				extra_cut=Cut.new()
+				extra_cut.reduced=cut.reduced
+				add_child(extra_cut)
+				move_child(extra_cut, cut.get_index()+1)
+				extra_cut.start(extra)
+				_extra_cuts[extra_seq]=extra_cut
+				began.emit(extra_seq)
+			extra_cut.sample(clock-float(extra.start))
+	for seq_key in _extra_cuts.keys():
+		if not active_extras.has(seq_key):
+			var stale: Node = _extra_cuts[seq_key]
+			_extra_cuts.erase(seq_key)
+			if is_instance_valid(stale):
+				stale.hide()
+				stale.queue_free()
 
 func _process(delta: float) -> void:
 	if not active or paused:
@@ -260,7 +302,7 @@ func advance(milliseconds: float) -> void:
 		return
 	clock+=maxf(0,milliseconds)
 	_tick=Time.get_ticks_msec()
-	if clock>=deadline or (pending and clock>=float(pending.front().end)):
+	if clock>=deadline or pending.any(func(e):return clock>=float(e.end)):
 		_settle(true)
 	else:
 		_sample()
@@ -269,6 +311,7 @@ func skip() -> void:
 	if not active or online or paused or not pending:
 		return
 	audio.silence()
+	_clear_extras()
 	var batch:=int(pending.front().batch)
 	while pending and int(pending.front().batch)==batch:
 		clock=pending.pop_front().end

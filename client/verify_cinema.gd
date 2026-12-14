@@ -489,6 +489,25 @@ func _online() -> void:
 	cinema.advance(610)
 	_check(not cinema.active and board.actions.visible and board.timer_labels[0].text=="01:30","complete both batches before releasing controls")
 
+func _erosion_hand_and_grave() -> void:
+	app.game_id=""
+	app.quiet=false
+	var v:=_view()
+	v.players[0].front=[_card(61,0,"erosion",0,"101100096"),_card(62,0,"erosion",1,"102050090"),_card(63,0,"erosion",2,"103000082")]
+	var to_hand:=_ev("move",400,_p("erosion",1),_p("hand",4),"102050090","SR")
+	var to_grave1:=_ev("move",400,_p("erosion",0),_p("grave",0),"101100096","SR")
+	var to_grave2:=_ev("move",400,_p("erosion",2),_p("grave",1),"103000082","SR")
+	to_grave2.parallel=true
+	var to_back:=_ev("move",400,_p("deck"),_p("erosion",10),"")
+	_show([to_hand,to_grave1,to_grave2,to_back],v)
+	cinema.advance(120)
+	_check(cinema.current==to_hand.seq and cinema.cut.public_face and cinema.cut.texture!=cinema.Slots.BACK,"erosion to hand reveals card face")
+	cinema.advance(300)
+	_check(cinema.current==to_grave1.seq and cinema._extra_cuts.has(int(to_grave2.seq)),"parallel grave moves play simultaneously")
+	cinema.advance(420)
+	_check(cinema.current==to_back.seq and not cinema.cut.public_face and cinema._extra_cuts.is_empty(),"deck to back follows simultaneously settled grave cards")
+	cinema.skip()
+
 func _demo() -> void:
 	for rarity in TIMINGS:
 		var e:=_ev("play",600+int(TIMINGS[rarity]),_p("hand",1),_p("play"),PRINTS[rarity][0],rarity)
@@ -554,6 +573,7 @@ func _run() -> void:
 		await _fenghua()
 		await _combat()
 		await _online()
+		_erosion_hand_and_grave()
 	_check(not commands,"no animation issues gameplay commands")
 	print("CINEMA audio=",cues.size())
 	print("CINEMA checks=",checks," failures=",failures)

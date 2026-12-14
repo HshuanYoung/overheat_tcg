@@ -1858,6 +1858,7 @@ export const ServerGameService = {
       highAlchemyMaterialColors?: string[];
       highAlchemyMaterialCount?: number;
       onlySelfActivateSourceCardId?: string;
+      parallel?: boolean;
     }
   ): boolean {
     const sourcePlayer = gameState.players[sourcePlayerId];
@@ -2200,7 +2201,7 @@ export const ServerGameService = {
     }
 
     recordMovement(gameState, card, sourcePlayerId, sourceZone, index, targetPlayerId,
-      options?.presentation, options?.destructionCause);
+      options?.presentation, options?.destructionCause, undefined, undefined, options?.parallel);
     EventEngine.handleCardEnteredZone(gameState, targetPlayerId, card, targetZone, options?.isEffect, {
       sourceZone,
       targetZone,
@@ -8111,27 +8112,38 @@ export const ServerGameService = {
     const handleableCards = player.erosionFront.filter(c => c !== null) as Card[];
 
     if (choice === 'A') {
-      // a. Move all cards in the Erosion Zone to the Graveyard
+      // a. Move all cards in the Erosion Zone to the Graveyard together
+      let movedGrave = 0;
       for (const card of handleableCards) {
         if (card.gamecardId === keptCardId) {
           gameState.logs.push(`[白夜效果] ${card.fullName} 被保留在侵蚀区。`);
           continue;
         }
-        ServerGameService.moveCard(gameState, playerId, 'EROSION_FRONT', playerId, 'GRAVE', card.gamecardId);
+        ServerGameService.moveCard(gameState, playerId, 'EROSION_FRONT', playerId, 'GRAVE', card.gamecardId, {
+          parallel: movedGrave++ > 0
+        });
       }
       gameState.logs.push(`${player.displayName} 将侵蚀区所有正面卡移至墓地。`);
     } else if (choice === 'C') {
-      // c. Choose one to hand; others to Graveyard; then top card to Erosion Zone face-down
+      // c. First add the chosen card face-up to hand; then send remaining cards to Graveyard together; then top card to Erosion Zone face-down
       if (!selectedCardId) throw new Error('Please select a card to add to hand');
       let addedCardName = '';
+      const selectedCard = handleableCards.find(card => card.gamecardId === selectedCardId);
+      if (selectedCard) {
+        addedCardName = selectedCard.fullName;
+        ServerGameService.moveCard(gameState, playerId, 'EROSION_FRONT', playerId, 'HAND', selectedCard.gamecardId);
+      }
+      let movedGrave = 0;
       for (const card of handleableCards) {
         if (card.gamecardId === selectedCardId) {
-          addedCardName = card.fullName;
-          ServerGameService.moveCard(gameState, playerId, 'EROSION_FRONT', playerId, 'HAND', card.gamecardId);
-        } else if (card.gamecardId === keptCardId) {
-            gameState.logs.push(`[白夜效果] ${card.fullName} 被保留在侵蚀区。`);
+          continue;
+        }
+        if (card.gamecardId === keptCardId) {
+          gameState.logs.push(`[白夜效果] ${card.fullName} 被保留在侵蚀区。`);
         } else {
-          ServerGameService.moveCard(gameState, playerId, 'EROSION_FRONT', playerId, 'GRAVE', card.gamecardId);
+          ServerGameService.moveCard(gameState, playerId, 'EROSION_FRONT', playerId, 'GRAVE', card.gamecardId, {
+            parallel: movedGrave++ > 0
+          });
         }
       }
 

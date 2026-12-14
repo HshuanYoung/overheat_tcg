@@ -133,6 +133,8 @@ test('explicit public hand, reveal, authorized selection and spectator seats ret
   state.mode = 'friend';
   state.spectatorIds = ['observer', 'alice'];
   assert.equal(gameViewForViewer(state, 'stranger'), undefined);
+  assert.equal(gameViewForViewer(state, 'observer')!.players.bob.hand[0].id, '');
+  state.openHands = true;
   assert.equal(gameViewForViewer(state, 'observer')!.players.bob.hand[0].id, card.id);
   assert.equal(gameViewForViewer(state, 'alice')!.players.bob.hand[0].id, '');
   state.mode = 'match';

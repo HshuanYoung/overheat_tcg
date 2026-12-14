@@ -1,7 +1,7 @@
 extends Node
 
-# Same Socket.IO namespace, JWT and account as the Web client. No token on disk.
-const SITE := "https://hsyoung.icu"
+# The official account is shared with the website, but the game session is independent.
+const SITE := "https://ohtcg.cn"
 signal event(name: String, data: Variant)
 signal expired(reason: String)
 signal connection(ready: bool)
@@ -32,6 +32,9 @@ func can_select_deck() -> bool:
 	return authenticated and online
 
 func api(path: String, data: Variant = null, verb := "") -> Dictionary:
+	if path in ["/api/login", "/api/register"] and data is Dictionary:
+		data = data.duplicate()
+		data["client"] = "godot-v1"
 	var generation := epoch
 	var req := HTTPRequest.new()
 	add_child(req)

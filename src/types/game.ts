@@ -425,6 +425,7 @@ export interface PlayerState {
   hasExhaustedThisTurn: string[];
   isGoddessMode?: boolean;
   isHandPublic?: number;
+  revealedHandCardIds?: string[];
   timeRemaining: number;
   negatedNames?: string[];
   effectDamageModifier?: number; // Bonus damage dealt by this player's card effects
@@ -626,6 +627,8 @@ export interface GameState {
   participantNames?: Record<string, string>;
   friendDeckSelections?: Record<string, string>;
   friendReady?: Record<string, boolean>;
+  /** Friend-room spectators may see both hands only when the host opted in before play. */
+  openHands?: boolean;
   players: {
     [uid: string]: PlayerState;
   };

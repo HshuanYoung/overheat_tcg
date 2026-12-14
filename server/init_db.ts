@@ -22,7 +22,8 @@ async function initDB() {
                 favorite_back_id VARCHAR(50) DEFAULT 'default',
                 favorite_pet_id VARCHAR(24) NOT NULL DEFAULT 'truth',
                 created_at BIGINT,
-                session_version INT NOT NULL DEFAULT 0
+                session_version INT NOT NULL DEFAULT 0,
+                client_session_version INT NOT NULL DEFAULT 0
             )
         `);
         // console.log("✅ Users table ensured");

@@ -311,7 +311,8 @@ func _trade(craft: bool) -> void:
 		C.toast(self,response.get("error","交易结果未确认，请刷新卡库。"),C.ERROR)
 		return
 	profile.cardCrystals=int(response.newCardCrystals)
-	stock[normal]=maxi(0,int(stock.get(normal,0))+(1 if craft else -1))
+	# Another active client can change ownership before this transaction commits.
+	stock[normal]=int(response.get("newQuantity",maxi(0,int(stock.get(normal,0))+(1 if craft else -1))))
 	inventory_changed.emit()
 	apply_filters(false)
 	show_card(detail_ref)

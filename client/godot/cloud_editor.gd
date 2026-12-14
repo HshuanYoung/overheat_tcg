@@ -443,6 +443,6 @@ func back() -> void:
 	if not dirty():
 		leave.emit()
 		return
-	_modal("放弃未保存的修改？","离开后将丢失这次编辑。可以继续修改，或先保存到备用站。")
+	_modal("放弃未保存的修改？","离开后将丢失这次编辑。可以继续修改，或先保存卡组。")
 	UI.button(dialog,"放弃修改",Rect2(404,520,371,76),leave.emit,UI.RED)
 	UI.button(dialog,"继续编辑",Rect2(800,520,396,76),_dismiss,UI.GREEN)

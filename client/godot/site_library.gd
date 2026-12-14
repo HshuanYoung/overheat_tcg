@@ -94,7 +94,34 @@ func _switch_tab(key: String) -> void:
 		close(true)
 		tab_requested.emit(key)
 	elif inventory!=(key=="inventory"):
-		_tab(key=="inventory")
+		inventory=key=="inventory"
+		_refresh_collection()
+
+func refresh_visible() -> void:
+	if not current() or busy or loading or is_instance_valid(popup) or (is_instance_valid(share) and share.visible):
+		return
+	# Keep an unsaved draft, its revision and the player's current filters.
+	var browser: Browser=editor.browser if editor else cards_page
+	if not is_instance_valid(browser):
+		_refresh_collection()
+		return
+	if browser.busy or (editor and editor.saving):
+		return
+	_load_profile(generation)
+	var ticket := _balance_request
+	var result: Dictionary=await link.api("/api/user/client-library")
+	if not current() or ticket!=_balance_request or not is_instance_valid(browser) or browser.busy or not browser.is_visible_in_tree():
+		return
+	if result.get("inventory") is Dictionary:
+		_inventory_counts.clear()
+		_inventory_counts.merge(result.inventory)
+		if editor:
+			editor._tally()
+			editor._refresh()
+			refresh_on_return=true
+		browser.apply_filters(false)
+		if browser.detail_ref:
+			browser.show_card(browser.detail_ref)
 
 func _refresh_collection() -> void:
 	if loading or busy or editor or not current():
@@ -118,6 +145,7 @@ func _screen() -> void:
 		cards_page=Browser.new()
 		add_child(cards_page)
 		cards_page.setup(catalog.cards,_inventory_counts,profile,link)
+		cards_page.inventory_changed.connect(_inventory_changed)
 	else:
 		C.button(self,"导入分享码",Rect2(1238,22,175,59),_share)
 		_decks()
@@ -190,12 +218,14 @@ func _write(path: String, data: Dictionary, method: String) -> Dictionary:
 func _publish(deck: Dictionary) -> void:
 	if busy or not current() or not deck.refs or not deck.id:
 		return
-	var result:=await _write("/api/deck-square/publish",{"deckId":deck.id},"POST")
+	var result:=await _write("/api/deck-square/publish",{"deckId":deck.id,"revision":deck.revision},"POST")
 	if not result:
 		return
 	if result.get("published") or result.get("updated"):
 		C.toast(self,"已更新广场套牌" if result.get("updated") else "已发布到套牌广场",C.CYAN)
 	else:
+		if int(result.get("statusCode",0)) in [404,409]:
+			_refresh()
 		C.toast(self,result.get("error","发布结果未确认。"),C.ERROR)
 
 func _delete_deck(deck: Dictionary) -> void:
@@ -245,6 +275,7 @@ func _edit(deck: Dictionary,recovered:={}) -> void:
 	working.stock_changed.connect(_inventory_changed)
 
 func _inventory_changed() -> void:
+	_balance_request+=1
 	refresh_on_return=true
 
 func _end_edit() -> void:

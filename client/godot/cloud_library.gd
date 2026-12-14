@@ -217,9 +217,9 @@ func _saved_deck(deck: Dictionary) -> void:
 		editor.rejected(0,"保存返回的卡组无法核对，请重试。")
 		return
 	_saved=deck
-	_notice="已保存到备用站。请选用卡组以更新下次出战。"
+	_notice="已保存。请选用卡组以更新下次出战。"
 	if deck.cards.size()<50:
-		_notice="草稿已保存到备用站。补齐 50 张后可出战。"
+		_notice="草稿已保存。补齐 50 张后可出战。"
 	editor=null
 	_refresh(true)
 
@@ -233,14 +233,14 @@ func _screen() -> void:
 	UI.panel(self,UI.SCREEN.grow(4),Color("061420"))
 	UI.picture(self,preload("res://mark.svg"),Rect2(40,29,50,50))
 	UI.text(self,"我的卡库",Rect2(108,17,243,77),37,UI.ICE,true)
-	UI.text(self,"备用站",Rect2(309,20,155,69),22,UI.PALE)
+	UI.text(self,"云端同步",Rect2(309,20,155,69),22,UI.PALE)
 	for i in range(2):
 		var tint := UI.GOLD if inventory==(i==1) else Color.TRANSPARENT
 		UI.button(self,"卡牌库存" if i else "我的卡组",Rect2(593+i*210,21,197,68),_tab.bind(i==1),tint,24)
 	UI.button(self,"重新读取",Rect2(1178,21,181,68),_refresh,Color.TRANSPARENT,22).disabled=loading
 	UI.button(self,"返回",Rect2(1374,21,183,68),close,Color.TRANSPARENT,22)
 	if loading or error:
-		UI.text(self,error if error else "正在读取备用站卡库…",Rect2(144,319,1312,200),31,UI.RED if error else UI.PALE,true,true)
+		UI.text(self,error if error else "正在读取卡库…",Rect2(144,319,1312,200),31,UI.RED if error else UI.PALE,true,true)
 		return
 	if not inventory:
 		UI.button(self,"新建卡组",Rect2(400,21,179,68),_edit.bind({}),UI.GREEN,22)
@@ -302,7 +302,7 @@ func _preview() -> void:
 		_pager(content,Rect2(567,726,455,59),card_page,cards.size(),CARD_PAGE,_goto_preview)
 	else:
 		UI.text(content,preview.reason,Rect2(613,323,864,151),30,UI.RED,true,true)
-		var hint: String="点「编辑卡组」添加卡牌。" if preview.editable else "请在备用站修改并保存卡组，再重新读取。"
+		var hint: String="点「编辑卡组」添加卡牌。" if preview.editable else "请在网页端修改并保存卡组，再重新读取。"
 		UI.text(content,hint,Rect2(570,472,983,92),24,UI.PALE,false,true)
 	UI.button(content,"选用此卡组" if preview.refs else "不可选用",Rect2(1104,718,447,74),_choose,UI.GOLD,27).disabled=not preview.refs
 	UI.text(content,_notice if _notice else "普通版可自由使用。练习可用全部 OHR，联机时未持有的 OHR 自动以普通版出战。",Rect2(569,806,983,61),22,UI.GREEN if _notice else UI.PALE)

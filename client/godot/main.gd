@@ -11,6 +11,7 @@ var panels := preload("res://duel_panels.gd").new()
 var full := preload("res://full_lobby.gd").new()
 var library := preload("res://site_library.gd").new()
 var custom := preload("res://site_custom.gd").new()
+var tutorial := preload("res://tutorial_controller.gd").new()
 @onready var hud: CanvasLayer = $HUD
 var state := {}
 var game_id := ""
@@ -21,6 +22,8 @@ var status: Control
 var popup: Control
 var pending_since := 0
 var _resync := false
+var _watching := false
+var _watch_generation := 0
 var _from_sandbox := false
 var _pending_concede := false
 var _refresh_generation := 0
@@ -52,6 +55,7 @@ func _ready() -> void:
 	net.expired.connect(_logout)
 	front.action.connect(_action)
 	play.start_game.connect(_join)
+	play.watch_game.connect(_join.bind(true))
 	play.practice.connect(_local)
 	market.inspect.connect(panels.inspect)
 	library.inspect.connect(panels.inspect)
@@ -64,9 +68,12 @@ func _ready() -> void:
 	board.command.connect(_submit)
 	board.cinema.finished.connect(_cinema_done)
 	board.page_requested.connect(_page)
-	board.inspect.connect(panels.inspect)
+	board.inspect.connect(_inspect_card)
 	panels.z_index = 50
 	panels.request.connect(_page)
+	add_child(tutorial)
+	tutorial.setup(hud,board,panels)
+	tutorial.returned.connect(_return_to_lobby)
 	full.battle.connect(_present)
 	full.problem.connect(panels.problem)
 	$Arena.set_lobby(false)
@@ -75,6 +82,8 @@ func _ready() -> void:
 
 func _logout(message: String) -> void:
 	_refresh_generation+=1
+	_clear_observer()
+	tutorial.close()
 	UI.use_back("default")
 	custom.close()
 	game_id=""
@@ -104,14 +113,23 @@ func _logout(message: String) -> void:
 
 func _connection(ready: bool) -> void:
 	UI.clear(status)
+	if tutorial.active:
+		return
 	if not ready:
+		_watch_generation+=1
 		if net.authenticated:
 			var label := "网络已断开  ·  本局可继续" if board.visible and not game_id else "正在重新连接…"
 			UI.panel(status,Rect2(540,3,520,50),Color("401812f7"),UI.RED)
 			UI.text(status,label,Rect2(546,3,508,50),21,UI.RED,true,true)
 		return
 	if game_id:
-		_sync()
+		if _watching:
+			_restore_observer()
+		else:
+			_sync()
+		return
+	if play.room.get("mySeat")=="spectator":
+		play.reconnect_waiting_spectator()
 		return
 	if board.visible or library.visible or custom.visible or sandbox.visible:
 		return
@@ -170,7 +188,7 @@ func _action(key: String) -> void:
 	if key=="back":
 		_back()
 		return
-	if not net.authenticated or market.busy or play.busy or custom.busy:
+	if tutorial.active or not net.authenticated or market.busy or play.busy or custom.busy:
 		return
 	if play.room or play.queued:
 		front.notice.text="请先离开好友房间或取消匹配。"
@@ -178,7 +196,7 @@ func _action(key: String) -> void:
 	if key=="logout":
 		net.reset()
 		return
-	if not net.online and key!="practice":
+	if not net.online and key not in ["practice","tutorial"]:
 		if not front.visible:
 			_collection_closed()
 		front.notice.text="正在重新连接。"
@@ -188,8 +206,15 @@ func _action(key: String) -> void:
 	if custom.visible:
 		custom.close()
 	match key:
+		"tutorial":
+			front.hide()
+			UI.clear(status)
+			board.quiet=quiet
+			tutorial.open(net.account)
 		"battle","friend","practice":
 			play.open(key)
+			if net.online:
+				play.load_deck()
 		"sandbox": _sandbox()
 		"library","inventory":
 			library.open("",key=="inventory")
@@ -200,7 +225,9 @@ func _action(key: String) -> void:
 		"backs","ray","pets":
 			front.hide()
 			custom.open(key)
-		"store": market.store()
+		"store":
+			market.store()
+			market.refresh_balance()
 		"square": market.square()
 		"resume": _join(front.resume_id)
 
@@ -231,6 +258,10 @@ func _sandbox() -> void:
 		sandbox.open()
 
 func _event(key: String, data: Variant) -> void:
+	if tutorial.active:
+		if key=="friendInvite:received":
+			play.answer(false)
+		return
 	match key:
 		"gameStateUpdate":
 			if game_id and data is Dictionary and data.get("gameId")==game_id and data.has("players"):
@@ -252,7 +283,7 @@ func _event(key: String, data: Variant) -> void:
 			if _pending_concede and board.cinema.active:
 				return
 			_pending_concede=false
-			if game_id and not state:
+			if game_id and (not state or _watching):
 				_home()
 			panels.problem(str(data.get("message","操作失败")) if data is Dictionary else str(data))
 
@@ -271,10 +302,12 @@ func _answer(accept: bool) -> void:
 	popup.hide()
 	play.answer(accept)
 
-func _join(id: String) -> void:
-	if not id or not net.online or game_id==id:
+func _join(id: String, watching := false) -> void:
+	if tutorial.active or not id or not net.online or game_id==id:
 		return
 	game_id=id
+	_watching=watching
+	panels.watching=watching
 	_local_match=false
 	_refresh_generation+=1
 	state={}
@@ -293,11 +326,31 @@ func _join(id: String) -> void:
 	UI.button(status,"返回大厅",Rect2(654,488,292,70),_home)
 	_sync()
 
+func _clear_observer() -> void:
+	_watch_generation+=1
+	_watching=false
+	panels.watching=false
+
+func _restore_observer() -> void:
+	# A disconnect removes the watcher from the room. Recheck the seat via
+	# HTTP first, and never fall back to joining as either active player.
+	_watch_generation+=1
+	var ticket := _watch_generation
+	thinking=false
+	var room := await net.api("/api/games/friend/join",{"roomCode":game_id.trim_prefix("friend_"),"seat":"spectator"})
+	if ticket!=_watch_generation or not _watching or not net.online:
+		return
+	if room.get("gameId")!=game_id or room.get("mySeat")!="spectator" or not room.get("started"):
+		_home()
+		panels.problem(str(room.get("error","无法恢复观战，请重新加入好友房。")))
+		return
+	_sync()
+
 func _sync() -> void:
 	_resync=true
 	thinking=true
 	pending_since=Time.get_ticks_msec()
-	net.send("joinGame",{"gameId":game_id,"seat":"player"})
+	net.send("joinGame",{"gameId":game_id,"seat":"spectator" if _watching else "player"})
 
 func _reset_local_hud() -> void:
 	_local_clocks=[300000,300000]
@@ -329,15 +382,19 @@ func _present(view: Dictionary) -> void:
 	var previous := {} if _resync else state
 	_resync=false
 	if game_id:
+		if bool(view.get("watching",false))!=_watching:
+			_home()
+			panels.problem("房间席位已变更，请重新加入。")
+			return
 		view.remote=game_id
 		view.online=true
-		view.watching=false
+		view.watching=_watching
 		view.mode=game_id.get_slice("_",0)
 		if previous and previous.get("revision")==view.get("revision") and not view.get("error"):
 			board.cinema.sync_time(view.get("cinema",{}))
 			board.update_timers(view)
 			return
-		board.deck_title="云端对战"
+		board.deck_title="好友房观战" if _watching else "云端对战"
 		panels.share_code=""
 	else:
 		board.deck_title="简单人机"
@@ -388,6 +445,9 @@ func _maybe_auto_pass_local() -> void:
 		_submit.call_deferred([1007])
 
 func _cinema_done() -> void:
+	if tutorial.active:
+		tutorial.after_cinema()
+		return
 	if not state or not board.visible:
 		return
 	if state.done:
@@ -401,6 +461,11 @@ func _cinema_done() -> void:
 		_maybe_auto_pass_local()
 
 func _submit(ids: Array) -> void:
+	if _watching:
+		return
+	if tutorial.active:
+		tutorial.submit(ids)
+		return
 	if board.cinema.active or thinking or not net.authenticated or not state or state.done:
 		return
 	if game_id and not net.online:
@@ -440,7 +505,7 @@ func _process(_dt: float) -> void:
 		_sync()
 
 func _send_concede() -> void:
-	if not net.authenticated or not state or state.get("done",false):
+	if _watching or not net.authenticated or not state or state.get("done",false):
 		_pending_concede=false
 		return
 	if game_id:
@@ -457,8 +522,20 @@ func _send_concede() -> void:
 	_pending_concede=false
 	_submit([9999])
 
+func _inspect_card(card: Dictionary) -> void:
+	if tutorial.active:
+		tutorial.inspect(card)
+	else:
+		panels.inspect(card)
+
 func _page(key: String) -> void:
+	if tutorial.active:
+		if key=="menu":
+			tutorial.pause()
+		return
 	if not state:
+		return
+	if _watching and key in ["surrender","concede","auto","again"]:
 		return
 	if board.cinema.active and key not in ["menu","surrender","concede","leave","home","rules","history","catalog","prompt"]:
 		return
@@ -474,8 +551,8 @@ func _page(key: String) -> void:
 			_page("menu")
 		"menu":
 			if game_id:
-				var users: Array = state.players.map(func(p):return {"user":p.get("name",p.uid)})
-				panels.online_menu({"room":game_id,"seat":0,"mode":state.mode,"players":users},net.user.username,quiet,board.cinema.audio.muted)
+				var users: Array = state.players.map(func(p):return {"user":p.get("displayName",p.get("name",p.get("uid","")))})
+				panels.online_menu({"room":game_id,"seat":2 if _watching else 0,"mode":state.mode,"players":users},net.user.username,quiet,board.cinema.audio.muted)
 			else:
 				var players_list: Array = state.get("players", [])
 				var p0_name := str(players_list[0].get("displayName", players_list[0].get("name", net.user.get("displayName", net.user.get("username", "我方"))))) if players_list.size() > 0 else "我方"
@@ -505,7 +582,7 @@ func _home() -> void:
 	if game_id:
 		net.send("leaveGame",game_id)
 	game_id=""
-	_local_match=false
+	_clear_observer()
 	thinking=false
 	_resync=false
 	_pending_concede=false
@@ -523,7 +600,9 @@ func _home() -> void:
 		_return_to_lobby()
 
 func _back() -> void:
-	if popup.visible:
+	if tutorial.active:
+		tutorial.back()
+	elif popup.visible:
 		_answer(false)
 	elif panels.visible:
 		panels.back()
@@ -552,15 +631,29 @@ func _back() -> void:
 
 func _input(event: InputEvent) -> void:
 	if event is InputEventScreenTouch or event is InputEventScreenDrag:
-		board.track_touch(event,not board.visible or panels.visible or popup.visible)
+		var blocked := not board.visible or panels.visible or popup.visible
+		if tutorial.active:
+			var hovered := get_viewport().gui_get_hovered_control()
+			blocked = blocked or tutorial.blocked() or (hovered != null and tutorial.ui.is_ancestor_of(hovered))
+		board.track_touch(event,blocked)
 	if event.is_action_pressed("ui_cancel"):
 		get_viewport().set_input_as_handled()
 		_back()
 	elif event is InputEventMouseButton and event.pressed and event.button_index==MOUSE_BUTTON_RIGHT and board.visible:
 		get_viewport().set_input_as_handled()
-		if panels.visible or not board.inspect_at(event.position):
+		if panels.visible or (tutorial.active and tutorial.blocked()) or not board.inspect_at(event.position):
 			_back()
 
 func _notification(what: int) -> void:
 	if what==NOTIFICATION_WM_GO_BACK_REQUEST and is_node_ready():
 		_back()
+	if what==NOTIFICATION_APPLICATION_FOCUS_IN and is_node_ready() and net.online and not game_id and not board.visible:
+		if library.visible:
+			library.refresh_visible()
+		elif front.visible:
+			if front.active=="store":
+				market.refresh_balance()
+			elif front.active in ["battle","practice","friend"] and not play.queued and not play.busy:
+				play.load_deck()
+			elif not front.active:
+				_refresh()

@@ -12,11 +12,13 @@ var buy_buttons: Array[Button] = []
 var selectors := [[],[]]
 var clock := 0.0
 var locked := false
+var _coins: Label
+var _pity: Label
 
 func present(profile: Dictionary, order: Dictionary) -> void:
 	Front.icon(self,"coin",Rect2(76,33,34,34),UI.GOLD)
 	UI.text(self,"持有金币",Rect2(123,22,126,56),25,UI.PALE,true)
-	UI.text(self,str(int(profile.get("coins",0))),Rect2(261,21,320,56),32,UI.GOLD,true)
+	_coins=UI.text(self,"",Rect2(261,21,320,56),32,UI.GOLD,true)
 	for i in 2:
 		var left := 68+i*748
 		UI.text(self,NAMES[i],Rect2(left+336,173,334,72),40,Color.WHITE,true)
@@ -41,9 +43,15 @@ func present(profile: Dictionary, order: Dictionary) -> void:
 		locked = false
 		UI.text(self,"上次购买尚未确认，重试原订单不会重复扣款。",Rect2(545,19,980,60),23,UI.GOLD,true,true)
 	else:
+		_pity=UI.text(self,"",Rect2(62,660,1476,54),22,Color("d6c7b6"),false,true)
+	update_balance(profile)
+
+func update_balance(profile: Dictionary) -> void:
+	_coins.text=str(int(profile.get("coins",0)))
+	if _pity:
 		var sr := maxi(0,10-int(profile.get("packsSinceSR",0)))
 		var ur := maxi(0,50-int(profile.get("packsSinceUR",0)))
-		UI.text(self,"基础包保底     SR  剩余 %d 包       UR / SER  剩余 %d 包"%[sr,ur],Rect2(62,660,1476,54),22,Color("d6c7b6"),false,true)
+		_pity.text="基础包保底     SR  剩余 %d 包       UR / SER  剩余 %d 包"%[sr,ur]
 
 func _choose(i: int, count: int) -> void:
 	counts[i] = count

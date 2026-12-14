@@ -11,6 +11,7 @@ signal inspect(card: Dictionary)
 var offers: Offers
 var stage: Stage
 var generation := 0
+var _balance_version := 0
 var net: Node
 var front: Front
 var cards := {}
@@ -32,6 +33,7 @@ func setup(session: Node, screen: Front, catalog: Dictionary) -> void:
 
 func reset() -> void:
 	generation += 1
+	_balance_version += 1
 	offers = null
 	stage = null
 	pack_type = "basic"
@@ -57,6 +59,20 @@ func store(kind := "basic") -> void:
 	offers.present(front.profile,pending)
 	offers.purchase.connect(_purchase)
 
+func refresh_balance() -> void:
+	if busy or packs or not net.authenticated or not is_instance_valid(offers):
+		return
+	_balance_version+=1
+	var ticket := _balance_version
+	var view := offers
+	var profile: Dictionary = await net.api("/api/user/profile")
+	if ticket!=_balance_version or not is_instance_valid(view) or offers!=view or front.active!="store" or profile.has("error"):
+		return
+	for key in ["coins","cardCrystals","totalPacks","packsSinceSR","packsSinceUR"]:
+		if profile.has(key):
+			front.profile[key]=profile[key]
+	view.update_balance(front.profile)
+
 func _purchase(kind: String, count: int) -> void:
 	if busy or packs or (pending and pending.packType!=kind):
 		return
@@ -68,6 +84,7 @@ func _buy(count: int) -> void:
 		return
 	if not pending:
 		pending = {"packType":pack_type,"count":count,"requestId":Crypto.new().generate_random_bytes(16).hex_encode()}
+	_balance_version+=1
 	var ticket := generation
 	busy = true
 	offers.lock()

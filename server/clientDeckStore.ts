@@ -13,7 +13,7 @@ export async function readLibrary(pool: Pool, user: string) {
 }
 
 export async function writeLibraryDeck(pool: Pool, user: string, data: Record<string, unknown>,
-  check: () => unknown, now = Date.now, sessionVersion?: number) {
+  check: () => unknown, now = Date.now, sessionVersion?: number, kind: 'web' | 'godot-v1' = 'web') {
   const input = clientDeckInput(data, user);
   const conflict = () => new Failure(409, '卡组已在其他地方修改，请刷新后重试或另存为新卡组');
   const db = await pool.getConnection();
@@ -21,7 +21,9 @@ export async function writeLibraryDeck(pool: Pool, user: string, data: Record<st
     await db.beginTransaction();
     // Serialize creations per account, including simultaneous retries. The
     // deck lock also excludes Web writes during the revision check and save.
-    const [account] = await db.query('SELECT id, session_version FROM users WHERE id = ? FOR UPDATE', [user]);
+    const [account] = await db.query(kind === 'godot-v1'
+      ? 'SELECT id, client_session_version AS session_version FROM users WHERE id = ? FOR UPDATE'
+      : 'SELECT id, session_version FROM users WHERE id = ? FOR UPDATE', [user]);
     if (!account || String(account.id) !== user ||
         (sessionVersion !== undefined && Number(account.session_version ?? 0) !== sessionVersion)) {
 

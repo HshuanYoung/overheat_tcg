@@ -57,6 +57,13 @@ var share_code := ""
 var page_kind := ""
 var faces: Dictionary
 var write_clipboard: Callable = _write_share
+var _detail_fields := {}
+
+func tutorial_rect(field: String) -> Rect2:
+	if page_kind != "inspect" or not _detail_fields.has(field):
+		return Rect2()
+	var box: Rect2 = _detail_fields[field]
+	return get_global_transform() * box
 
 func _ready() -> void:
 	z_index = 50
@@ -67,6 +74,7 @@ func _ready() -> void:
 func dismiss() -> void:
 	hide()
 	UI.clear(self)
+	_detail_fields.clear()
 	on_back = Callable()
 	page_kind = ""
 
@@ -315,7 +323,7 @@ func _copy_share(code: String, status: Label) -> void:
 	status.text = "已复制，在网页组卡页选择「导入」" if copied else "无法复制，请手动输入下方分享码"
 	status.add_theme_color_override("font_color", UI.GREEN if copied else UI.RED)
 
-func inspect(card: Dictionary, previous := Callable()) -> void:
+func inspect(card: Dictionary, previous := Callable(), explain_fields := false) -> void:
 	if not UI.can_inspect(card):
 		return
 	var heading := ""
@@ -338,13 +346,15 @@ func inspect(card: Dictionary, previous := Callable()) -> void:
 		UI.picture(self, face, Rect2(242,149,479,674))
 	else:
 		UI.text(self, card.name, Rect2(258,160,453,629), 52, UI.GOLD, true, true)
-	UI.text(self, card.name, Rect2(779,145,555,94), 34, UI.ICE, true)
+	_detail_fields.name = UI.text(self, card.name, Rect2(779,145,555,94), 34, UI.ICE, true).get_rect()
 	var kind: String = Board.TYPES.get(card.type, "选项")
 	var on_unit: bool = card.get("sourceZone",card.zone) == "unit"
 	var multicolor: bool = on_unit and card.get("colors", []).size() > 1
-	var info := "%s  /  %s%s色  /  费用 %d" % [kind, "原色 " if multicolor else "", Board.COLORS.get(card.color, "无"), int(card.cost)]
+	var category := "%s  /  %s%s色" % [kind, "原色 " if multicolor else "", Board.COLORS.get(card.color, "无")]
+	var cost := "费用 %d" % int(card.cost)
 	if card.get("baseCost",card.cost) != card.cost:
-		info += "（原 %d）"%int(card.baseCost)
+		cost += "（原 %d）"%int(card.baseCost)
+	var info := category + "  /  " + cost
 	if card.feijing:
 		info += "  /  菲晶"
 	if card.get("rush", false):
@@ -355,13 +365,20 @@ func inspect(card: Dictionary, previous := Callable()) -> void:
 		info += "  /  神依"
 	if card.get("heroic", false):
 		info += "  /  英勇"
-	UI.text(self, info, Rect2(780,242,550,52), 23, UI.GREEN)
+	var line := UI.text(self, info, Rect2(780,242,550,52), 23, UI.GREEN)
+	var points := line.get_theme_font_size("font_size")
+	var left := UI.body.get_string_size(category + "  /  ",HORIZONTAL_ALIGNMENT_LEFT,-1,points).x
+	var type_width := UI.body.get_string_size(category,HORIZONTAL_ALIGNMENT_LEFT,-1,points).x
+	var cost_width := UI.body.get_string_size(cost,HORIZONTAL_ALIGNMENT_LEFT,-1,points).x
+	_detail_fields.type = Rect2(line.position, Vector2(type_width,line.size.y))
+	_detail_fields.cost = Rect2(line.position + Vector2(left,0), Vector2(cost_width,line.size.y))
+	_detail_fields.color = _detail_fields.type
 	var cursor := 297
 	if card.type == "UNIT":
 		var stats := "伤害 %d     力量 %d" % [int(card.damage), int(card.power)]
 		if on_unit:
 			stats += "     横置" if card.exhausted else "     竖置"
-		UI.text(self, stats, Rect2(780,cursor,550,51), 25, UI.GOLD, true)
+		_detail_fields.stats = UI.text(self, stats, Rect2(780,cursor,550,51), 25, UI.GOLD, true).get_rect()
 		cursor += 54
 		if multicolor:
 			UI.text(self, "当前颜色    " + Board.color_names(card), Rect2(780,cursor,553,46), 23, UI.GREEN)
@@ -387,10 +404,18 @@ func inspect(card: Dictionary, previous := Callable()) -> void:
 	cursor += 22
 	var desc := str(card.desc) if card.desc else "无额外效果"
 	var needs := Board.requirements(card)
-	if needs:
+	if needs and explain_fields:
+		# Separate the two highlights so the color frame never crosses the effect.
+		var requirement := UI.text(self,"颜色需求    "+needs,Rect2(780,cursor,552,42),22,UI.ICE)
+		_detail_fields.color = requirement.get_rect()
+		cursor += 66
+	elif needs:
 		desc = needs + "\n" + desc
 	var influences: Array = card.get("influences",[])
 	var content := _copy(desc,Rect2(780,cursor,552,735-cursor),22,false,desc.length()>90 or desc.count("\n")>=4 or influences.size()>1)
+	var text_box := content.get_rect()
+	text_box.size.y = clampf(content.get_content_height(),36.0,text_box.size.y)
+	_detail_fields.effect = text_box
 	if influences:
 		content.push_color(UI.GOLD)
 		content.add_text("\n\nINFLUENCED BY    影响来源")

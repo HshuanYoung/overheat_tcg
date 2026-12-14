@@ -1,4 +1,4 @@
-// Dedicated local p5_test fixtures only. Set P5_DB_PASSWORD and CROSSPLAY_PASSWORD.
+// Dedicated local p5_test fixtures only. Set P5_DB_PASSWORD, CROSSPLAY_PORT and CROSSPLAY_PASSWORD.
 // node --import tsx script/test-client-targets.mts
 import assert from 'node:assert/strict';
 import { randomInt, randomUUID } from 'node:crypto';
@@ -12,7 +12,9 @@ import type { Card, GameState } from '../src/types/game';
 
 type ProtectedCard = Card & { data?: { preventNextDestroy?: boolean; preventNextDestroySourceName?: string } };
 
-const host = 'http://127.0.0.1:33470';
+const port = process.env.CROSSPLAY_PORT || '33470';
+assert(/^\d{1,5}$/.test(port));
+const host = 'http://127.0.0.1:' + port;
 const alice = 'p5alice', bob = 'p5bob';
 const sockets: Socket[] = [];
 const password = process.env.CROSSPLAY_PASSWORD;
@@ -21,9 +23,7 @@ await initServerCardLibrary();
 const db = await maria.createConnection({host:'127.0.0.1',port:33469,user:'root',
   database:'p5_test',password:process.env.P5_DB_PASSWORD});
 const ids = new Set<string>();
-async function fixture(mode: 'match' | 'friend', withObserver = false) {
-  const roomCode = withObserver ? String(randomInt(10000000, 100000000)) : undefined;
-  const gameId = roomCode ? 'friend_' + roomCode : mode + '_target_' + randomUUID().slice(0,8);
+function targetFixture(withObserver: boolean) {
   const sandbox = createFixture();
   const p = sandbox.players.player;
   p.hand = [{cardRef:'201000059'},{cardRef:'102000093'}];
@@ -44,6 +44,11 @@ async function fixture(mode: 'match' | 'friend', withObserver = false) {
     p.deck.length -= 4;
     q.deck.length -= 3;
   }
+  return sandbox;
+}
+async function fixture(mode: 'match' | 'friend', withObserver = false, sandbox = targetFixture(withObserver)) {
+  const roomCode = mode === 'friend' ? String(randomInt(10000000, 100000000)) : undefined;
+  const gameId = roomCode ? 'friend_' + roomCode : mode + '_target_' + randomUUID().slice(0,8);
   const state = createSandboxGameState({ sandbox, gameId, roomCode, playerUid:alice, opponentUid:bob,
     playerName:alice, opponentName:bob, hostUid:alice });
   state.mode = mode;
@@ -62,15 +67,15 @@ async function inspect(id: string): Promise<GameState> {
   assert.deepEqual(state.playerIds,[alice,bob]);
   return state;
 }
-async function enter(gameId:string, user:string, godot:boolean, watching = false) {
+async function enter(gameId:string, user:string, watching = false) {
   const response = await fetch(host+'/api/login',{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({username:user,password})});
+    body:JSON.stringify({username:user,password,client:'godot-v1'})});
   const {token} = await response.json();
   assert(token);
   if (watching) {
     const joined = await fetch(host+'/api/games/friend/join',{method:'POST',
       headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
-      body:JSON.stringify({roomCode:gameId.slice('friend_'.length)})});
+      body:JSON.stringify({roomCode:gameId.slice('friend_'.length),seat:'spectator'})});
     assert.equal(joined.status,200);
     const room = await joined.json();
     assert.equal(room.gameId,gameId);
@@ -79,12 +84,17 @@ async function enter(gameId:string, user:string, godot:boolean, watching = false
   }
   const current = await fetch(host+'/api/games/current',{headers:{Authorization:'Bearer '+token}});
   assert.equal((await current.json()).gameId,watching ? null : gameId);
-  const socket = io(host,{auth:godot ? {client:'godot-v1'} : {},transports:['websocket'],reconnection:false});
+  const socket = io(host,{auth:{client:'godot-v1'},transports:['websocket'],reconnection:false});
   sockets.push(socket);
   let last:any, failure:any;
   socket.on('connect',()=>socket.emit('authenticate',token));
   socket.on('authenticated',()=>socket.emit('joinGame',{gameId,seat:watching ? 'spectator' : 'player'}));
-  socket.on('gameStateUpdate',state=>{last=state;});
+  socket.on('gameStateUpdate',state=>{
+    assert.equal(state.watching, watching);
+    assert.deepEqual(state.players[1].hand, []);
+    assert.doesNotMatch(JSON.stringify(state), /pendingQuery|gamecardId|friendReadyDecks/);
+    last=state;
+  });
   socket.on('error',e=>{failure=e;});
   socket.on('gameError',e=>{failure=e;});
   async function wait(accept:(v:any)=>boolean) {
@@ -93,7 +103,7 @@ async function enter(gameId:string, user:string, godot:boolean, watching = false
       if(last && accept(last))return last;
       await sleep(35);
     }
-    throw Error(JSON.stringify([user,last?.phase,last?.step,last?.callbackKey,last?.pendingQuery?.callbackKey]));
+    throw Error(JSON.stringify([user,last?.phaseKey,last?.step,last?.callbackKey]));
   }
   async function send(action:string, payload:any={}) {
     while (last?.cinema?.until > Date.now()) await sleep(last.cinema.until - Date.now() + 8);
@@ -101,12 +111,22 @@ async function enter(gameId:string, user:string, godot:boolean, watching = false
   }
   const choose=(...ids:number[])=>send('CLIENT_COMMAND',{revision:last.revision,ids});
   await wait(v=>v.gameId===gameId);
-  return {get v(){return last;},send,choose,wait,socket};
+  function option(match: (value:any) => boolean) {
+    const choice = last.options.find(match);
+    assert(choice, 'Missing option: ' + last.options.map((o:any) => o.ref || o.name).join(', '));
+    return choice.id;
+  }
+  const targetSlot = (slot:number) => {
+    const unit = last.players[0].units.find((c:any) => c.slot === slot);
+    assert(unit);
+    return option(o=>o.cardId===unit.id);
+  };
+  return {get v(){return last;},choose,wait,socket,option,targetSlot};
 }
 async function run(mode:'match'|'friend') {
   const id=await fixture(mode);
-  const b=await enter(id,bob,false);
-  let a=await enter(id,alice,true);
+  const b=await enter(id,bob);
+  let a=await enter(id,alice);
   const before=await inspect(id);
   const original=before.players[alice];
   const target=original.unitZone[2]!.gamecardId;
@@ -115,35 +135,36 @@ async function run(mode:'match'|'friend') {
   assert.deepEqual([a.v.min,a.v.max],[1,1]);
   const pending=(await inspect(id)).pendingQuery!;
   assert.equal(pending.callbackKey,'DECLARE_EFFECT_TARGETS');
-  a=await enter(id,alice,false);
-  assert.equal(a.v.pendingQuery.id,pending.id);
-  assert(a.v.pendingQuery.options.some((o:any)=>o.card.gamecardId===target));
-  await a.send('SUBMIT_QUERY_CHOICE',{queryId:pending.id,selections:[target]});
-  await a.wait(v=>v.pendingQuery?.callbackKey==='PLAY_CARD_PAYMENT');
-  assert.equal(a.v.pendingQuery.context.declaredTargets[0].gamecardId,target);
-  assert.equal(a.v.pendingQuery.paymentCost,2);
-  assert.equal(a.v.players[alice].deck.length,45);
-  const paymentId=a.v.pendingQuery.id;
-  a=await enter(id,alice,true);
+  a=await enter(id,alice);
+  assert.equal(a.v.callbackKey,'DECLARE_EFFECT_TARGETS');
+  assert.equal((await inspect(id)).pendingQuery?.id,pending.id);
+  await a.choose(a.targetSlot(2));
+  await a.wait(v=>v.step==='payment');
+  const payment=(await inspect(id)).pendingQuery!;
+  assert.equal(payment.context.declaredTargets[0].gamecardId,target);
+  assert.equal(payment.paymentCost,2);
+  assert.equal(a.v.players[0].deck_count,45);
+  const paymentId=payment.id;
+  a=await enter(id,alice);
   assert.equal(a.v.step,'payment');
   assert.equal(a.v.players[0].deck_count,45);
   const saved=(await inspect(id)).pendingQuery!;
   assert.equal(saved.id,paymentId);
   assert.equal(saved.context.declaredTargets[0].gamecardId,target);
   await a.choose();
-  await b.wait(v=>v.priorityPlayerId===bob && v.counterStack[0]?.type==='PLAY');
-  assert.equal(b.v.counterStack[0].declaredTargets[0].gamecardId,target);
+  await b.wait(v=>v.step==='counter' && v.chain[0]?.kind==='PLAY');
+  assert.equal((await inspect(id)).counterStack[0].declaredTargets![0].gamecardId,target);
   const timeline = b.v.cinema;
   assert.deepEqual(timeline.events.map((e:any)=>[e.kind,e.ms]),[['pay',500],['pay',500],['play',2200]]);
   assert.deepEqual(timeline.events.slice(0,2).map((e:any)=>e.to.index),[0,1]);
   assert.equal(timeline.events[2].card.rarity,'R');
   assert.equal(timeline.until-timeline.events[0].startAt,3200);
   assert(timeline.until > Date.now());
-  const responseClock = b.v.players[bob].timeRemaining;
+  const responseClock = (await inspect(id)).players[bob].timeRemaining;
   // Deliberately bypass the test client's normal wait to simulate queued
   // clicks from a previous build. The server must discard both requests.
   b.socket.emit('gameAction',{gameId:id,action:'ADD_ANIMATION_TIME',payload:{duration:5000}});
-  b.socket.emit('gameAction',{gameId:id,action:'PASS_CONFRONTATION',payload:{}});
+  b.socket.emit('gameAction',{gameId:id,action:'CLIENT_COMMAND',payload:{revision:b.v.revision,ids:[1007]}});
   await sleep(180);
   const held=await inspect(id);
   assert.equal(held.cinema?.until,timeline.until);
@@ -152,8 +173,8 @@ async function run(mode:'match'|'friend') {
   assert.equal(held.counterStack.length,1);
   assert.equal(a.v.cinema.until,timeline.until);
   assert.deepEqual(a.v.cinema.events.map((e:any)=>e.seq),timeline.events.map((e:any)=>e.seq));
-  console.log('PASS',mode,'Web and Godot share 500+500+2200ms. Early pass and legacy extra time ignored.');
-  await b.send('PASS_CONFRONTATION');
+  console.log('PASS',mode,'Native players share 500+500+2200ms. Early pass and legacy extra time ignored.');
+  await b.choose(1007);
   await a.wait(v=>v.step==='main' && v.resolutions.length===1);
   await sleep(180);
   const state=await inspect(id);
@@ -171,16 +192,16 @@ async function run(mode:'match'|'friend') {
     await a.choose(a.v.options.find((c:any)=>c.ref==='102000093').id);
     await a.wait(v=>v.step==='payment');
     await a.choose();
-    await b.wait(v=>v.priorityPlayerId===bob && v.counterStack[0]?.card?.id==='102000093');
-    await b.send('PASS_CONFRONTATION');
+    await b.wait(v=>v.step==='counter' && v.chain[0]?.ref==='102000093');
+    await b.choose(1007);
     await a.wait(v=>v.step==='query');
     assert.deepEqual([a.v.min,a.v.max],[0,2]);
     const chosen=a.v.players[0].units[1];
     await a.choose(a.v.options.find((c:any)=>c.cardId===chosen.id).id);
     await a.wait(v=>v.step==='main' || (v.phaseKey==='COUNTERING' && v.chain.length));
     if(a.v.step!=='main'){
-      await b.wait(v=>v.priorityPlayerId===bob && v.counterStack[0]?.type==='EFFECT');
-      await b.send('PASS_CONFRONTATION');
+      await b.wait(v=>v.step==='counter' && v.chain[0]?.kind==='EFFECT');
+      await b.choose(1007);
     }
     await a.wait(v=>v.step==='main' && v.players[0].units[1].power===chosen.power+500);
     const units=a.v.players[0].units;
@@ -192,7 +213,7 @@ async function run(mode:'match'|'friend') {
     p.isGoddessMode=true;
     assert(ids.has(id));
     await db.query('UPDATE games SET state=? WHERE id=? AND status=0',[JSON.stringify(state),id]);
-    a=await enter(id,alice,true);
+    a=await enter(id,alice);
     await a.choose(a.v.options.find((c:any)=>c.ref==='101000063' && c.kind==='activate').id);
     await a.wait(v=>v.callbackKey==='DECLARE_EFFECT_TARGETS');
     assert.deepEqual([a.v.min,a.v.max],[2,2]);
@@ -201,8 +222,8 @@ async function run(mode:'match'|'friend') {
     await a.choose(...selected);
     await a.wait(v=>v.callbackKey==='ACTIVATE_COST_RESOLVE');
     await a.choose(...a.v.options.slice(0,2).map((c:any)=>c.id));
-    await b.wait(v=>v.priorityPlayerId===bob && v.counterStack[0]?.type==='EFFECT');
-    await b.send('PASS_CONFRONTATION');
+    await b.wait(v=>v.step==='counter' && v.chain[0]?.kind==='EFFECT');
+    await b.choose(1007);
     await a.wait(v=>v.step==='main' && v.resolutions.length===2);
     assert(a.v.players[0].units.slice(1).every((c:any)=>!c.exhausted));
     assert.equal(a.v.players[0].back_count,2);
@@ -212,42 +233,131 @@ async function run(mode:'match'|'friend') {
   await a.wait(v=>v.done);
 }
 
+// Keep the deterministic payment and multi-target takeover coverage from
+// crossplay without depending on an online two-player sandbox route.
+async function confrontation() {
+  const id = await fixture('friend',false,createFixture());
+  let a = await enter(id,alice), b = await enter(id,bob);
+  assert.equal(a.v.strategy,'ON');
+  assert.equal(b.v.strategy,'ON');
+  const revive = (await inspect(id)).players[alice].grave[0].gamecardId;
+  await a.choose(a.option(c=>c.ref==='203000096' && c.kind==='play'));
+  for (const key of ['DECLARE_EFFECT_TARGETS','ACTIVATE_COST_RESOLVE']) {
+    await a.wait(v=>v.callbackKey===key);
+    await a.choose(a.option(c=>c.ref==='103000334'));
+  }
+  await a.wait(v=>v.step==='payment');
+  a = await enter(id,alice);
+  assert.equal(a.v.step,'payment');
+  assert.equal(a.v.pending.ref,'203000096');
+  assert.equal(a.v.players[0].deck_count,46);
+  assert.equal(a.v.timerOwner,0);
+  // The connection can close before the payment reaches the server.
+  // Only a freshly offered payment prompt permits a new confirmation.
+  await a.choose();
+  a.socket.disconnect();
+  a = await enter(id,alice);
+  if (a.v.step==='payment') {
+    assert.equal(a.v.players[0].deck_count,46);
+    await a.choose();
+  }
+  await Promise.all([b.wait(v=>v.step==='counter' && v.chain.length===1),
+    a.wait(v=>v.step==='waiting' && v.chain.length===1)]);
+  const clock = b.v.players[0].timeRemaining;
+  assert.equal(b.v.timerOwner,0);
+  assert.equal(a.v.players[0].deck_count,42);
+  assert.equal(a.v.strategy,'ON');
+  assert.equal(a.v.timerOwner,1);
+  assert.equal((await inspect(id)).pendingQuery ?? null,null);
+  b = await enter(id,bob);
+  assert.equal(b.v.step,'counter');
+  assert.equal(b.v.strategy,'ON');
+  assert.equal(b.v.timerOwner,0);
+  assert(b.v.players[0].timeRemaining>0 && b.v.players[0].timeRemaining<=clock);
+  console.log('PASS payment disconnect, no replay, restored priority, timer and strategy');
+  await b.choose(b.option(c=>c.ref==='201000132'));
+  await b.wait(v=>v.callbackKey==='DECLARE_EFFECT_TARGET_MODE');
+  await b.choose(b.option(c=>c.name.includes('对手')));
+  await b.wait(v=>v.callbackKey==='DECLARE_EFFECT_TARGETS');
+  assert.equal(b.v.min,2);
+  // One selection must not commit the two-card draft or spend the card.
+  const rejected = new Promise<void>((resolve,reject)=>{
+    const timeout = setTimeout(()=>reject(Error('Partial payment was not rejected')),6000);
+    b.socket.once('error',()=>{clearTimeout(timeout);resolve();});
+  });
+  await b.choose(b.option(c=>c.cardId===b.v.players[1].grave[2].id));
+  await rejected;
+  b = await enter(id,bob);
+  assert.equal(b.v.callbackKey,'DECLARE_EFFECT_TARGETS');
+  assert.equal(b.v.min,2);
+  assert.equal(b.v.players[1].exile.length,0);
+  const source = b.v.players[1].grave;
+  await b.choose(...[2,1].map(i=>b.option(c=>c.cardId===source[i].id)));
+  await b.wait(v=>v.step==='payment');
+  b = await enter(id,bob);
+  assert.equal(b.v.step,'payment');
+  assert.equal(b.v.players[0].deck_count,48);
+  await b.choose();
+  await a.wait(v=>v.step==='counter' && v.chain.length===2);
+  await a.choose(1007);
+  await Promise.all([a.wait(v=>v.phaseKey==='MAIN' && v.players[0].units[0]?.ref==='103000334'),
+    b.wait(v=>v.phaseKey==='MAIN' && v.resolutions.length===2)]);
+  assert.equal((await inspect(id)).players[alice].unitZone[0]?.gamecardId,revive);
+  assert.deepEqual(b.v.resolutions.map((r:any)=>[r.card.ref,r.owner,r.result]),
+    [['201000132',0,'resolved'],['203000096',1,'resolved']]);
+  await b.choose(9999);
+  await Promise.all([a.wait(v=>v.done),b.wait(v=>v.done)]);
+  // Duplicate, late surrender cannot change the terminal projection.
+  await a.choose(9999);
+  await sleep(250);
+  assert.equal(a.v.winner,0);
+  assert.equal(b.v.winner,1);
+  console.log('PASS friend room interrupted multi-target draft, both LIFO resolutions and terminal lock');
+}
+
 async function observe() {
   const id = await fixture('friend',true);
-  const a = await enter(id,alice,true);
-  const b = await enter(id,bob,false);
-  const watch = await enter(id,'p5guest',false,true);
-  for (const [i,uid,slot,ref] of [[0,alice,2,'103000080'],[1,bob,6,'103000081']] as const) {
+  const a = await enter(id,alice);
+  const b = await enter(id,bob);
+  const watch = await enter(id,'p5guest',true);
+  for (const [i,slot,ref] of [[0,2,'103000080'],[1,6,'103000081']] as const) {
     const player = a.v.players[i];
     const [back] = player.back;
     assert.deepEqual([back.ref,back.slot,back.faceDown],[ref,slot,true]);
     assert(back.cardId > 0);
-    for (const web of [b.v,watch.v]) {
-      const face = web.players[uid].erosionBack[slot];
-      assert.deepEqual([face.id,face.displayState],[ref,'BACK_UPRIGHT']);
-      assert.equal(face.gamecardId,watch.v.players[uid].erosionBack[slot].gamecardId);
-      assert.deepEqual(web.players[uid].playerStatus,player.status);
+    for (const other of [b.v.players[1-i], watch.v.players[i]]) {
+      const face = other.back[0];
+      assert.deepEqual([face.ref,face.slot,face.faceDown],[ref,slot,true]);
+      assert.deepEqual(other.status,player.status);
     }
     assert.equal(player.status.rules.length,1);
     assert.equal(player.status.rules[0].sources.length,2);
     assert.equal(player.status.wealth,i === 0 ? 3 : 0);
-    assert(watch.v.players[uid].deck.every((c:Card)=>!c.id));
+    assert.equal(watch.v.players[i].deck,undefined);
+    assert.deepEqual(watch.v.players[i].hand,[]);
   }
-  assert(b.v.players[alice].hand.every((c:Card)=>!c.id));
+  assert.deepEqual(b.v.players[1].hand,[]);
   assert.equal(a.v.players[1].hand.length,0);
-  assert(!a.v.players[1].exile[0].ref && !watch.v.players[bob].exile[0].id);
-  await watch.send('SURRENDER');
+  assert(!a.v.players[1].exile[0].ref && !watch.v.players[1].exile[0].ref);
+  await watch.choose(9999);
+  const before = [watch.v,b.v];
   await a.choose(a.v.options.find((c:any)=>c.ref==='201000059').id);
   await Promise.all([a.wait(v=>v.callbackKey==='DECLARE_EFFECT_TARGETS'),
-    watch.wait(v=>v.pendingQuery?.id==='waiting'), b.wait(v=>v.pendingQuery?.id==='waiting')]);
-  assert.deepEqual(watch.v.pendingQuery.options,[]);
+    watch.wait(v=>v!==before[0]), b.wait(v=>v!==before[1])]);
+  for (const seat of [watch,b]) {
+    assert.equal(seat.v.step,'waiting');
+    assert.equal(seat.v.prompt,'');
+    assert.equal(seat.v.callbackKey,'');
+    assert.deepEqual(seat.v.options,[]);
+  }
   const state = await inspect(id);
   assert.deepEqual(state.spectatorIds,['p5guest']);
   assert.equal(state.pendingQuery?.playerUid,alice);
-  const resumed = await enter(id,alice,false);
-  assert.equal(resumed.v.pendingQuery.id,state.pendingQuery?.id);
-  assert.equal(resumed.v.players[bob].erosionBack[6].id,'103000081');
-  assert.deepEqual(resumed.v.players[alice].playerStatus,a.v.players[0].status);
+  const resumed = await enter(id,alice);
+  assert.equal((await inspect(id)).pendingQuery?.id,state.pendingQuery?.id);
+  assert.equal(resumed.v.callbackKey,'DECLARE_EFFECT_TARGETS');
+  assert.equal(resumed.v.players[1].back[0].ref,'103000081');
+  assert.deepEqual(resumed.v.players[0].status,a.v.players[0].status);
   const events = new Map<number,any>();
   const observedDestinations = new Map<string,Set<string>>();
   watch.socket.on('gameStateUpdate',v=>{
@@ -259,44 +369,45 @@ async function observe() {
       observedDestinations.set(event.card.ref,destinations);
     }
   });
-  const target = state.players[alice].unitZone[2]!.gamecardId;
-  await resumed.send('SUBMIT_QUERY_CHOICE',{queryId:resumed.v.pendingQuery.id,selections:[target]});
-  await resumed.wait(v=>v.pendingQuery?.callbackKey==='PLAY_CARD_PAYMENT');
-  await resumed.send('SUBMIT_QUERY_CHOICE',{queryId:resumed.v.pendingQuery.id,selections:['{}']});
-  await watch.wait(v=>v.cinema?.waiting?.zone==='waiting' && v.priorityPlayerId===bob);
+  await resumed.choose(resumed.targetSlot(2));
+  await resumed.wait(v=>v.step==='payment');
+  await resumed.choose();
+  await Promise.all([watch.wait(v=>v.cinema?.waiting?.zone==='waiting' && v.timerOwner===1),
+    b.wait(v=>v.step==='counter')]);
   const published = watch.v.cinema;
-  const native = await enter(id,alice,true);
+  const native = await enter(id,alice);
   assert.deepEqual(native.v.cinema.waiting,published.waiting);
   assert.equal(native.v.cinema.until,published.until);
   assert.equal(native.v.players[0].deck_count,state.players[alice].deck.length-2);
-  assert.deepEqual(native.v.players[0].status,watch.v.players[alice].playerStatus);
+  assert.deepEqual(native.v.players[0].status,watch.v.players[0].status);
   assert.equal(native.v.players[0].play[0].cardId,native.v.chain[0].cardId);
-  await b.send('PASS_CONFRONTATION');
-  await Promise.all([watch.wait(v=>v.players[alice].grave.some((c:Card)=>c.id==='201000059')),
+  await b.choose(1007);
+  await Promise.all([watch.wait(v=>v.players[0].grave.some((c:any)=>c.ref==='201000059')),
     native.wait(v=>v.step==='main')]);
   assert(!watch.v.cinema.waiting);
   assert.deepEqual([...observedDestinations.get('201000059')!],['waiting']);
   assert.deepEqual([...events.values()].filter(e=>e.card?.ref==='201000059').map(e=>[e.from.zone,e.to.zone]),
     [['hand','waiting'],['waiting','grave']]);
-  console.log('PASS Spectator observes hand to waiting, Web to Godot takeover preserves the same deadline, pass goes directly to grave');
-  await b.send('SET_CONFRONTATION_STRATEGY',{strategy:'OFF'});
-  await watch.wait(v=>v.players[bob].confrontationStrategy==='OFF');
+  console.log('PASS Spectator observes hand to waiting, device takeover preserves the same deadline, pass goes directly to grave');
+  await b.choose(1015);
+  await b.wait(v=>v.strategy==='OFF');
+  assert.equal(watch.v.strategy,'AUTO');
   await native.choose(native.v.options.find((o:any)=>o.ref==='103090329').id);
   await native.wait(v=>v.step==='payment');
   await native.choose();
-  await watch.wait(v=>v.players[alice].unitZone[0]?.id==='103090329');
+  await watch.wait(v=>v.players[0].units.some((c:any)=>c.ref==='103090329' && c.slot===0));
   await native.wait(v=>v.players[0].units.some((c:any)=>c.ref==='103090329'));
   assert.deepEqual([...observedDestinations.get('103090329')!],['center']);
   assert.deepEqual([...events.values()].filter(e=>e.card?.ref==='103090329').map(e=>[e.from.zone,e.to.zone]),
     [['hand','center'],['center','unit']]);
   assert(!watch.v.cinema.waiting && !native.v.cinema.waiting);
-  assert.deepEqual(native.v.players[0].status,watch.v.players[alice].playerStatus);
-  assert.equal(watch.v.players[alice].playerStatus.rules[0].sources.length,2);
+  assert.deepEqual(native.v.players[0].status,watch.v.players[0].status);
+  assert.equal(watch.v.players[0].status.rules[0].sources.length,2);
   console.log('PASS Every live spectator update for an OFF response goes through center to unit, with no early waiting or play frame');
   await native.choose(9999);
-  await watch.wait(v=>v.gameStatus===2);
-  assert.equal(watch.v.winnerId,bob);
-  console.log('PASS Godot, Web and admitted spectator share back erosion, both rule sources and wealth. Private choices and player-only resume survive takeover.');
+  await watch.wait(v=>v.done);
+  assert.equal(watch.v.winner,1);
+  console.log('PASS Native players and admitted spectator share back erosion, both rule sources and wealth. Private choices and player-only resume survive takeover.');
 }
 try {
   assert.equal((await db.query('SELECT DATABASE() AS name'))[0].name,'p5_test');
@@ -304,6 +415,7 @@ try {
     try { await run(mode); } catch(e) { console.error(e);process.exitCode=1; }
     for(const socket of sockets)socket.disconnect();
   }
+  await confrontation();
   await observe();
 } finally {
   for(const socket of sockets)socket.disconnect();

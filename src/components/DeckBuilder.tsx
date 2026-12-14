@@ -1,4 +1,5 @@
-import { getAuthUser } from '../socket';
+import { getAuthUser, webFetch } from '../auth';
+import { applyCardQuantity } from '../lib/webInventory';
 import React, { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { motion, AnimatePresence } from 'motion/react';
@@ -149,7 +150,7 @@ export const DeckBuilder: React.FC = () => {
     const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || '';
     const token = localStorage.getItem('token');
     try {
-      const res = await fetch(`${BACKEND_URL}/api/user/collection`, { headers: { 'Authorization': `Bearer ${token}` } });
+      const res = await webFetch(`${BACKEND_URL}/api/user/collection`, { headers: { 'Authorization': `Bearer ${token}` } });
       const data = await res.json();
       setCollection(data.collection || {});
     } catch (e) {
@@ -162,7 +163,7 @@ export const DeckBuilder: React.FC = () => {
     const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || '';
     const token = localStorage.getItem('token');
     try {
-      const res = await fetch(`${BACKEND_URL}/api/user/profile`, { headers: { 'Authorization': `Bearer ${token}` } });
+      const res = await webFetch(`${BACKEND_URL}/api/user/profile`, { headers: { 'Authorization': `Bearer ${token}` } });
       const data = await readJsonResponse(res);
       setCardCrystals(data?.cardCrystals || 0);
       setFavoriteBackId(data?.favoriteBackId || 'default');
@@ -174,7 +175,7 @@ export const DeckBuilder: React.FC = () => {
     const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || '';
     const token = localStorage.getItem('token');
     try {
-      const res = await fetch(`${BACKEND_URL}/api/user/decompose`, {
+      const res = await webFetch(`${BACKEND_URL}/api/user/decompose`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -185,12 +186,7 @@ export const DeckBuilder: React.FC = () => {
       const data = await res.json();
       if (data.success) {
         setCardCrystals(data.newCardCrystals);
-        setCollection(prev => {
-          const next = { ...prev };
-          if (next[cardId] > 1) next[cardId]--;
-          else delete next[cardId];
-          return next;
-        });
+        setCollection(prev => applyCardQuantity(prev, cardId, data.newQuantity, -1));
       } else {
         showNotice(data.error || '分解失败', undefined, 'error');
       }
@@ -208,7 +204,7 @@ export const DeckBuilder: React.FC = () => {
     const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || '';
     const token = localStorage.getItem('token');
     try {
-      const res = await fetch(`${BACKEND_URL}/api/user/craft`, {
+      const res = await webFetch(`${BACKEND_URL}/api/user/craft`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -219,10 +215,7 @@ export const DeckBuilder: React.FC = () => {
       const data = await res.json();
       if (data.success) {
         setCardCrystals(data.newCardCrystals);
-        setCollection(prev => ({
-          ...prev,
-          [cardId]: (prev[cardId] || 0) + 1
-        }));
+        setCollection(prev => applyCardQuantity(prev, cardId, data.newQuantity, 1));
       } else {
         showNotice(data.error || '制作失败', undefined, 'error');
       }
@@ -236,7 +229,7 @@ export const DeckBuilder: React.FC = () => {
     const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || '';
     const token = localStorage.getItem('token');
     try {
-      const res = await fetch(BACKEND_URL + '/api/user/decks', { headers: { 'Authorization': `Bearer ${token}` } });
+      const res = await webFetch(BACKEND_URL + '/api/user/decks', { headers: { 'Authorization': `Bearer ${token}` } });
       if (!res.ok) throw new Error();
       const data = await readJsonResponse<{ decks: Deck[] }>(res);
       if (!Array.isArray(data?.decks)) throw new Error();
@@ -295,7 +288,7 @@ export const DeckBuilder: React.FC = () => {
     try {
       const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || '';
       const token = localStorage.getItem('token');
-      const res = await fetch(`${BACKEND_URL}/api/user/decks${id ? '/' + encodeURIComponent(id) : ''}`, {
+      const res = await webFetch(`${BACKEND_URL}/api/user/decks${id ? '/' + encodeURIComponent(id) : ''}`, {
         method: id ? 'PUT' : 'POST',
         headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({ name, cards: deckEntries, revision: id ? base.revision : undefined })
@@ -465,7 +458,7 @@ export const DeckBuilder: React.FC = () => {
     const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || '';
     const token = localStorage.getItem('token');
     try {
-      const res = await fetch(`${BACKEND_URL}/api/user/decks/${encodeURIComponent(id)}`, {
+      const res = await webFetch(`${BACKEND_URL}/api/user/decks/${encodeURIComponent(id)}`, {
         method: 'DELETE',
         headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({ revision: base.revision })

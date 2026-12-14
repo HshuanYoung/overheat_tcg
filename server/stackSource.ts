@@ -1,4 +1,13 @@
-import type { GameState, StackItem } from '../src/types/game';
+import type { Card, GameState, PlayerState, StackItem } from '../src/types/game';
+
+// Check live hand membership at the call site. A saved, expired reveal must
+// never disclose the card again just because the same printing was drawn.
+export function ruleRevealsHandCard(game: GameState, player: PlayerState, card: Card) {
+  if ((player.isHandPublic ?? 0) !== 0) return true;
+  const data = (card as any).data;
+  return !!player.revealedHandCardIds?.includes(card.gamecardId)
+    && data?.flameBombRevealedTurn === game.turnCount && data?.flameBombRevealOwnerUid === player.uid;
+}
 
 // The engine pops before executing effects. A link remains visible until
 // all of the choices it opened have been answered, including after a reload.

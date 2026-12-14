@@ -25,7 +25,8 @@ for (const [, module] of serverCode.matchAll(/^import .*? from "([^"]+)"/gm)) {
   assert(dependencies[module], 'Missing production dependency ' + module);
   requireFromServer.resolve(module);
 }
-const html = readFileSync(join(dist, 'index.html'), 'utf8');
+const html = readFileSync(join(dist, 'web/index.html'), 'utf8');
+assert.notEqual(readFileSync(join(dist, 'index.html'), 'utf8'), html);
 assert.equal(readFileSync(join(dist, 'ai-pair/index.html'), 'utf8'), html);
 const assets = readdirSync(join(dist, 'assets'));
 const pair = assets.find(file => /^AiPair-.*\.js$/.test(file));

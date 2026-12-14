@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Check, Copy, Monitor, ShieldCheck } from 'lucide-react';
 import { Link } from 'react-router-dom';
-import { getAuthToken } from '../socket';
+import { getAuthToken, webFetch } from '../auth';
 
 type Grant = { token: string; expiresAt: number; canPublish: boolean };
 
@@ -23,7 +23,7 @@ export default function AiPair() {
     setMessage('');
     setCopied(false);
     try {
-      const response = await fetch((import.meta.env.VITE_BACKEND_URL || '') + '/api/ai/pair', {
+      const response = await webFetch((import.meta.env.VITE_BACKEND_URL || '') + '/api/ai/pair', {
         method: 'POST', headers: { Authorization: 'Bearer ' + getAuthToken() }, cache: 'no-store',
       });
       if (!response.ok) throw Error();
@@ -70,7 +70,7 @@ export default function AiPair() {
         <button disabled={loading} className={`mt-3 w-full rounded-lg p-3 font-bold disabled:opacity-50 ${grant ? 'bg-white/5 hover:bg-white/10' : 'bg-red-600 hover:bg-red-500'}`} onClick={pair}>
           {loading ? '授权中…' : grant ? '重新生成' : '生成配对码'}
         </button>
-        <Link className="mt-5 block text-center text-sm text-zinc-400 hover:text-white" to="/">返回大厅</Link>
+        <Link className="mt-5 block text-center text-sm text-zinc-400 hover:text-white" to="/web">返回网页管理</Link>
       </section>
     </main>
   );

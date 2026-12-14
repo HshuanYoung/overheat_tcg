@@ -99,6 +99,33 @@ var _tiles: Control
 var _badges := {}
 var _extra: Control
 var _extra_page := 0
+var _tutorial_kind := ""
+var _tutorial_id := -1
+
+func set_tutorial(kind: String, command_id: int) -> void:
+	if _tutorial_kind == kind and _tutorial_id == command_id:
+		return
+	_tutorial_kind = kind
+	_tutorial_id = command_id
+	if kind and (collapsed or _reading):
+		collapsed = false
+		_reading = false
+		_render()
+	else:
+		_update()
+
+func tutorial_rect() -> Rect2:
+	if _tutorial_kind == "confirm" and primary:
+		return primary.get_global_rect()
+	if _tutorial_id >= 0:
+		for tile in option_tiles:
+			if int(tile.get_meta("choice_id")) == _tutorial_id:
+				return tile.get_global_rect()
+		if _extra:
+			for button in _extra.get_children():
+				if int(button.get_meta("command_id",-1)) == _tutorial_id:
+					return button.get_global_rect()
+	return Rect2()
 
 static func handles(view: Dictionary) -> bool:
 	return not view.get("done",false) and not view.get("watching",false) and view.get("step") in ["payment","query","erosion","effect"]
@@ -171,6 +198,12 @@ func _locked() -> bool:
 func _submit(ids: Array) -> void:
 	if _locked():
 		return
+	if _tutorial_kind:
+		if _tutorial_kind == "confirm":
+			if ids != selected:
+				return
+		elif _tutorial_id < 0 or ids != [_tutorial_id] or _tutorial_kind in ["tap","recover"]:
+			return
 	# Parent routes network requests. Suppress a second tap while the first
 	# command is being dispatched, without trapping a rejected local choice.
 	_locked_until=Time.get_ticks_msec()+300
@@ -178,6 +211,8 @@ func _submit(ids: Array) -> void:
 
 func pick(id: int) -> void:
 	if _locked() or _reading or not _options.has(id):
+		return
+	if _tutorial_kind and id != _tutorial_id:
 		return
 	var rank:=selected.find(id)
 	if rank>=0:
@@ -213,6 +248,8 @@ func confirm() -> void:
 		_submit(selected)
 
 func back() -> bool:
+	if _tutorial_kind:
+		return false
 	if _reading:
 		_read(false)
 		return true
@@ -231,7 +268,7 @@ func back() -> bool:
 	return false
 
 func set_collapsed(value: bool) -> void:
-	if collapsed==value:
+	if _tutorial_kind or collapsed==value:
 		return
 	collapsed=value
 	_reading=false
@@ -239,6 +276,8 @@ func set_collapsed(value: bool) -> void:
 	changed.emit()
 
 func _read(value: bool) -> void:
+	if _tutorial_kind:
+		return
 	_reading=value
 	_render()
 	changed.emit()
@@ -607,6 +646,11 @@ func _mark() -> void:
 	for tile in option_tiles:
 		var id:=int(tile.get_meta("choice_id"))
 		var rank:=selected.find(id)+1
+		# Keep previews available by long press or right click, including
+		# candidates that cannot be chosen for this particular step.
+		var dim := not _tutorial_kind.is_empty() and id != _tutorial_id and not rank
+		tile.modulate = Color(1,1,1,.48) if dim else Color.WHITE
+		tile.mouse_default_cursor_shape = CURSOR_ARROW if dim else CURSOR_POINTING_HAND
 		var badge: Label=_badges[id]
 		badge.text=str(rank)
 		badge.visible=rank>0
@@ -669,6 +713,12 @@ func _action() -> String:
 func _update() -> void:
 	if _reading: return
 	_mark()
+	if toggle:
+		toggle.disabled = not _tutorial_kind.is_empty()
+	if _extra:
+		for button in _extra.get_children():
+			if button.has_meta("command_id"):
+				button.disabled = not _tutorial_kind.is_empty() and int(button.get_meta("command_id")) != _tutorial_id
 	if state.step=="payment":
 		progress.text=_payment_text()
 		if _remaining:
@@ -686,4 +736,4 @@ func _update() -> void:
 		var skip_kind := action_label in ["不选","不用菲晶","全部送墓"]
 		primary.set_meta("action_text",action_label)
 		Icons.set_button_icon(primary,"skip_confirm" if skip_kind else "confirm",action_label)
-		primary.disabled=not _valid()
+		primary.disabled=not _valid() or _tutorial_kind not in ["","confirm"]

@@ -1,6 +1,8 @@
-# Overheat Test
+# 神蚀创痕 · Overheat TCG
 
-Overheat Test 是一个基于 React + Vite + Express + Socket.IO 的卡牌对战项目。前端负责卡组构筑、收藏、商店、匹配和战场交互；后端负责账号、卡组、收藏、对局状态、实时同步和规则结算。
+官网使用 `showcase/`，从首页可下载 [Windows 和安卓客户端](client/README.md)，也可以进入 `/web` 管理收藏、构筑卡组、开包和使用套牌广场。对战和好友房观战只在客户端开放。旧网页对战链接不提供兼容跳转。
+
+网页和一个客户端可同时登录同一账号。换到另一台对战设备会使原客户端下线。网页编辑不会改变已经开始的对局。好友房默认隐藏双方手牌，房主可在开局前允许观众查看。
 
 ## 技术栈
 
@@ -44,7 +46,7 @@ JWT_SECRET=replace-with-local-secret
 
 - 后端默认监听 `3001`。
 - 前端默认监听 `3000`。
-- `VITE_BACKEND_URL` 为空时，前端会通过 Vite 代理访问 `/api` 和 `/socket.io`。
+- `VITE_BACKEND_URL` 为空时，管理页通过 Vite 代理访问 `/api`。
 - Vite 配置会把 `/api` 和 `/socket.io` 代理到 `http://localhost:3001`。
 
 ## 数据库初始化
@@ -215,16 +217,18 @@ npm run resetcards
 
 ## 对局同步
 
-实时对局通过 Socket.IO 完成。
+实时对局通过 Socket.IO 完成。网页管理使用 HTTP，网页凭据不能加入对战。正式环境应配置持久的 `JWT_SECRET`，未配置时重启会使现有登录失效。
 
-前端入口：
+客户端入口
 
-- `src/socket.ts`
-- `src/components/BattleField.tsx`
+- `client/godot/site_session.gd`
+- `client/godot/site_play.gd`
+- `client/godot/main.gd`
 
 后端入口：
 
 - `server/index.ts`
+- `server/clientBattle.ts`
 - `server/ServerGameService.ts`
 
 主要事件：
@@ -241,10 +245,11 @@ npm run resetcards
 npm run build
 ```
 
-构建结果输出到：
+构建生成两个目录。
 
 ```text
-dist
+dist/           官网和网页管理
+build/server/   后端
 ```
 
 本地预览：
@@ -263,10 +268,18 @@ npm run build
 npm run start
 ```
 
-- `npm run build` 只构建前端产物到 `dist`。
+- `npm run build` 构建官网、网页管理、压缩资源和服务端。安装包通过独立的客户端流程生成。
 - `npm run start` 只运行后端 API 和 Socket.IO，不启动 Vite HMR，也不启动 `tsx watch`。
 - Nginx 直接托管 `dist`、`assets` 和 `pics`，并反代 `/api`、`/socket.io` 到后端 `3001`。
-- 可参考 `deploy/nginx-overheat.conf` 和 `deploy/overheat.service`。示例部署目录为 `/home/ubuntu/overheat_test`，如果服务器路径不同，需要同步替换 Nginx 和 systemd 配置中的路径。
+- 示例服务配置见 `deploy/overheat.service`。Nginx 需支持管理页的目录索引，`/api/downloads/` 与安装包均不应回退到首页 HTML。
+
+### 发布客户端
+
+在正式机的服务目录外解压 `overheat-1.0.0-server.tar`，用服务目录的所有者运行 `bash server-upload/stage-downloads.sh`。脚本从 systemd 获取工作目录，也可用首个参数指定绝对路径。先确认当前目录和数据库配置对应正式服，且没有需要等候结束的对局。
+
+脚本校验安装包，在服务目录上一级的 `overheat-backups/` 中保存旧构建、Git 版本与数据库备份，然后把安装包放入同级的 `overheat-downloads/current/`。若自定义 `OVERHEAT_DOWNLOAD_DIR`，请确保它指向相同的安装目录。脚本不重启服务。看到 `READY_TO_PUSH` 后再发布源码。
+
+发布后核对 `/api/version` 返回的提交号，从 `/api/downloads/overheat-Windows.zip` 与 `/api/downloads/overheat-Android.apk` 下载并对照 SHA256SUMS。若需退回旧版，使用输出的备份路径和旧提交恢复匹配的依赖与构建，保留上线后产生的订单和玩家数据。数据库恢复前先核对增量。
 
 线上 `.env` 可以按机器配置收紧数据库连接池：
 

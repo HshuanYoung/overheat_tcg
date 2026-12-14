@@ -1,63 +1,32 @@
 import React from 'react';
 import { ArrowLeft, Settings } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
-import { cn } from '../lib/utils';
-import { useCardSkinSettings } from '../hooks/useCardSkinSettings';
-import { useBattleAnimationPreference } from '../hooks/useBattleAnimations';
+import { Link, useNavigate } from 'react-router-dom';
 
 export const Profile: React.FC = () => {
   const navigate = useNavigate();
-  const {
-    handEffectsEnabled,
-    setHandEffectsEnabled
-  } = useCardSkinSettings();
-  const [battleAnimationsEnabled, setBattleAnimationsEnabled] = useBattleAnimationPreference();
-
   return (
     <div className="min-h-screen bg-black px-4 py-8 text-white md:px-8 md:py-12">
       <div className="mx-auto flex w-full max-w-3xl flex-col gap-3 pt-12 md:pt-16">
         <SettingsRowButton
           title="返回"
-          description="回到上一页"
+          description="回到网页管理"
           icon={<ArrowLeft className="h-5 w-5" />}
-          onClick={() => navigate(-1)}
+          onClick={() => navigate('/web')}
         />
 
-        <PreferenceSettingsCard>
-          <PreferenceToggleRow
-            title="手牌特效"
-            description={handEffectsEnabled ? '己方手牌使用扇形排列、悬停放大，点击卡牌选择操作' : '关闭后恢复原本手牌布局和点击行为'}
-            checked={handEffectsEnabled}
-            onChange={setHandEffectsEnabled}
-          />
-          <PreferenceToggleRow
-            title="战斗动画"
-            description={battleAnimationsEnabled ? '显示卡牌移动、伤害和宣言等战斗动画' : '减少闪光和动态效果，联机演出时长保持不变'}
-            checked={battleAnimationsEnabled}
-            onChange={setBattleAnimationsEnabled}
-          />
-        </PreferenceSettingsCard>
+        <section className="rounded-lg border border-white/10 bg-zinc-950/80 p-5">
+          <h1 className="mb-4 flex items-center gap-3 text-lg font-bold">
+            <Settings className="h-5 w-5 text-red-400" /> 个性化设置
+          </h1>
+          <div className="flex flex-col gap-2">
+            <Link className="rounded-lg bg-white/5 p-4 hover:bg-white/10" to="/collection?tab=BACKS">更换卡背</Link>
+            <Link className="rounded-lg bg-white/5 p-4 hover:bg-white/10" to="/collection?tab=RAY_CARDS">更换雷亚卡背景</Link>
+          </div>
+        </section>
       </div>
     </div>
   );
 };
-
-const PreferenceSettingsCard = ({ children }: { children: React.ReactNode }) => (
-  <section className="overflow-hidden rounded-lg border border-white/10 bg-zinc-950/80">
-    <div className="flex items-center gap-3 border-b border-white/10 px-5 py-4 md:px-6">
-      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-red-600/15 text-red-400">
-        <Settings className="h-5 w-5" />
-      </div>
-      <div className="min-w-0">
-        <h1 className="text-base font-bold text-white">偏好设置</h1>
-        <p className="text-sm text-zinc-500">管理对局显示和手牌交互偏好</p>
-      </div>
-    </div>
-    <div className="divide-y divide-white/10">
-      {children}
-    </div>
-  </section>
-);
 
 const SettingsRowButton = ({
   title,
@@ -83,41 +52,4 @@ const SettingsRowButton = ({
       <span className="block text-sm text-zinc-500">{description}</span>
     </span>
   </button>
-);
-
-const PreferenceToggleRow = ({
-  title,
-  description,
-  checked,
-  onChange
-}: {
-  title: string;
-  description: string;
-  checked: boolean;
-  onChange: (checked: boolean) => void;
-}) => (
-  <div className="flex min-h-20 items-center justify-between gap-4 px-5 py-4 md:px-6">
-    <div className="min-w-0">
-      <h2 className="text-sm font-bold text-white">{title}</h2>
-      <p className="mt-1 text-sm text-zinc-500">{description}</p>
-    </div>
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      onClick={() => onChange(!checked)}
-      className={cn(
-        'relative inline-flex h-7 w-12 shrink-0 items-center rounded-full border transition-colors',
-        checked ? 'border-red-400/50 bg-red-600' : 'border-zinc-600 bg-zinc-900'
-      )}
-      title={checked ? `关闭${title}` : `开启${title}`}
-    >
-      <span
-        className={cn(
-          'absolute left-1 top-1 h-5 w-5 rounded-full bg-white shadow-lg transition-transform',
-          checked ? 'translate-x-5' : 'translate-x-0'
-        )}
-      />
-    </button>
-  </div>
 );

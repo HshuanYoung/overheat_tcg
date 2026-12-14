@@ -30,6 +30,15 @@ class Session extends Node:
 			"/api/games/matchmaking/status": return {"queued":true}
 			"/api/games/matchmaking/cancel": return {"ok":true}
 			"/api/games/friend","/api/games/friend/friend_local/status": return room.duplicate(true)
+			"/api/games/friend/join":
+				if data.get("roomCode")!="01234567" or data.get("seat")!="spectator":
+					return {"error":"需要观战席"}
+				room.merge({"roomCode":"01234567","playerIds":["host",null],"hostUid":"host","mySeat":"spectator","spectatorIds":[account]},true)
+				return room.duplicate(true)
+			"/api/games/friend/friend_local/visibility":
+				room.openHands=data.openHands
+				room.friendReady={}
+				return room.duplicate(true)
 			"/api/games/friend/friend_local/deck":
 				if fail: return {"error":"切换失败"}
 				room.friendDeckSelections[account] = data.deckId
@@ -46,6 +55,7 @@ var front := Front.new()
 var play := Play.new()
 var failures := 0
 var target := ""
+var watching := ""
 var shots := ""
 
 func _initialize() -> void:
@@ -111,6 +121,7 @@ func _run() -> void:
 	front.setup(net)
 	front.action.connect(_route)
 	play.setup(net,front)
+	play.watch_game.connect(func(id:String):watching=id)
 	front.profile={"coins":1680,"favoriteCardId":"fav_card_2"}
 	front.lobby()
 	await play.load_deck()
@@ -149,6 +160,7 @@ func _run() -> void:
 	await _tap("Back")
 	await _tap("friend")
 	_check(front.active=="friend" and _control("StartMatch")==null,"standalone friend room")
+	await _capture("friend-entry")
 	await _tap("CreateRoom")
 	await _tap("ChooseDeck")
 	net.fail=true
@@ -160,6 +172,11 @@ func _run() -> void:
 	await _capture("friend-room")
 	await _tap("ToggleReady")
 	_check(play.room.friendReady.get("player")==true,"explicit ready")
+	await _tap("ToggleHands",true)
+	_check(play.room.get("openHands")==true and not play.room.friendReady.get("player"),"host can open hands and reset ready")
+	await _tap("ToggleHands")
+	_check(play.room.get("openHands")==false,"host can hide hands")
+	await _tap("ToggleReady")
 	await _tap("ChooseDeck")
 	await _tap("Deck2")
 	_check(play.deck.get("id")=="second" and not play.room.friendReady.get("player"),"switch clears ready")
@@ -167,8 +184,26 @@ func _run() -> void:
 	await _tap("Deck0")
 	await _tap("Back")
 	_check(not play.room and front.active=="friend","leave room before returning")
+	(_control("RoomCode") as LineEdit).text="1234567x"
+	await _tap("WatchRoom")
+	_check(not play.room and front.notice.text.contains("8 位"),"reject a malformed observer code")
+	(_control("RoomCode") as LineEdit).text="01234567"
+	await _tap("WatchRoom",true)
+	_check(play.room.get("mySeat")=="spectator" and _control("ToggleHands")==null and _control("ChooseDeck")==null and _control("ToggleReady")==null,"observer takes no player seat or control")
+	await _capture("friend-wait")
+	await _tap("LeaveWatch")
+	_check(not play.room and not watching,"observer may leave before start")
+	net.room.started=true
+	(_control("RoomCode") as LineEdit).text="01234567"
+	await _tap("WatchRoom")
+	_check(not play.room and watching=="friend_local","observe in-progress room without a deck")
+	play.open("friend")
 	await _tap("Back")
 	await _tap("practice_menu",true)
+	var tutorial := _control("tutorial")
+	_check(tutorial!=null and tutorial.get_global_rect().end.y<=_control("practice").get_global_rect().position.y,"tutorial above practice")
+	await _tap("tutorial",true)
+	_check(target=="tutorial","touch opens tutorial directly")
 	await _tap("practice",true)
 	_check(front.active=="practice" and _control("sandbox")==null,"touch opens separate practice page")
 	await _tap("Hard")

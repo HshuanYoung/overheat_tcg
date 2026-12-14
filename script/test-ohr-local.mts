@@ -17,7 +17,8 @@ import { decodeDeckShareCode } from '../src/lib/deckShareCode';
 import { unpackStoreReceipt, type StoreOrder } from '../src/lib/storePacks';
 
 const host = '127.0.0.1';
-const port = 33470;
+const port = Number(process.env.CROSSPLAY_PORT || 33470);
+assert(Number.isInteger(port) && port > 0 && port < 65536);
 const origin = 'http://' + host + ':' + port;
 const password = process.env.P5_DB_PASSWORD || process.env.P5_TEST_PASSWORD;
 if (!password || process.argv.length !== 2) throw new Error('Requires the fixed P5 local fixture and P5_DB_PASSWORD');

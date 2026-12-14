@@ -11,8 +11,10 @@ import { Server } from 'socket.io';
 import cors from 'cors';
 import bcrypt from 'bcryptjs';
 import { pool, dbInit } from './db';
-import { registerWebDeckRoutes } from './deck_revision';
-import { generateToken, verifyToken } from './auth';
+import { deckRevision, registerWebDeckRoutes } from './deck_revision';
+import { registerWebRoutes } from './webRoutes';
+import { registerDownloads } from './downloads';
+import { generateToken, verifyToken, type SessionKind } from './auth';
 import { initServerCardLibrary, SERVER_CARD_LIBRARY } from './card_loader';
 import { getLiveCardVariations } from './card_inventory';
 import { backfillOhrReleases, onlineDeck } from './ohr';
@@ -560,6 +562,10 @@ async function getAuthenticatedUserFromHeader(req: express.Request, res: express
         res.status(401).json({ error: 'Invalid token' });
         return null;
     }
+    if (user.sessionKind !== 'godot-v1' && /^\/api\/(games|sandbox|bug-cup)(\/|$)/i.test(req.path)) {
+        res.status(403).json({ error: '请使用 Windows 或安卓客户端对战' });
+        return null;
+    }
 
     return user;
 }
@@ -578,31 +584,32 @@ async function getAuthenticatedAdminFromHeader(req: express.Request, res: expres
     return user;
 }
 
-async function issueTokenForUser(userId: string, loginVersion?: number) {
+function loginKind(req: express.Request): SessionKind {
+    return req.body?.client === 'godot-v1' ? 'godot-v1' : 'web';
+}
+
+async function issueTokenForUser(userId: string, kind: SessionKind, loginVersion?: number) {
     const rows = await pool.query(
-        'SELECT id, username, display_name, email, role, session_version FROM users WHERE id = ? LIMIT 1',
+        'SELECT id, username, display_name, email, role, session_version, client_session_version FROM users WHERE id = ? LIMIT 1',
         [userId]
     );
     if (!rows.length) return null;
 
     const user = rows[0];
-    if (loginVersion !== undefined && Number(user.session_version) !== loginVersion) return null;
+    const version = Number(kind === 'godot-v1' ? user.client_session_version : user.session_version);
+    if (loginVersion !== undefined && version !== loginVersion) return null;
     return {
         token: generateToken(
             user.id,
             user.username,
             user.display_name,
             user.role,
-            Number(user.session_version ?? 0),
-            user.email || null
+            version,
+            user.email || null,
+            kind
         ),
         user: buildAuthUser(user)
     };
-}
-
-function getRequestSocketId(req: express.Request) {
-    const socketId = req.headers['x-socket-id'];
-    return typeof socketId === 'string' && socketId.trim() ? socketId.trim() : undefined;
 }
 
 function getUserUsernameLabel(user: any) {
@@ -986,6 +993,7 @@ function normalizeFriendRoomState(gameState: any) {
     if (!Array.isArray(gameState.spectatorIds)) gameState.spectatorIds = [];
     if (!gameState.friendDeckSelections || typeof gameState.friendDeckSelections !== 'object') gameState.friendDeckSelections = {};
     if (!gameState.friendReady || typeof gameState.friendReady !== 'object') gameState.friendReady = {};
+    if (!gameState.friendReadyDecks || typeof gameState.friendReadyDecks !== 'object') gameState.friendReadyDecks = {};
     if (!gameState.participantNames || typeof gameState.participantNames !== 'object') gameState.participantNames = {};
 
     gameState.participantIds = Array.from(new Set(gameState.participantIds.map((uid: any) => uid.toString())));
@@ -1006,6 +1014,9 @@ function normalizeFriendRoomState(gameState: any) {
     }
     for (const uid of Object.keys(gameState.friendReady)) {
         if (!playerSet.has(uid)) delete gameState.friendReady[uid];
+    }
+    for (const uid of Object.keys(gameState.friendReadyDecks)) {
+        if (!playerSet.has(uid) || !gameState.friendReady[uid]) delete gameState.friendReadyDecks[uid];
     }
     for (const uid of Object.keys(gameState.participantNames)) {
         if (!gameState.participantIds.includes(uid)) delete gameState.participantNames[uid];
@@ -1044,6 +1055,7 @@ function rememberFriendParticipantName(gameState: any, userId: string, displayLa
 function clearFriendPlayerMeta(gameState: any, userId: string) {
     if (gameState.friendDeckSelections) delete gameState.friendDeckSelections[userId];
     if (gameState.friendReady) delete gameState.friendReady[userId];
+    if (gameState.friendReadyDecks) delete gameState.friendReadyDecks[userId];
     if (gameState.players?.[userId] && !isFriendGameStarted(gameState)) delete gameState.players[userId];
 }
 
@@ -1055,6 +1067,9 @@ function setFriendSeat(gameState: any, userId: string, seat: FriendSeatTarget) {
     const currentSeat = getFriendSeat(gameState, userIdStr);
     const started = isFriendGameStarted(gameState);
 
+    if (started && seat === 'spectator' && (currentSeat === 'player1' || currentSeat === 'player2')) {
+        throw new Error('对局已开始，玩家不能改为观战');
+    }
     if (started && currentSeat !== 'player1' && currentSeat !== 'player2' && seat !== 'spectator') {
         throw new Error('对局已开始，无法加入对战席');
     }
@@ -1113,7 +1128,7 @@ function isFriendRoomEmpty(gameState: any) {
     return gameState.playerIds.filter(Boolean).length === 0 && gameState.spectatorIds.length === 0;
 }
 
-async function removeFriendParticipantAndCloseIfEmpty(gameId: string, userId: string) {
+async function removeFriendParticipantAndCloseIfEmpty(gameId: string, userId: string, disconnected = false) {
     let closed = false;
     await withGameLock(gameId, async () => {
         const rows = await pool.query('SELECT state FROM games WHERE id = ?', [gameId]);
@@ -1121,6 +1136,8 @@ async function removeFriendParticipantAndCloseIfEmpty(gameId: string, userId: st
 
         const gameState = typeof rows[0].state === 'string' ? JSON.parse(rows[0].state) : rows[0].state;
         if (gameState?.mode !== 'friend') return;
+        // An old connection can finish cleanup after the replacement signed in.
+        if (disconnected && getAuthenticatedSocketIds(userId).length) return;
         normalizeFriendRoomState(gameState);
         if (!gameState.participantIds.includes(userId) ||
             (isFriendGameStarted(gameState) && gameState.playerIds.includes(userId))) return;
@@ -1133,7 +1150,8 @@ async function removeFriendParticipantAndCloseIfEmpty(gameId: string, userId: st
             return;
         }
 
-        await syncAndSaveState(gameId, gameState);
+        // A spectator leaving must never trigger effects or advance either clock.
+        await persistGameState(gameId, gameState);
     });
     return closed;
 }
@@ -1142,7 +1160,7 @@ async function removeFriendParticipantFromAllRooms(userId: string) {
     const rows = await pool.query(
         "SELECT id FROM games WHERE id LIKE 'friend_%' AND status = 0 AND JSON_SEARCH(state, 'one', ?, NULL, '$.participantIds[*]', '$.playerIds[*]', '$.spectatorIds[*]') IS NOT NULL",
         [userId]);
-    await Promise.all(rows.map((row: any) => removeFriendParticipantAndCloseIfEmpty(row.id, userId)));
+    await Promise.all(rows.map((row: any) => removeFriendParticipantAndCloseIfEmpty(row.id, userId, true)));
 }
 
 function buildFriendLobbyResponse(gameId: string, gameState: any, userId: string) {
@@ -1151,13 +1169,14 @@ function buildFriendLobbyResponse(gameId: string, gameState: any, userId: string
         gameId,
         roomCode: gameState.roomCode,
         isPublic: !!gameState.isPublic,
+        openHands: gameState.openHands === true,
         turnTimerLimit: gameState.turnTimerLimit,
         playerIds: gameState.playerIds,
         spectatorIds: gameState.spectatorIds,
         participantIds: gameState.participantIds,
         hostUid: gameState.hostUid,
         participantNames: gameState.participantNames || {},
-        friendDeckSelections: gameState.friendDeckSelections || {},
+        friendDeckSelections: gameState.friendDeckSelections?.[userId] ? { [userId]: gameState.friendDeckSelections[userId] } : {},
         friendReady: gameState.friendReady || {},
         status: gameState.status || 'WAITING',
         started: isFriendGameStarted(gameState),
@@ -1173,6 +1192,7 @@ function buildFriendLobbySummary(gameId: string, gameState: any, userId?: string
         gameId,
         roomCode: gameState.roomCode,
         isPublic: !!gameState.isPublic,
+        openHands: gameState.openHands === true,
         turnTimerLimit: gameState.turnTimerLimit,
         playerIds: gameState.playerIds,
         spectatorCount: gameState.spectatorIds.length,
@@ -1663,13 +1683,15 @@ app.get('/api/version', (_req, res) => {
     res.set('Cache-Control', 'no-store').json({
         clientProtocol: 'godot-v1',
         registrationEnabled: process.env.REGISTRATION_ENABLED !== '0',
-        clientVersion: '0.8.1',
+        clientVersion: '1.0.0',
         catalogSize: getServerCatalogRefs().length,
         commit: typeof __OVERHEAT_COMMIT__ === 'undefined' ? 'development' : __OVERHEAT_COMMIT__,
         mulligan: 'replace-before-shuffle-v1',
         websocketCompression: compressViews
     });
 });
+registerWebRoutes(app);
+registerDownloads(app);
 app.use(expressStaticCompressed(path.join(process.cwd(), 'dist')));
 app.use(express.static(path.join(process.cwd(), 'dist'), {
     maxAge: '1h',
@@ -1836,6 +1858,9 @@ async function tickActiveGames() {
 }
 
 app.use(express.json());
+app.use(['/api/games/sandbox/room', '/api/games/sandbox/join', '/api/bug-cup'], (_req, res) => {
+    res.sendStatus(404);
+});
 
 // Initialize MariaDB Connection
 // Initialize MariaDB Connection and then start server
@@ -2021,7 +2046,7 @@ app.post('/api/register', async (req, res): Promise<void> => {
         await conn.query('DELETE FROM email_verification_codes WHERE email = ?', [email]);
         await conn.commit();
 
-        const issued = await issueTokenForUser(userId);
+        const issued = await issueTokenForUser(userId, loginKind(req), 0);
         if (!issued) {
             res.status(500).json({ error: 'Internal server error' });
             return;
@@ -2168,7 +2193,7 @@ app.post('/api/password-reset', async (req, res): Promise<void> => {
         const passwordHash = await bcrypt.hash(password, 10);
         const userId = String(userRows[0].id);
         await conn.query(
-            'UPDATE users SET password_hash = ?, session_version = COALESCE(session_version, 0) + 1 WHERE id = ?',
+            'UPDATE users SET password_hash = ?, session_version = session_version + 1, client_session_version = client_session_version + 1 WHERE id = ?',
             [passwordHash, userId]
         );
         await conn.query('DELETE FROM password_reset_codes WHERE email = ?', [email]);
@@ -2215,14 +2240,17 @@ app.post('/api/login', async (req, res): Promise<void> => {
         }
 
         // Bind the token to this specific increment even when two devices race.
+        const kind = loginKind(req);
+        const column = kind === 'godot-v1' ? 'client_session_version' : 'session_version';
         const updated = await pool.query(
-            'UPDATE users SET session_version = LAST_INSERT_ID(COALESCE(session_version, 0) + 1) WHERE id = ?', [user.id]);
-        const issued = await issueTokenForUser(String(user.id), Number(updated.insertId));
+            `UPDATE users SET ${column} = LAST_INSERT_ID(${column} + 1) WHERE id = ? AND password_hash = ?`,
+            [user.id, user.password_hash]);
+        const issued = updated.affectedRows === 1 && await issueTokenForUser(String(user.id), kind, Number(updated.insertId));
         if (!issued) {
             res.status(409).json({ error: '登录状态已变化，请重新登录。' });
             return;
         }
-        await forceLogoutOtherSockets(String(user.id));
+        if (kind === 'godot-v1') await forceLogoutOtherSockets(String(user.id));
         res.json({ token: issued.token, user: issued.user });
     } catch (err) {
         console.error('Login error:', err);
@@ -2476,6 +2504,7 @@ app.post('/api/games/friend', async (req, res): Promise<void> => {
             mode: 'friend',
             roomCode: roomCode,
             isPublic,
+            openHands: req.body?.openHands === true,
             counterStack: [],
             isCountering: 0,
             effectUsage: {},
@@ -2525,28 +2554,32 @@ app.post('/api/games/friend/join', async (req, res): Promise<void> => {
     const user = await getAuthenticatedUserFromHeader(req, res);
     if (!user) { return; }
 
-    const { roomCode } = req.body;
-    if (!roomCode) { res.status(400).json({ error: '请输入房间码' }); return; }
+    const roomCode = String(req.body?.roomCode ?? '').trim();
+    if (!/^\d{8}$/.test(roomCode)) { res.status(400).json({ error: '请输入 8 位房间码' }); return; }
 
     try {
         const gameId = 'friend_' + roomCode;
-        const rows = await pool.query('SELECT state FROM games WHERE id = ?', [gameId]);
-        if (rows.length === 0) {
-            res.status(404).json({ error: '未找到该房间' });
-            return;
-        }
-        const gameState = typeof rows[0].state === 'string' ? JSON.parse(rows[0].state) : rows[0].state;
-        const userIdStr = user.userId.toString();
-        ensureFriendParticipant(gameState, userIdStr);
-        rememberFriendParticipantName(gameState, userIdStr, getUserUsernameLabel(user));
-        if (!isFriendGameStarted(gameState) && !getFriendSeat(gameState, userIdStr)) {
-            setFriendSeat(gameState, userIdStr, gameState.playerIds[1] ? 'spectator' : 'player2');
-        } else if (isFriendGameStarted(gameState) && !getFriendSeat(gameState, userIdStr)) {
-            setFriendSeat(gameState, userIdStr, 'spectator');
-        }
-
-        await syncAndSaveState(gameId, gameState);
-        res.json(buildFriendLobbyResponse(gameId, gameState, userIdStr));
+        await withGameLock(gameId, async () => {
+            const [row] = await pool.query('SELECT state FROM games WHERE id = ? AND status = 0', [gameId]);
+            const gameState = typeof row?.state === 'string' ? JSON.parse(row.state) : row?.state;
+            if (gameState?.mode !== 'friend' || gameState.roomCode !== roomCode || gameState.gameStatus === 2) {
+                res.status(404).json({ error: '未找到该房间或对局已结束' });
+                return;
+            }
+            const uid = String(user.userId);
+            const current = getFriendSeat(gameState, uid);
+            const watching = req.body?.seat === 'spectator';
+            if (watching && current && current !== 'spectator' && isFriendGameStarted(gameState)) {
+                res.status(409).json({ error: '对局已开始，玩家不能改为观战' });
+                return;
+            }
+            if (!current || (watching && current !== 'spectator')) {
+                setFriendSeat(gameState, uid, watching || isFriendGameStarted(gameState) ? 'spectator' : 'player');
+            }
+            rememberFriendParticipantName(gameState, uid, getUserUsernameLabel(user));
+            await persistGameState(gameId, gameState);
+            res.json(buildFriendLobbyResponse(gameId, gameState, uid));
+        });
     } catch (err) {
         console.error('Join friend game error:', err);
         res.status(500).json({ error: 'Internal server error' });
@@ -2606,9 +2639,15 @@ app.post('/api/games/friend/:gameId/seat', async (req, res): Promise<void> => {
             const rows = await pool.query('SELECT state FROM games WHERE id = ?', [gameId]);
             if (rows.length === 0) { res.status(404).json({ error: '未找到该房间' }); return; }
             const gameState = typeof rows[0].state === 'string' ? JSON.parse(rows[0].state) : rows[0].state;
+            if (gameState.mode !== 'friend' || !getFriendSeat(gameState, String(user.userId))) {
+                res.status(403).json({ error: '请先加入好友房间' }); return;
+            }
+            if (isFriendGameStarted(gameState)) {
+                res.status(409).json({ error: '对局已开始，无法切换席位' }); return;
+            }
             rememberFriendParticipantName(gameState, user.userId.toString(), getUserUsernameLabel(user));
             setFriendSeat(gameState, user.userId.toString(), seat);
-            await syncAndSaveState(gameId, gameState);
+            await persistGameState(gameId, gameState);
             res.json(buildFriendLobbyResponse(gameId, gameState, user.userId.toString()));
         });
     } catch (err: any) {
@@ -2666,6 +2705,7 @@ app.post('/api/games/friend/:gameId/deck', async (req, res): Promise<void> => {
 
             gameState.friendDeckSelections[userIdStr] = deckId;
             gameState.friendReady[userIdStr] = false;
+            delete gameState.friendReadyDecks[userIdStr];
             await syncAndSaveState(gameId, gameState);
             res.json(buildFriendLobbyResponse(gameId, gameState, userIdStr));
         });
@@ -2687,17 +2727,23 @@ app.post('/api/games/friend/:gameId/ready', async (req, res): Promise<void> => {
             const rows = await pool.query('SELECT state FROM games WHERE id = ?', [gameId]);
             if (rows.length === 0) { res.status(404).json({ error: '未找到该房间' }); return; }
             const gameState = typeof rows[0].state === 'string' ? JSON.parse(rows[0].state) : rows[0].state;
-            if (isFriendGameStarted(gameState)) { res.json(buildFriendLobbyResponse(gameId, gameState, user.userId.toString())); return; }
-
             normalizeFriendRoomState(gameState);
             const userIdStr = user.userId.toString();
             const seat = getFriendSeat(gameState, userIdStr);
             if (seat !== 'player1' && seat !== 'player2') { res.status(400).json({ error: '观众无需准备' }); return; }
+            if (isFriendGameStarted(gameState)) { res.json(buildFriendLobbyResponse(gameId, gameState, userIdStr)); return; }
             const deckId = gameState.friendDeckSelections?.[userIdStr];
             if (ready) {
                 if (!deckId) { res.status(400).json({ error: '请先选择卡组' }); return; }
-                const validation = await validateUserDeck(user.userId, deckId);
-                if (!validation.valid) { res.status(400).json({ error: validation.error }); return; }
+                // Freeze the confirmed printing list, independent of later web edits
+                // or deletion. A retry of the same ready request keeps that list.
+                if (!gameState.friendReadyDecks[userIdStr]) {
+                    const validation = await validateUserDeck(user.userId, deckId);
+                    if (!validation.valid || !validation.cards) { res.status(400).json({ error: validation.error }); return; }
+                    gameState.friendReadyDecks[userIdStr] = normalizeDeckCardEntries(validation.cards);
+                }
+            } else {
+                delete gameState.friendReadyDecks[userIdStr];
             }
 
             gameState.friendReady[userIdStr] = ready;
@@ -3093,11 +3139,8 @@ app.put('/api/user/profile', async (req, res): Promise<void> => {
             params.push(nextUsername);
         }
 
-        const shouldRotateSession = nextUsername !== undefined;
-        const currentSocketId = getRequestSocketId(req);
-
         if (updates.length === 0) {
-            const issued = await issueTokenForUser(user.userId);
+            const issued = await issueTokenForUser(user.userId, user.sessionKind, user.sessionVersion);
             if (!issued) {
                 res.status(500).json({ error: 'DB Error' });
                 return;
@@ -3106,14 +3149,10 @@ app.put('/api/user/profile', async (req, res): Promise<void> => {
             return;
         }
 
-        if (shouldRotateSession) {
-            await pool.query('UPDATE users SET session_version = COALESCE(session_version, 0) + 1 WHERE id = ?', [user.userId]);
-            await forceLogoutOtherSockets(user.userId.toString(), currentSocketId);
-        }
         params.push(user.userId);
         await pool.query(`UPDATE users SET ${updates.join(', ')} WHERE id = ?`, params);
 
-        const issued = await issueTokenForUser(user.userId);
+        const issued = await issueTokenForUser(user.userId, user.sessionKind, user.sessionVersion);
         if (!issued) {
             res.status(500).json({ error: 'DB Error' });
             return;
@@ -3141,7 +3180,13 @@ app.post('/api/games/friend/:gameId/visibility', async (req, res): Promise<void>
     if (!user) { return; }
 
     const { gameId } = req.params;
-    const isPublic = !!req.body?.isPublic;
+    const { isPublic, openHands } = req.body ?? {};
+    if ((isPublic !== undefined && typeof isPublic !== 'boolean') ||
+        (openHands !== undefined && typeof openHands !== 'boolean') ||
+        (isPublic === undefined && openHands === undefined)) {
+        res.status(400).json({ error: '无效的房间设置' });
+        return;
+    }
 
     try {
         await withGameLock(gameId, async () => {
@@ -3152,8 +3197,14 @@ app.post('/api/games/friend/:gameId/visibility', async (req, res): Promise<void>
             if (isFriendGameStarted(gameState)) { res.status(400).json({ error: '对局已开始，无法修改公开状态' }); return; }
             if (gameState.hostUid?.toString() !== user.userId.toString()) { res.status(403).json({ error: '只有房主可以修改公开状态' }); return; }
 
-            gameState.isPublic = isPublic;
-            await syncAndSaveState(gameId, gameState);
+            if (gameState.mode !== 'friend') { res.status(400).json({ error: '无效的好友房间' }); return; }
+            if (isPublic !== undefined) gameState.isPublic = isPublic;
+            if (openHands !== undefined && openHands !== (gameState.openHands === true)) {
+                gameState.openHands = openHands;
+                for (const uid of gameState.playerIds) if (uid) gameState.friendReady[uid] = false;
+                gameState.friendReadyDecks = {};
+            }
+            await persistGameState(gameId, gameState);
             res.json(buildFriendLobbyResponse(gameId, gameState, user.userId.toString()));
         });
     } catch (err) {
@@ -4145,6 +4196,7 @@ app.post('/api/deck-square/publish', async (req, res): Promise<void> => {
     const user = await getAuthenticatedUserFromHeader(req, res);
     if (!user) { return; }
 
+    let conn;
     try {
         const { deckId } = req.body || {};
         const tags = Array.isArray(req.body?.tags)
@@ -4152,33 +4204,46 @@ app.post('/api/deck-square/publish', async (req, res): Promise<void> => {
             : [];
         if (!deckId) { res.status(400).json({ error: '请选择要发布的卡组' }); return; }
 
-        const deckRows = await pool.query('SELECT * FROM decks WHERE id = ? AND user_id = ?', [deckId, user.userId]);
-        if (deckRows.length === 0) { res.status(404).json({ error: '未找到卡组' }); return; }
+        conn = await pool.getConnection();
+        await conn.beginTransaction();
+        // Serialize publishes from the website and game on the source deck.
+        const deckRows = await conn.query('SELECT * FROM decks WHERE id = ? AND user_id = ? FOR UPDATE', [deckId, user.userId]);
+        if (deckRows.length === 0) { await conn.rollback(); res.status(404).json({ error: '未找到卡组' }); return; }
 
         const deck = deckRows[0];
+        if (req.body.revision !== undefined && req.body.revision !== deckRevision(deck)) {
+            await conn.rollback();
+            res.status(409).json({ error: '卡组已更新，请刷新后再发布' });
+            return;
+        }
         const cardIds = parseStoredDeckCards(deck.cards);
-        if (cardIds.length === 0) { res.status(400).json({ error: '空卡组不能发布' }); return; }
+        if (cardIds.length === 0) { await conn.rollback(); res.status(400).json({ error: '空卡组不能发布' }); return; }
 
-        const existingRows = await pool.query('SELECT id FROM deck_square_posts WHERE source_deck_id = ? AND user_id = ?', [deckId, user.userId]);
+        const existingRows = await conn.query('SELECT id FROM deck_square_posts WHERE source_deck_id = ? AND user_id = ? FOR UPDATE', [deckId, user.userId]);
         const now = Date.now();
         if (existingRows.length > 0) {
-            await pool.query(
+            await conn.query(
                 'UPDATE deck_square_posts SET author_name = ?, cards = ?, tags = ?, updated_at = ? WHERE id = ?',
                 [getUserDisplayLabel(user), JSON.stringify(cardIds), JSON.stringify(tags), now, existingRows[0].id]
             );
+            await conn.commit();
             res.json({ id: existingRows[0].id, updated: true });
             return;
         }
 
         const postId = Math.random().toString(36).substring(2, 10);
-        await pool.query(
+        await conn.query(
             'INSERT INTO deck_square_posts (id, source_deck_id, user_id, author_name, name, cards, tags, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
             [postId, deckId, user.userId, getUserDisplayLabel(user), deck.name, JSON.stringify(cardIds), JSON.stringify(tags), now, now]
         );
+        await conn.commit();
         res.json({ id: postId, published: true });
     } catch (err) {
+        if (conn) await conn.rollback();
         console.error('Deck square publish error:', err);
         res.status(500).json({ error: 'DB Error' });
+    } finally {
+        conn?.release();
     }
 });
 
@@ -4311,7 +4376,7 @@ app.post('/api/user/client-library', async (req, res) => {
     try {
         const result = await writeLibraryDeck(pool, String(user.userId), req.body, () => {
             if (req.aborted) throw new ClientFailure(409, '保存已中断');
-        }, Date.now, user.sessionVersion);
+        }, Date.now, user.sessionVersion, user.sessionKind);
         res.json(result);
     } catch (err) {
         if (err instanceof ClientFailure) res.status(err.status).json({ error: err.message });
@@ -4516,9 +4581,10 @@ app.post('/api/user/decompose', async (req, res): Promise<void> => {
         // Update crystals
         await conn.query('UPDATE users SET card_crystals = card_crystals + ? WHERE id = ?', [crystalsGained, user.userId]);
 
+        const newBalanceRow = await conn.query('SELECT card_crystals FROM users WHERE id = ?', [user.userId]);
         await conn.commit();
-        const newBalanceRow = await pool.query('SELECT coins, card_crystals FROM users WHERE id = ?', [user.userId]);
-        res.json({ success: true, newCardCrystals: Number(newBalanceRow[0].card_crystals), crystalsGained });
+        res.json({ success: true, newQuantity: Number(cardRows[0].quantity) - quantity,
+            newCardCrystals: Number(newBalanceRow[0].card_crystals), crystalsGained });
     } catch (err) {
         if (conn) await conn.rollback();
         console.error('Decompose error:', err);
@@ -4563,9 +4629,10 @@ app.post('/api/user/craft', async (req, res): Promise<void> => {
             [user.userId, card.id, card.rarity]
         );
 
+        const [updated] = await conn.query('SELECT quantity FROM user_cards WHERE user_id = ? AND card_id = ? AND rarity = ?',
+            [user.userId, card.id, card.rarity]);
         await conn.commit();
-        const newBalanceRow = await pool.query('SELECT coins, card_crystals FROM users WHERE id = ?', [user.userId]);
-        res.json({ success: true, newCardCrystals: Number(newBalanceRow[0].card_crystals) });
+        res.json({ success: true, newQuantity: Number(updated.quantity), newCardCrystals: currentCrystals - values.produce });
     } catch (err) {
         if (conn) await conn.rollback();
         console.error('Craft error:', err);
@@ -4658,8 +4725,8 @@ io.on('connection', (socket) => {
             socket.disconnect(true);
             return;
         }
-        if (user) {
-            if (socket.handshake.auth?.client === 'godot-v1') socket.data.clientBattle ??= new ClientBattle();
+        if (user?.sessionKind === 'godot-v1' && socket.handshake.auth?.client === 'godot-v1') {
+            socket.data.clientBattle ??= new ClientBattle();
             (socket as any).user = user;
             addAuthenticatedSocket(user.userId.toString(), socket.id);
             await forceLogoutOtherSockets(user.userId.toString(), socket.id);
@@ -4882,21 +4949,18 @@ io.on('connection', (socket) => {
                 const isBugCupGame = gameState.mode === 'bugCup';
                 if (isFriendGame) normalizeFriendRoomState(gameState);
                 let seat: FriendSeatTarget = (isFriendGame || isBugCupGame || isSandboxGame) ? requestedSeat : 'player';
-                if (isFriendGame && (gameState.playerIds || []).includes(userIdStr)) seat = 'player';
                 if (isBugCupGame && (gameState.playerIds || []).map((uid: any) => uid?.toString()).includes(userIdStr)) seat = 'player';
 
                 if (isFriendGame) {
-                    if (!gameState.participantIds.includes(userIdStr)) {
+                    const current = getFriendSeat(gameState, userIdStr);
+                    if (!current || !gameState.participantIds.includes(userIdStr)) {
                         socket.emit('error', '请先加入好友房间');
                         return;
                     }
-                    try {
-                        if (seat === 'spectator' || !(gameState.playerIds || []).includes(userIdStr)) {
-                            setFriendSeat(gameState, userIdStr, seat);
-                            seat = gameState.spectatorIds.includes(userIdStr) ? 'spectator' : 'player';
-                        }
-                    } catch (err: any) {
-                        socket.emit('error', err.message || '无法加入该席位');
+                    // A transport reconnect must not promote a spectator, change
+                    // a seat or initialize a player's deck before both are ready.
+                    if (!isFriendGameStarted(gameState) || (current === 'spectator') !== (seat === 'spectator')) {
+                        socket.emit('error', '对局尚未开始或席位不符');
                         return;
                     }
                 }
@@ -4917,7 +4981,9 @@ io.on('connection', (socket) => {
                     const effectiveDeckId = isFriendGame ? getFriendPlayerDeckId(gameState, userIdStr) : deckId;
                     if (effectiveDeckId) {
                         // console.log(`[Socket] Initializing player ${userIdStr} in game ${gameId}`);
-                        const deckRows = await pool.query('SELECT * FROM decks WHERE id = ? AND user_id = ?', [effectiveDeckId, userIdStr]);
+                        const locked = isFriendGame && gameState.friendReadyDecks?.[userIdStr];
+                        const deckRows = locked ? [{ cards: locked }] :
+                            await pool.query('SELECT * FROM decks WHERE id = ? AND user_id = ?', [effectiveDeckId, userIdStr]);
                         if (deckRows.length > 0) {
                             const deckCardsRaw = typeof deckRows[0].cards === 'string' ? JSON.parse(deckRows[0].cards) : deckRows[0].cards;
                             const deckEntries = normalizeDeckCardEntries(deckCardsRaw);
@@ -4947,6 +5013,7 @@ io.on('connection', (socket) => {
                             const player = createInitialPlayer(playable, user.displayName || user.username || '玩家', isFirst, gameState.turnTimerLimit);
                             player.uid = userIdStr;
                             gameState.players[userIdStr] = player;
+                            if (isFriendGame) delete gameState.friendReadyDecks[userIdStr];
 
                             if (gameState.mode === 'practice' && !gameState.players['BOT_PLAYER']) {
                                 const botPlayer = createInitialPlayer(
@@ -4983,7 +5050,7 @@ io.on('connection', (socket) => {
                 const initializedRealPlayerCount = gameState.playerIds.filter((uid: string) => !!gameState.players[uid]).length;
                 const canStartFriendGame = !isFriendGame || gameState.status === 'STARTING' || gameState.status === 'ACTIVE';
                 const canStartSandboxGame = !isSandboxGame || gameState.status === 'ACTIVE';
-                if (canStartFriendGame && canStartSandboxGame && isInitial && initializedRealPlayerCount >= 2 && (gameState.phase === 'INIT' || !gameState.phaseTimerStart || gameState.phaseTimerStart === 0)) {
+                if (seat === 'player' && canStartFriendGame && canStartSandboxGame && isInitial && initializedRealPlayerCount >= 2 && (gameState.phase === 'INIT' || !gameState.phaseTimerStart || gameState.phaseTimerStart === 0)) {
                     if (gameState.phase === 'INIT') {
                         if (gameState.mode === 'practice') {
                             const humanUid = gameState.playerIds.find((uid: string) => uid !== 'BOT_PLAYER') || userIdStr;
@@ -5000,7 +5067,7 @@ io.on('connection', (socket) => {
 
                 if (!socket.connected) return;
                 if (socket.data.clientBattle) {
-                    if (!gameState.playerIds.map(String).includes(userIdStr)) return;
+                    if (seat === 'spectator' && !isFriendGame) return;
                     const previous = socket.data.clientGameId;
                     if (previous && previous !== gameId) {
                         await socket.leave(previous);
@@ -5008,7 +5075,7 @@ io.on('connection', (socket) => {
                     }
                     socket.data.clientGameId = gameId;
                     await socket.join(gameId);
-                    matchmakingResults.delete(userIdStr);
+                    if (seat === 'player') matchmakingResults.delete(userIdStr);
                     emitClientView(socket, gameId, gameState, userIdStr);
                     return;
                 }
@@ -5018,7 +5085,7 @@ io.on('connection', (socket) => {
                 const view = gameViewForViewer(snapshot, userIdStr);
                 if (!view) return;
                 await socket.join(gameId);
-                matchmakingResults.delete(userIdStr);
+                if (seat === 'player') matchmakingResults.delete(userIdStr);
                 socket.emit('gameStateUpdate', view);
             });
         } catch (err) {
@@ -5060,6 +5127,7 @@ io.on('connection', (socket) => {
                 actionPhase = gameState.phase;
                 const myUid = user.userId.toString();
                 if (!socket.connected || !socket.rooms.has(gameId)) return;
+                if (gameState.mode === 'friend' && !gameState.playerIds?.includes(myUid)) return;
                 // Check receipt time as well as handling under the game lock.
                 // An early command must not become valid by waiting in the queue.
                 const isClientSurrender = action === 'CLIENT_COMMAND' && Array.isArray(payload?.ids) && payload.ids.length === 1 && payload.ids[0] === 9999;

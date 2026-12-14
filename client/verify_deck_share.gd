@@ -38,6 +38,7 @@ class Session extends RefCounted:
 			"/api/user/client-library": return {"decks":rows,"inventory":inventory}
 			"/api/cards/meta": return {"cards":[{"uniqueId":"102050090:SR","specialName":"测试特殊名"}]}
 			"/api/deck-square/publish":
+				if data.get("revision")!=rows[0].revision: return {"error":"卡组已更新","statusCode":409}
 				var exists:=posted.has(data.deckId)
 				posted[data.deckId]=true
 				return {"updated":exists,"published":not exists}
@@ -45,7 +46,7 @@ class Session extends RefCounted:
 				var step:=1 if path.ends_with("craft") else -1
 				inventory[data.cardId]=int(inventory.get(data.cardId,0))+step
 				balance+=-80 if step>0 else 20
-				return {"success":true,"newCardCrystals":balance}
+				return {"success":true,"newCardCrystals":balance,"newQuantity":inventory[data.cardId]}
 		if method=="DELETE":
 			for d in rows:
 				if path.ends_with("/"+d.id) and data.revision==d.revision:
@@ -194,8 +195,10 @@ func _site(lib: Library,session: Session,refs: PackedStringArray,code: String) -
 	if shots:
 		await create_timer(2.5).timeout
 	await _capture("deck-detail")
+	session.inventory["102050090:SR"]=5
 	await edit.browser._trade(true)
-	_check(lib.profile.cardCrystals==2020 and edit._stock("102050090:SR")==3,"craft using shared printing")
+	_check(lib.profile.cardCrystals==2020 and edit._stock("102050090:SR")==6,"craft respects changes from web and shared printing")
+	session.inventory["102050090:SR"]=3
 	await edit.browser._trade(false)
 	_check(lib.profile.cardCrystals==2040 and edit._stock("102050090:SR")==2,"decompose updates stock and balance")
 	edit.back()

@@ -2,6 +2,7 @@ extends Node
 const UI := preload("res://duel_theme.gd")
 const Front := preload("res://site_front.gd")
 signal start_game(id: String)
+signal watch_game(id: String)
 signal practice(request: Dictionary)
 var net: Node
 var front: Front
@@ -90,9 +91,13 @@ func open(section: String) -> void:
 		_search(p)
 	elif section=="friend" and not room:
 		_friend_setup(p)
+	elif room and room.get("mySeat")=="spectator":
+		UI.text(p,"观战席",Rect2(43,28,848,61),29,UI.GOLD,true,true)
+		UI.text(p,"等待双方准备，开局后自动进入观战。",Rect2(43,94,848,57),23,UI.PALE,false,true)
+		_room(p)
 	else:
 		UI.text(p,"出战卡组",Rect2(45,23,478,47),23,Color("cbcad4"),true)
-		var deck_button := Front.button(p,"ChooseDeck","",Rect2(42,80,850,95),_show_picker)
+		var deck_button := Front.button(p,"ChooseDeck","",Rect2(42,80,850,95),_choose_deck)
 		deck_button.disabled = not room.is_empty() and net.account not in room.playerIds
 		var title := str(deck.name) if deck else ("原卡组已失效，请重新选择" if _preferred else "请选择卡组")
 		_deck_row(deck_button,title, "50 张卡牌" if deck else "",true)
@@ -117,6 +122,12 @@ func _close_picker() -> void:
 		_picker.hide()
 		_picker.queue_free()
 	_picker = null
+
+func _choose_deck() -> void:
+	# The web manager may have saved or deleted a deck since this page opened.
+	_show_picker()
+	if net.online and not busy and not queued:
+		load_deck()
 
 func _show_picker() -> void:
 	if busy or queued:
@@ -223,9 +234,11 @@ func _friend_setup(p: Control) -> void:
 	Front.button(p,"CreateRoom","创建房间",Rect2(119,220,696,84),_friend.bind("",{"turnTimerLimit":300}),true,26)
 	UI.panel(p,Rect2(119,367,696,1),Color("393942"),Color.TRANSPARENT,0)
 	UI.text(p,"加入已有房间",Rect2(119,413,694,61),23,Color("cdccd4"),true)
-	var code := Front.field(p,Rect2(119,488,472,78),"8 位房间码")
+	var code := Front.field(p,Rect2(119,488,318,78),"8 位房间码")
+	code.name = "RoomCode"
 	code.max_length = 8
-	Front.button(p,"JoinRoom","加入房间",Rect2(612,488,203,78),func(): _join(code.text))
+	Front.button(p,"JoinRoom","加入房间",Rect2(451,488,182,78),func(): _join(code.text))
+	Front.button(p,"WatchRoom","观战",Rect2(647,488,168,78),func(): _join(code.text,true))
 	code.text_submitted.connect(_join)
 
 func _practice(p: Control) -> void:
@@ -294,22 +307,42 @@ func cancel_match() -> void:
 		queued=false
 		open("battle")
 
-func _enter(game_id: String) -> void:
+func _enter(game_id: String, watching := false) -> void:
 	_serial += 1
+	_deck_request += 1
 	queued=false
 	room={}
 	invite={}
 	_choosing=false
 	_close_picker()
 	busy=false
-	start_game.emit(game_id)
+	if watching:
+		watch_game.emit(game_id)
+	else:
+		start_game.emit(game_id)
 
-func _join(code: String) -> void:
+func _join(code: String, watching := false) -> void:
 	code = code.strip_edges()
-	if code.length()!=8:
+	if code.length()!=8 or not code.is_valid_int() or code[0] not in "0123456789":
 		front.notice.text="请填写 8 位房间码。"
 		return
-	_friend("/join",{"roomCode":code})
+	if watching:
+		_rejoin_spectator(code)
+	else:
+		_friend("/join",{"roomCode":code})
+
+func _rejoin_spectator(code: String) -> void:
+	var response := await _request("friend/join",{"roomCode":code,"seat":"spectator"})
+	if not response:
+		return
+	if response.get("mySeat")!="spectator" or response.get("roomCode")!=code:
+		front.notice.text="无法进入观战席。"
+		return
+	_take_room(response)
+
+func reconnect_waiting_spectator() -> void:
+	if room.get("mySeat")=="spectator":
+		_rejoin_spectator(str(room.roomCode))
 
 func _friend(path: String,body: Dictionary) -> void:
 	var r := await _request("friend"+path,body)
@@ -321,8 +354,9 @@ func _room_post(path: String,body: Dictionary) -> void:
 		_friend("/"+room.gameId+"/"+path,body)
 
 func _take_room(r: Dictionary) -> void:
-	if r.get("started") and net.account in r.playerIds:
-		_enter(r.gameId)
+	var watching: bool = r.get("mySeat")=="spectator" and net.account in r.get("spectatorIds",[])
+	if r.get("started") and (watching or net.account in r.playerIds):
+		_enter(r.gameId,watching)
 		return
 	if room==r:
 		return
@@ -339,6 +373,7 @@ func _take_room(r: Dictionary) -> void:
 
 func _room(p: Control) -> void:
 	var mine: String = net.account
+	var watching: bool = room.get("mySeat")=="spectator"
 	var ready := bool(room.friendReady.get(mine,false))
 	UI.text(p,"好友房间   "+str(room.roomCode),Rect2(42,194,482,72),29,UI.GOLD,true)
 	Front.button(p,"CopyRoom","复制房间码",Rect2(539,200,172,59),func(): DisplayServer.clipboard_set(str(room.roomCode)),false,20)
@@ -364,10 +399,25 @@ func _room(p: Control) -> void:
 			Front.button(p,"Seat%d"%i,"入座",Rect2(673,278+i*74,217,62),_room_post.bind("seat",{"seat":"player"+str(i+1)}))
 		else:
 			UI.text(p,label,Rect2(659,278+i*74,230,65),22,UI.GREEN if room.friendReady.get(str(uid)) else Color("aaaab4"),false,true)
-	UI.text(p,_replacement(),Rect2(42,434,847,56),20,UI.GOLD)
+	var observers: Array = room.get("spectatorIds",[])
+	var detail := "观战 %d 人"%observers.size()
+	if not watching:
+		detail += "    "+_replacement()
+	UI.text(p,detail,Rect2(42,425,532,66),19,UI.GOLD)
+	var hands := bool(room.get("openHands",false))
+	var visibility := "观众可见双方手牌" if hands else "观众看不到隐藏手牌"
 	if room.hostUid==mine:
+		Front.button(p,"ToggleHands","关闭手牌公开" if hands else "向观众公开手牌",Rect2(590,428,301,62),_room_post.bind("visibility",{"openHands":not hands}),hands,21)
 		Front.button(p,"ChoosePlayer","邀请在线玩家",Rect2(42,511,346,85),_friends.bind(true))
+		UI.text(p,visibility+"，更改后双方需要重新准备。",Rect2(42,604,852,41),18,UI.PALE,false,true)
 	else:
+		UI.text(p,visibility,Rect2(543,425,348,66),21,UI.GOLD if hands else UI.PALE,true,true)
+	if watching:
+		if room.hostUid!=mine:
+			UI.text(p,"观战无需选择卡组",Rect2(45,511,346,85),21,UI.PALE)
+		Front.button(p,"LeaveWatch","退出观战",Rect2(417,511,474,85),leave_room)
+		return
+	if room.hostUid!=mine:
 		UI.text(p,"双方准备后自动开局",Rect2(45,511,346,85),21,UI.PALE)
 	Front.button(p,"ToggleReady","取消准备" if ready else "准备",Rect2(417,511,474,85),_ready_toggle.bind(ready),not ready,27).disabled=not deck or mine not in room.playerIds
 

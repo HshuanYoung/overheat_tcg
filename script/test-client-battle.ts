@@ -38,6 +38,81 @@ function submenu(battle: ClientBattle, state: GameState, uid: string, ids: numbe
   return result.view;
 }
 
+test('friend spectators cannot act and only receive allowed hands, safe events and public details', () => {
+  const state = fixture(), observer = 'viewer', battle = new ClientBattle();
+  state.mode = 'friend';
+  state.spectatorIds = [observer];
+  const p = state.players[host], q = state.players[guest];
+  q.exile.push({ ...q.deck.pop()!, cardlocation: 'EXILE', displayState: 'FRONT_FACEDOWN' });
+  p.erosionBack[0] = { ...p.deck.pop()!, cardlocation: 'EROSION_BACK' };
+  Object.assign(state, { isPublic: true, friendReadyDecks: { [host]: ['PRIVATE_SNAPSHOT'] },
+    logs: ['PRIVATE_LOG', { text: 'PRIVATE_DETAIL', turn: 1, category: 'CARD_PLAYED', actorUid: host }] });
+  const before = JSON.stringify(state);
+  const view = battle.view(state, observer)!;
+  assert.equal(JSON.stringify(state), before);
+  assert.equal(view.watching, true);
+  assert.equal(view.openHands, false);
+  assert.deepEqual(view.players.map(p => p.uid), state.playerIds);
+  assert.deepEqual(view.players.map(p => p.hand), [[], []]);
+  assert.deepEqual(view.players.map(p => p.hand_count), [p.hand.length, q.hand.length]);
+  assert.equal(view.players[0].back[0].ref, p.erosionBack[0].id);
+  assert.equal(view.players[1].exile.at(-1).ref, '');
+  assert.equal(view.events.length, 1);
+  assert.doesNotMatch(JSON.stringify(view), /PRIVATE_|gamecardId|pendingQuery|mulliganReveal/);
+  assert.doesNotMatch(JSON.stringify(gameViewForViewer(state, observer)), /PRIVATE_|friendReadyDecks/);
+  assert.equal(battle.view(restored(state), observer)!.revision, view.revision);
+  for (const ids of [[9999], [1013], [1007], []]) {
+    assert.throws(() => battle.command(state, observer, { ids, revision: view.revision }), /观战/);
+  }
+  state.openHands = true;
+  const open = battle.view(state, observer)!;
+  assert.deepEqual(open.players.map(p => p.hand.length), [p.hand.length, q.hand.length]);
+  assert.equal(battle.view(restored(state), observer)!.revision, open.revision);
+  assert.deepEqual(battle.view(state, host)!.players[1].hand, []);
+  const next = { ...q.deck.pop()!, cardlocation: 'HAND' as const };
+  q.hand.push(next);
+  const changed = battle.view(state, observer)!;
+  assert.equal(changed.players[1].hand.at(-1).ref, next.id);
+  assert(changed.revision > open.revision);
+  assert.equal(changed.step, 'waiting');
+  assert.deepEqual(changed.options, []);
+  assert.deepEqual(changed.buttons, []);
+  state.phase = 'RPS';
+  assert.deepEqual(battle.view(state, observer)!.players.map(p => p.hand), [[], []]);
+  state.spectatorIds = [];
+  assert.equal(battle.view(state, observer), null);
+});
+
+test('spectators follow temporary whole-hand, single-card and unresolved hand disclosures', () => {
+  const state = fixture(), observer = 'viewer', client = new ClientBattle();
+  state.mode = 'friend';
+  state.spectatorIds = [observer];
+  const p = state.players[host], card = p.hand[0];
+  const visible = () => client.view(restored(state), observer)!.players[0].revealedHand;
+  p.isHandPublic = 1;
+  assert.equal(visible().length, p.hand.length);
+  p.isHandPublic = 0;
+  assert.deepEqual(visible(), []);
+  p.revealedHandCardIds = [card.gamecardId];
+  Object.assign(card, { data: { flameBombRevealedTurn: state.turnCount, flameBombRevealOwnerUid: host } });
+  assert.deepEqual(visible().map((c: any) => c.ref), [card.id]);
+  assert.equal(gameViewForViewer(state, observer)!.players[host].hand[0].id, card.id);
+  state.turnCount++;
+  assert.deepEqual(visible(), []);
+  rules.enterCountering(state, host, { type: 'EFFECT', card, ownerUid: host, timestamp: 123 });
+  const firstId = visible()[0].id;
+  p.hand.reverse();
+  assert.equal(visible()[0].slot, p.hand.length - 1);
+  assert.equal(visible()[0].id, firstId);
+  state.counterStack.pop();
+  assert.deepEqual(visible(), []);
+  rules.enterCountering(state, host, { type: 'EFFECT', card, ownerUid: host, timestamp: 124 });
+  assert.notEqual(visible()[0].id, firstId);
+  state.gameStatus = 2;
+  state.winnerId = guest;
+  assert.equal(client.view(restored(state), observer)!.winner, 1);
+});
+
 test('RPS, chooser, simultaneous mulligan, reconnect and winner are viewer-relative', () => {
   const state = fixture();
   const a = new ClientBattle(), b = new ClientBattle();

@@ -25,6 +25,11 @@ const COLORS := {"GREEN":"绿", "BLUE":"蓝", "YELLOW":"黄", "WHITE":"白", "RE
 signal command(ids: Array)
 signal page_requested(page: String)
 signal inspect(card: Dictionary)
+signal tutorial_changed
+var _tutorial_kind := ""
+var _tutorial_ref := ""
+var _tutorial_id := -1
+var _utility_buttons: Array[Button] = []
 var state: Dictionary
 var selected: Array[int] = []
 var pieces: Array[Button] = []
@@ -71,6 +76,56 @@ var timer_start := 0
 var active_touch := -1
 var touch_start := Vector2.ZERO
 var hold := Timer.new()
+
+func set_tutorial(kind: String, ref: String = "") -> void:
+	if kind == _tutorial_kind and ref == _tutorial_ref:
+		return
+	_tutorial_kind = kind
+	_tutorial_ref = ref
+	_close_menu(false)
+	focus = {}
+	if state and is_instance_valid(actions):
+		_refresh()
+
+# A command ID belongs to one projection. Resolve it again after every
+# engine response, matching the action as well as the physical printing.
+func tutorial_command(kind: String, ref: String = "") -> int:
+	if not state or kind in ["", "locked", "inspect", "confirm"]:
+		return -1
+	var entries: Array = state.options if ref else state.buttons
+	if kind == "target":
+		kind = "query"
+	for op in entries:
+		if op.kind == kind and (not ref or op.get("ref","") == ref):
+			return int(op.id)
+	return -1
+
+func _tutorial_card(card: Dictionary) -> bool:
+	if _tutorial_kind == "inspect":
+		return UI.can_inspect(card) and str(card.get("ref","")) == _tutorial_ref
+	return _tutorial_id >= 0 and _options(card).any(func(c): return int(c.id) == _tutorial_id)
+
+func tutorial_rect() -> Rect2:
+	if not _tutorial_kind or not state or cinema.active or drawer:
+		return Rect2()
+	if is_instance_valid(action_popup) and action_popup.first:
+		return action_popup.first.get_global_rect()
+	if choices:
+		return choices.tutorial_rect()
+	if _tutorial_id >= 0:
+		for button in actions.get_children():
+			if button.visible and int(button.get_meta("choice_id",-1)) == _tutorial_id:
+				return button.get_global_rect()
+	for piece in pieces:
+		if _tutorial_card(piece.card):
+			# Hand cards fan out below the bottom edge of the viewport.
+			return UI.SCREEN.intersection(piece.get_global_transform() * Rect2(Vector2.ZERO,piece.size))
+	return Rect2()
+
+func _selection_changed() -> void:
+	_refresh()
+	if _tutorial_kind:
+		tutorial_changed.emit()
 
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
@@ -186,9 +241,9 @@ func present(data: Dictionary, previous: Dictionary, reduced: bool, played_id :=
 	if not data.has("cinema") and not reduced and previous and not data.done and not restored:
 		events = Changes.plan(previous, data, played_id)
 	var before := _visible_cards() if events else {}
-	_close_menu()
+	_close_menu(false)
 	_unlift()
-	_close_drawer()
+	_close_drawer(false)
 	var draft: Array[int] = []
 	if previous and not restored and previous.get("step")==data.step and previous.get("options")==data.options and previous.get("callbackKey")==data.get("callbackKey"):
 		draft.assign(selected)
@@ -237,11 +292,13 @@ func present(data: Dictionary, previous: Dictionary, reduced: bool, played_id :=
 		choices = Choices.new()
 		add_child(choices)
 		choices.command.connect(_direct_many)
-		choices.changed.connect(_refresh)
+		choices.changed.connect(_selection_changed)
 		choices.inspect.connect(_inspect)
 		choices.open(state,selected,Choices.EXPANDED,Rect2(729,384,594,66))
 	add_child(opening)
 	opening.open(state,previous,selected,reduced,restored)
+	if opening.is_active() and state.get("watching"):
+		UI.button(opening,"离开观战",Rect2(43,29,168,61),page_requested.emit.bind("leave"))
 	status.refresh(state,[_seat_name(0),_seat_name(1)])
 	move_child(status,-1)
 	move_child(cinema,-1)
@@ -309,7 +366,7 @@ func _unlock() -> void:
 	actions.show()
 	if choices:
 		choices.show()
-	strategy_controls.visible=not choices or not choices.collapsed
+	strategy_controls.visible=not _tutorial_kind and (not choices or not choices.collapsed)
 	lanes.update(state,_visible_cards())
 	_clocks()
 
@@ -347,6 +404,7 @@ func _draw_glyph(node: Control, kind: String, radius: float, color: Color, secon
 	Icons.draw_icon(node, kind, node.size * 0.5, radius, color, secondary)
 
 func _header() -> void:
+	_utility_buttons.clear()
 	UI.panel(self,Rect2(-1,378,1602,79),Color("090c15fb"),Color("755339"),0)
 	Icons.icon_button(self,"menu",Rect2(24,391,56,52),page_requested.emit.bind("menu"),"菜单",Color.TRANSPARENT,13.5)
 	if state.players[0].has("timeRemaining"):
@@ -357,7 +415,7 @@ func _header() -> void:
 			clock.autowrap_mode = TextServer.AUTOWRAP_OFF
 			timer_labels.append(clock)
 	else:
-		Icons.icon_button(self,"history",Rect2(92,391,56,52),page_requested.emit.bind("history"),"行动记录",Color.TRANSPARENT,13.5)
+		_utility_buttons.append(Icons.icon_button(self,"history",Rect2(92,391,56,52),page_requested.emit.bind("history"),"行动记录",Color.TRANSPARENT,13.5))
 	var mine := int(state.active) == 0
 	var tint := UI.GREEN if mine else UI.RED
 	var turn_box := UI.panel(self,Rect2(300,391,108,52),Color("101c2dcc"),Color("34515d"),14)
@@ -389,8 +447,8 @@ func _header() -> void:
 	else:
 		var auto_btn := Icons.icon_button(strategy_controls,"auto",Rect2(1240,391,56,52),page_requested.emit.bind("auto"),"代打一步",Color.TRANSPARENT,13.5)
 		auto_btn.disabled = state.step == "waiting"
-	Icons.icon_button(self,"history" if timer_labels else "rules",Rect2(1516,391,56,52),
-		page_requested.emit.bind("history" if timer_labels else "rules"),"行动记录" if timer_labels else "玩法说明",Color.TRANSPARENT,13.5)
+	_utility_buttons.append(Icons.icon_button(self,"history" if timer_labels else "rules",Rect2(1516,391,56,52),
+		page_requested.emit.bind("history" if timer_labels else "rules"),"行动记录" if timer_labels else "玩法说明",Color.TRANSPARENT,13.5))
 
 func _player_badge(owner: int, p: Dictionary) -> void:
 	var mine := owner == 0
@@ -518,6 +576,18 @@ func _aux_zone(cards: Array, center: Vector2, _caption: String, share_chain := f
 		_spawn(self,item,area)
 
 func _enemy_hand(player: Dictionary) -> void:
+	if state.get("watching"):
+		var cards := _observer_hand(player)
+		var spacing := minf(96,944.0/maxi(1,cards.size()-1))
+		for i in cards.size():
+			var center := 800 + (i-(cards.size()-1)*.5)*spacing
+			# Keep the erosion row clear and let a tap open a full-size card.
+			var area := Rect2(center-48,-90,96,133)
+			if cards[i]:
+				_spawn(self,cards[i],area)
+			else:
+				UI.picture(self,Pile.SLEEVE,area)
+		return
 	var revealed: Array = player.get("revealedHand",[])
 	var backs := maxi(0,int(player.hand_count)-revealed.size())
 	var gap := minf(77,942.0/maxi(backs-1,1))
@@ -560,8 +630,18 @@ func _spawn(parent: Node, info: Dictionary, box: Rect2, hand := false) -> Piece:
 		pieces.append(tile)
 	return tile
 
+# A full hand includes any temporary reveals. Never display either twice or
+# retain a face from a previous reveal when the next snapshot hides it.
+func _observer_hand(player: Dictionary) -> Array:
+	var shown: Array = player.get("hand",[])
+	if shown.is_empty():
+		shown = player.get("revealedHand",[])
+	var cards := shown.duplicate()
+	cards.resize(int(player.hand_count))
+	return cards
+
 func _hand() -> void:
-	row_cards = state.players[0].hand
+	row_cards = _observer_hand(state.players[0]) if state.get("watching") else state.players[0].hand
 	row = UI.layer(self)
 	_show_page(0)
 
@@ -585,12 +665,18 @@ func _show_page(index: int) -> void:
 		var dx := n-middle
 		var bias := dx/maxf(middle,1.0)
 		var center := 800 + dx*gap
-		var tile := _spawn(row,row_cards[first+n],Rect2(center-80,792+bias*bias*24,160,222),true)
+		var area := Rect2(center-80,792+bias*bias*24,160,222)
+		if not row_cards[first+n]:
+			var back := UI.picture(row,Pile.SLEEVE,area)
+			back.pivot_offset = back.size*.5
+			back.rotation_degrees = bias*9
+			continue
+		var tile := _spawn(row,row_cards[first+n],area,true)
 		tile.rotation_degrees = bias*9
 		tile.mouse_entered.connect(_hover.bind(tile))
 		tile.mouse_exited.connect(_leave.bind(tile))
 func _hover(tile: Piece) -> void:
-	if status.viewing_side >= 0:
+	if status.viewing_side >= 0 or _tutorial_kind:
 		return
 	if not cinema.active and not is_instance_valid(action_popup) and not choices and not drawer and not opening.is_active() and not OS.has_feature("android"):
 		_lift(tile)
@@ -629,9 +715,9 @@ func _lift(tile: Piece) -> void:
 		tween.tween_property(zoom,"scale",zoom.scale,.26).from(Vector2.ONE)
 
 func _open_drawer(stack: Pile, only_active: bool, index: int) -> void:
-	_close_menu()
+	_close_menu(false)
 	_unlift()
-	_close_drawer()
+	_close_drawer(false)
 	drawer_stack = stack
 	drawer_filter = only_active
 	drawer_page = index
@@ -663,6 +749,8 @@ func _open_drawer(stack: Pile, only_active: bool, index: int) -> void:
 	UI.text(drawer,"%d / %d"%[index+1,pages],Rect2(655,751,290,58),22,UI.PALE,true,true)
 	Icons.icon_button(drawer,"next",Rect2(957,751,68,58),_open_drawer.bind(stack,only_active,index+1),"下一页",Color.TRANSPARENT,13.0).disabled = index+1>=pages
 	_mark_cards()
+	if _tutorial_kind:
+		tutorial_changed.emit()
 
 func _can_activate(card: Dictionary) -> bool:
 	if card.get("faceDown",false):
@@ -670,20 +758,36 @@ func _can_activate(card: Dictionary) -> bool:
 	var options: Array = by_card.get(int(card.get("id",-1)),[])
 	return options.any(func(opt): return opt.kind in ["activate","play"])
 
-func _close_drawer() -> void:
-	if is_instance_valid(drawer):
+func _close_drawer(notify := true) -> void:
+	var was_open := is_instance_valid(drawer)
+	if was_open:
 		_close_menu()
 		drawer.hide()
 		drawer.queue_free()
 	drawer = null
 	drawer_stack = null
 	drawer_tiles.clear()
+	if was_open and notify and _tutorial_kind:
+		tutorial_changed.emit()
 
 func _card_tap(tile: Piece) -> void:
 	if cinema.active or not tile.is_tap() or (not UI.can_inspect(tile.card) and not choices):
 		return
 	var card := tile.card
+	if state.get("watching"):
+		_inspect(card)
+		return
 	var options := _options(card)
+	if _tutorial_kind:
+		if drawer:
+			_inspect(card)
+			return
+		if not _tutorial_card(card):
+			return
+		if _tutorial_kind == "inspect":
+			_inspect(card)
+			return
+		options = options.filter(func(c): return int(c.id) == _tutorial_id)
 	if tile.has_meta("response") and not options:
 		_inspect(card)
 		return
@@ -725,10 +829,12 @@ func _open_menu(tile: Piece, card: Dictionary, options: Array) -> void:
 	var anchor := tile.get_global_rect()
 	if tile == lifted:
 		anchor = Rect2(tile.position.x+tile.size.x*.5-140,494,280,388)
-	var pair: bool = state.step == "attack" and int(state.max)>1
-	action_popup.open(anchor,options,pair,quiet)
+	var pair: bool = not _tutorial_kind and state.step == "attack" and int(state.max)>1
+	action_popup.open(anchor,options,pair,quiet or not _tutorial_kind.is_empty())
 	action_popup.choose.connect(_choose_action)
 	action_popup.detail.connect(_inspect.bind(card))
+	if _tutorial_kind:
+		tutorial_changed.emit()
 
 func _choose_action(option: Dictionary) -> void:
 	_close_menu()
@@ -748,12 +854,14 @@ func _inspect(card: Dictionary) -> void:
 	_unlift()
 	inspect.emit(card)
 
-func _close_menu() -> void:
+func _close_menu(notify := true) -> void:
 	if is_instance_valid(action_popup):
 		action_popup.hide()
 		action_popup.queue_free()
 		action_popup = null
 		_unlift()
+		if notify and _tutorial_kind:
+			tutorial_changed.emit()
 
 func _gui_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed and is_instance_valid(action_popup):
@@ -813,6 +921,10 @@ func back() -> bool:
 	if drawer:
 		_close_drawer()
 		return true
+	if _tutorial_kind:
+		# The tutorial menu handles restart/exit. Never undo an instructed
+		# selection or dispatch the normal payment-cancel action here.
+		return false
 	if opening.is_active():
 		return opening.back()
 	if choices:
@@ -841,6 +953,10 @@ func _pick(card: Dictionary) -> void:
 
 func _mark_cards() -> void:
 	for piece in pieces + drawer_tiles:
+		var legal := _tutorial_card(piece.card) if _tutorial_kind else not _options(piece.card).is_empty()
+		if piece.legal != legal:
+			piece.legal = legal
+			piece.queue_redraw()
 		var id := int(piece.get("card").id)
 		var rank := 0
 		for item in _options(piece.card):
@@ -850,14 +966,21 @@ func _mark_cards() -> void:
 			_unlift()
 
 func _refresh() -> void:
-	strategy_controls.visible = not choices or not choices.collapsed
+	_tutorial_id = tutorial_command(_tutorial_kind,_tutorial_ref)
+	for button in _utility_buttons:
+		button.visible = not _tutorial_kind
+	status.visible = not _tutorial_kind
+	strategy_controls.visible = not _tutorial_kind and (not choices or not choices.collapsed)
 	_mark_cards()
 	primary = null
 	UI.clear(actions)
+	if state.get("watching"):
+		return
 	if opening.phase == "mulligan":
 		primary = opening.primary
 		return
 	if choices:
+		choices.set_tutorial(_tutorial_kind,_tutorial_id)
 		primary = choices.primary
 		return
 	if state.step in ["order","rps","first","mulligan","waiting","done"]:
@@ -874,13 +997,14 @@ func _refresh() -> void:
 	var x := 740 + (340-count*width)*.5
 	if defend or pair:
 		primary = UI.button(actions,"不防守" if defend else "联军攻击",Rect2(x,391,width-6,52),_confirm,Color("85bbff") if defend else UI.RED,20)
-		primary.disabled = selected.size() < (2 if pair else int(state.min))
+		primary.disabled = not _tutorial_kind.is_empty() or selected.size() < (2 if pair else int(state.min))
 		x += width
 	for op in buttons:
 		var tint := UI.GOLD if op.kind in ["battle","pass"] else Color.TRANSPARENT
 		var label := str(op.label)
 		var direct := UI.button(actions,label,Rect2(x,391,width-6,52),_direct.bind(int(op.id)),tint,18 if width<136 else 20)
 		direct.set_meta("choice_id",int(op.id))
+		direct.disabled = not _tutorial_kind.is_empty() and int(op.id) != _tutorial_id
 		x += width
 
 static func color_names(card: Dictionary) -> String:
@@ -918,8 +1042,14 @@ func _direct(id: int) -> void:
 	_direct_many([id])
 
 func _direct_many(ids: Array) -> void:
-	if cinema.active:
+	if cinema.active or state.get("watching"):
 		return
+	if _tutorial_kind:
+		if _tutorial_kind == "confirm":
+			if not choices or ids != selected:
+				return
+		elif _tutorial_id < 0 or ids != [_tutorial_id] or _tutorial_kind in ["tap","recover"]:
+			return
 	_close_menu()
 	_close_drawer()
 	command.emit(ids)

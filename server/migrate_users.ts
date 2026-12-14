@@ -96,6 +96,7 @@ async function ensureUsersTable(conn: mariadb.PoolConnection) {
   await addColumn('favorite_pet_id', `ALTER TABLE users ADD COLUMN favorite_pet_id VARCHAR(24) NOT NULL DEFAULT 'truth' AFTER favorite_back_id`);
   await addColumn('created_at', `ALTER TABLE users ADD COLUMN created_at BIGINT NULL AFTER favorite_pet_id`);
   await addColumn('session_version', `ALTER TABLE users ADD COLUMN session_version INT NOT NULL DEFAULT 0 AFTER created_at`);
+  await addColumn('client_session_version', 'ALTER TABLE users ADD COLUMN client_session_version INT NOT NULL DEFAULT 0');
 }
 
 async function main() {

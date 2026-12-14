@@ -1,38 +1,27 @@
-import React, { Suspense, useCallback, useEffect, useState } from 'react';
+import React, { Suspense, useEffect, useState } from 'react';
 import { BrowserRouter as Router, Routes, Route } from 'react-router-dom';
 import { motion, AnimatePresence } from 'motion/react';
 import { Eye, EyeOff, Mail, Lock, User, KeyRound, CheckCircle2, ShieldAlert, Sparkles, RefreshCw, ArrowLeft } from 'lucide-react';
-import { socket, getAuthUser, setAuthUser, setAuthToken, getAuthToken, clearAuthSession } from './socket';
+import { getAuthUser, setAuthUser, setAuthToken, getAuthToken, clearAuthSession } from './auth';
 import { TopBar } from './components/TopBar';
-import { OnlinePlayersSidebar } from './components/OnlinePlayersSidebar';
-import { FriendInviteModal } from './components/FriendInviteModal';
 import { Home } from './components/Home';
 import { prefetchCardCatalog } from './hooks/useCardCatalog';
 import { PageFallback } from './components/PageFallback';
 import { lazyPage, PageLoadFailure } from './components/lazyPage';
 
-const Matchmaking = lazyPage(() => import('./components/Matchmaking').then(module => ({ default: module.Matchmaking })));
-const BattleField = lazyPage(() => import('./components/BattleField').then(module => ({ default: module.BattleField })));
 const DeckBuilder = lazyPage(() => import('./components/DeckBuilder').then(module => ({ default: module.DeckBuilder })));
 const Rulebook = lazyPage(() => import('./components/Rulebook').then(module => ({ default: module.Rulebook })), PageLoadFailure);
 const Profile = lazyPage(() => import('./components/Profile').then(module => ({ default: module.Profile })));
 const Store = lazyPage(() => import('./components/Store').then(module => ({ default: module.Store })));
 const Collection = lazyPage(() => import('./components/Collection').then(module => ({ default: module.Collection })));
-const PracticeSetup = lazyPage(() => import('./components/PracticeSetup').then(module => ({ default: module.PracticeSetup })));
 const AiPair = lazyPage(() => import('./components/AiPair'));
-const SandboxSetup = lazyPage(() => import('./components/SandboxSetup').then(module => ({ default: module.SandboxSetup })));
-const FriendMatch = lazyPage(() => import('./components/FriendMatch').then(module => ({ default: module.FriendMatch })));
 const DeckSquare = lazyPage(() => import('./components/DeckSquare').then(module => ({ default: module.DeckSquare })));
-const BugCup = lazyPage(() => import('./components/BugCup').then(module => ({ default: module.BugCup })));
 
 export default function App() {
   const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || '';
   const [user, setUser] = useState<any | null>(null);
   const [loading, setLoading] = useState(true);
   const [isRulebookOpen, setIsRulebookOpen] = useState(false);
-  const [isDesktopOnlinePlayersOpen, setIsDesktopOnlinePlayersOpen] = useState(true);
-  const [isMobileOnlinePlayersOpen, setIsMobileOnlinePlayersOpen] = useState(false);
-  const [onlinePlayerCount, setOnlinePlayerCount] = useState(0);
   const [authMode, setAuthMode] = useState<'login' | 'register' | 'forgot'>('login');
   const [registrationEnabled, setRegistrationEnabled] = useState(true);
   useEffect(() => {
@@ -74,26 +63,7 @@ export default function App() {
   const [showRegisterPassword, setShowRegisterPassword] = useState(false);
   const [showResetPassword, setShowResetPassword] = useState(false);
 
-  const closeOnlinePlayers = useCallback(() => {
-    setIsMobileOnlinePlayersOpen(false);
-  }, []);
-
-  const toggleOnlinePlayers = useCallback(() => {
-    if (typeof window !== 'undefined' && window.matchMedia('(min-width: 1280px)').matches) {
-      setIsDesktopOnlinePlayersOpen(open => !open);
-      return;
-    }
-    setIsMobileOnlinePlayersOpen(open => !open);
-  }, []);
-
   useEffect(() => {
-    const authHandler = () => {
-      const token = getAuthToken();
-      if (!token) return;
-      socket.emit('authenticate', token);
-    };
-
-    socket.on('connect', authHandler);
     const controller = new AbortController();
     let disposed = false;
     const timeout = window.setTimeout(() => controller.abort(), 10000);
@@ -107,7 +77,6 @@ export default function App() {
           return;
         }
         // Another device can invalidate this session while the tab is closed.
-        // Do not mount the lobby or rejoin a match using only cached user data.
         const response = await fetch(`${BACKEND_URL}/api/user/profile`, {
           headers: { Authorization: `Bearer ${token}` }, cache: 'no-store', signal: controller.signal
         });
@@ -120,8 +89,6 @@ export default function App() {
           return;
         }
         setUser(savedUser);
-        if (!socket.connected) socket.connect();
-        else authHandler();
       } catch {
         if (!disposed) setSessionMessage('暂时无法验证登录状态，请刷新重试或重新登录。');
       } finally {
@@ -134,31 +101,27 @@ export default function App() {
       disposed = true;
       controller.abort();
       window.clearTimeout(timeout);
-      socket.off('connect', authHandler);
     };
   }, [BACKEND_URL]);
 
   useEffect(() => {
-    const handleForcedLogout = (payload?: { reason?: string }) => {
-      clearAuthSession();
+    const expired = () => {
       setUser(null);
+      setIsRulebookOpen(false);
       setLoginPassword('');
-      setSessionMessage(payload?.reason || '账号已在其他设备登录');
-      socket.disconnect();
+      setSessionMessage('登录状态已失效，请重新登录');
     };
-
-    const handleUnauthorized = () => {
-      if (!getAuthToken() || !getAuthUser()) {
-        return;
+    // Do not carry edits or purchases into a different player's session.
+    const changed = (event: StorageEvent) => {
+      if (event.storageArea === localStorage && (event.key === 'token' || event.key === null)) {
+        window.location.reload();
       }
-      handleForcedLogout({ reason: '登录状态已失效，请重新登录' });
     };
-
-    socket.on('forceLogout', handleForcedLogout);
-    socket.on('unauthorized', handleUnauthorized);
+    window.addEventListener('web-session-expired', expired);
+    window.addEventListener('storage', changed);
     return () => {
-      socket.off('forceLogout', handleForcedLogout);
-      socket.off('unauthorized', handleUnauthorized);
+      window.removeEventListener('web-session-expired', expired);
+      window.removeEventListener('storage', changed);
     };
   }, []);
 
@@ -168,11 +131,7 @@ export default function App() {
     const preloadRoutes = () => {
       // A failed idle preload should not interrupt the current page.
       void Promise.allSettled([
-        import('./components/Matchmaking'),
-        import('./components/FriendMatch'),
         import('./components/DeckSquare'),
-        import('./components/BugCup'),
-        import('./components/PracticeSetup'),
         prefetchCardCatalog({ includeEffects: false })
       ]);
     };
@@ -230,13 +189,8 @@ export default function App() {
     setSessionMessage('');
     setLoginError('');
     setRegisterError('');
-
-    if (!socket.connected) {
-      socket.connect();
-      return;
-    }
-
-    socket.emit('authenticate', token);
+    setLoginPassword('');
+    setRegisterPassword('');
   };
 
   const handleLogin = async (e: React.FormEvent) => {
@@ -436,7 +390,7 @@ export default function App() {
         <div 
           className="absolute inset-0 bg-cover bg-center bg-no-repeat transition-transform duration-[10s] ease-out scale-105"
           style={{ 
-            backgroundImage: 'url("/assets/icons/login_bg.jpg")',
+            backgroundImage: 'url("/showcase/media/login_bg.jpg")',
           }}
         />
         
@@ -475,6 +429,11 @@ export default function App() {
           >
             {/* Header Section inside Card */}
             <div className="relative flex items-center justify-center min-h-[40px] border-b border-white/5 pb-3">
+              {authMode === 'login' && (
+                <a href="/" className="absolute left-0 rounded-xl p-2 text-zinc-400 hover:bg-white/10 hover:text-white" aria-label="返回官网">
+                  <ArrowLeft className="h-4 w-4" />
+                </a>
+              )}
               {authMode !== 'login' && (
                 <button
                   type="button"
@@ -493,7 +452,7 @@ export default function App() {
                 </button>
               )}
               <h2 className="text-xl font-black tracking-wide text-transparent bg-clip-text bg-gradient-to-r from-red-500 to-orange-500 drop-shadow-[0_0_10px_rgba(239,68,68,0.3)]">
-                {authMode === 'login' ? '登录' : authMode === 'register' ? '创建账户' : '重置密码'}
+                {authMode === 'login' ? '登录网页管理' : authMode === 'register' ? '创建账户' : '重置密码'}
               </h2>
             </div>
 
@@ -875,36 +834,18 @@ export default function App() {
   return (
     <Router>
       <div className="min-h-screen bg-black text-white font-sans selection:bg-red-500 selection:text-white">
-        <TopBar
-          onOpenRulebook={() => setIsRulebookOpen(true)}
-          onlinePlayerCount={onlinePlayerCount}
-          onToggleOnlinePlayers={toggleOnlinePlayers}
-        />
-        <OnlinePlayersSidebar
-          isDesktopOpen={isDesktopOnlinePlayersOpen}
-          isMobileOpen={isMobileOnlinePlayersOpen}
-          onClose={closeOnlinePlayers}
-          onCountChange={setOnlinePlayerCount}
-        />
-        <FriendInviteModal />
+        <TopBar onOpenRulebook={() => setIsRulebookOpen(true)} onUserChanged={setUser} />
 
         <main className="h-screen overflow-auto">
           <Suspense fallback={<PageFallback />}>
             <Routes>
-              <Route path="/" element={<Home />} />
+              <Route path="/web" element={<Home />} />
               <Route path="/deck-builder" element={<DeckBuilder />} />
-              <Route path="/battle" element={<Matchmaking />} />
-              <Route path="/battle/:gameId" element={<BattleField />} />
               <Route path="/profile" element={<Profile />} />
               <Route path="/store" element={<Store />} />
               <Route path="/collection" element={<Collection />} />
               <Route path="/deck-square" element={<DeckSquare />} />
-              <Route path="/bug-cup" element={<BugCup />} />
-              <Route path="/practice" element={<PracticeSetup />} />
               <Route path="/ai-pair" element={<AiPair />} />
-              <Route path="/sandbox" element={<SandboxSetup />} />
-              <Route path="/friend-match" element={<FriendMatch />} />
-              <Route path="/history" element={<div className="pt-24 px-12 text-zinc-500 uppercase tracking-widest text-center">对战历史即将上线</div>} />
             </Routes>
           </Suspense>
         </main>

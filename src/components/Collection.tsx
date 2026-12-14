@@ -1,3 +1,5 @@
+import { webFetch } from '../auth';
+import { applyCardQuantity } from '../lib/webInventory';
 import React, { useDeferredValue, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, Search, Loader2, Layout, CreditCard, Image as ImageIcon, Trash2, Plus, Check, Save, Sparkles, Share2, UploadCloud } from 'lucide-react';
@@ -35,10 +37,10 @@ const INITIAL_VISIBLE_CARD_COUNT = 48;
 
 export const Collection: React.FC = () => {
   const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
-  const initialTab = (searchParams.get('tab') as CollectionTab) || 'CARDS';
-
-  const [activeTab, setActiveTab] = useState<CollectionTab>(initialTab);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const tab = searchParams.get('tab');
+  const activeTab: CollectionTab = tab === 'DECKS' || tab === 'BACKS' || tab === 'RAY_CARDS' ? tab : 'CARDS';
+  const setActiveTab = (tab: CollectionTab) => setSearchParams({ tab });
   const [collection, setCollection] = useState<Record<string, number>>({});
   const [decks, setDecks] = useState<Deck[]>([]);
   const [profile, setProfile] = useState<{ favoriteCardId: string; favoriteBackId: string; coins: number; cardCrystals: number } | null>(null);
@@ -86,9 +88,9 @@ export const Collection: React.FC = () => {
   const fetchData = async () => {
     try {
       const [collRes, deckRes, profRes] = await Promise.all([
-        fetch(`${BACKEND_URL}/api/user/collection`, { headers: { Authorization: `Bearer ${token}` } }),
-        fetch(`${BACKEND_URL}/api/user/decks`, { headers: { Authorization: `Bearer ${token}` } }),
-        fetch(`${BACKEND_URL}/api/user/profile`, { headers: { Authorization: `Bearer ${token}` } })
+        webFetch(`${BACKEND_URL}/api/user/collection`, { headers: { Authorization: `Bearer ${token}` } }),
+        webFetch(`${BACKEND_URL}/api/user/decks`, { headers: { Authorization: `Bearer ${token}` } }),
+        webFetch(`${BACKEND_URL}/api/user/profile`, { headers: { Authorization: `Bearer ${token}` } })
       ]);
 
       const collData = await readJsonResponse(collRes);
@@ -123,7 +125,7 @@ export const Collection: React.FC = () => {
     if (!profile) return;
     setActionLoading(true);
     try {
-      const res = await fetch(`${BACKEND_URL}/api/user/decompose`, {
+      const res = await webFetch(`${BACKEND_URL}/api/user/decompose`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -134,12 +136,7 @@ export const Collection: React.FC = () => {
       const data = await res.json();
       if (data.success) {
         setProfile({ ...profile, cardCrystals: data.newCardCrystals });
-        setCollection(prev => {
-          const next = { ...prev };
-          if (next[cardId] > 1) next[cardId]--;
-          else delete next[cardId];
-          return next;
-        });
+        setCollection(prev => applyCardQuantity(prev, cardId, data.newQuantity, -1));
       } else {
         alert(data.error || '分解失败');
       }
@@ -156,7 +153,7 @@ export const Collection: React.FC = () => {
 
     setActionLoading(true);
     try {
-      const res = await fetch(`${BACKEND_URL}/api/user/craft`, {
+      const res = await webFetch(`${BACKEND_URL}/api/user/craft`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -167,10 +164,7 @@ export const Collection: React.FC = () => {
       const data = await res.json();
       if (data.success) {
         setProfile({ ...profile, cardCrystals: data.newCardCrystals });
-        setCollection(prev => ({
-          ...prev,
-          [cardId]: (prev[cardId] || 0) + 1
-        }));
+        setCollection(prev => applyCardQuantity(prev, cardId, data.newQuantity, 1));
       } else {
         alert(data.error || '制作失败');
       }
@@ -184,7 +178,7 @@ export const Collection: React.FC = () => {
     try {
       const url = `${BACKEND_URL}/api/user/decks`;
       if (deleteError) {
-        const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+        const res = await webFetch(url, { headers: { Authorization: `Bearer ${token}` } });
         if (!res.ok) throw new Error();
         const data = await readJsonResponse(res);
         if (!Array.isArray(data?.decks)) throw new Error();
@@ -192,7 +186,7 @@ export const Collection: React.FC = () => {
         setConfirmDelete(null);
         return;
       }
-      const res = await fetch(`${url}/${encodeURIComponent(deck.id)}`, {
+      const res = await webFetch(`${url}/${encodeURIComponent(deck.id)}`, {
         method: 'DELETE',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({ revision: deck.revision })
@@ -215,7 +209,7 @@ export const Collection: React.FC = () => {
 
   const handleUpdateProfile = async (updates: Partial<{ favoriteCardId: string; favoriteBackId: string }>) => {
     try {
-      const res = await fetch(`${BACKEND_URL}/api/user/profile`, {
+      const res = await webFetch(`${BACKEND_URL}/api/user/profile`, {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
@@ -289,14 +283,19 @@ export const Collection: React.FC = () => {
     setPublishingDeckId(deck.id);
     setDeckNotice('');
     try {
-      const res = await fetch(`${BACKEND_URL}/api/deck-square/publish`, {
+      const res = await webFetch(`${BACKEND_URL}/api/deck-square/publish`, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${token}`,
           'Content-Type': 'application/json'
         },
-        body: JSON.stringify({ deckId: deck.id })
+        body: JSON.stringify({ deckId: deck.id, revision: deck.revision })
       });
+      if (res.status === 409 || res.status === 404) {
+        setDeckNotice('卡组已在别处修改或删除，本次未发布。请核对最新卡组后再操作。');
+        await fetchData();
+        return;
+      }
       const data = await res.json();
       if (!res.ok || data.error) throw new Error(data.error || '发布失败');
       setDeckNotice(data.updated ? `已更新发布《${deck.name}》` : `已发布《${deck.name}》到套牌广场`);
@@ -380,7 +379,7 @@ export const Collection: React.FC = () => {
         {/* Header and Tab Switcher */}
         <div className="flex flex-col md:flex-row md:items-end justify-between gap-6 mb-12">
           <div className="flex items-center gap-6">
-            <button onClick={() => navigate('/')} className="p-3 rounded-2xl bg-zinc-900 hover:bg-zinc-800 transition-all border border-white/5 group">
+            <button onClick={() => navigate('/web')} className="p-3 rounded-2xl bg-zinc-900 hover:bg-zinc-800 transition-all border border-white/5 group">
               <ArrowLeft className="w-6 h-6 group-hover:-translate-x-1 transition-transform" />
             </button>
             <div>

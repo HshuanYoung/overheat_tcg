@@ -1,12 +1,15 @@
-import { clearAuthSession, getAuthToken, getAuthUser, setAuthToken, setAuthUser, socket } from '../socket';
+import { clearAuthSession, getAuthToken, getAuthUser, setAuthToken, setAuthUser, webFetch } from '../auth';
 import React, { useState, useEffect } from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { BookOpen, Check, Coins, Gem, Layers3, Loader2, LogOut, Menu, Settings, Trophy, UserRound, UsersRound, X } from 'lucide-react';
+import { BookOpen, Check, Coins, Gem, Layers3, Loader2, LogOut, Menu, Settings, House, UserRound, X } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { motion, AnimatePresence } from 'motion/react';
 import { readJsonResponse } from '../lib/http';
 
-export const TopBar: React.FC<{ onOpenRulebook: () => void; onlinePlayerCount?: number; onToggleOnlinePlayers?: () => void }> = ({ onOpenRulebook, onlinePlayerCount = 0, onToggleOnlinePlayers }) => {
+export const TopBar: React.FC<{
+  onOpenRulebook: () => void;
+  onUserChanged: (user: { uid: string }) => void;
+}> = ({ onOpenRulebook, onUserChanged }) => {
   const [user, setUser] = useState<any | null>(() => getAuthUser());
   const location = useLocation();
   const [isMenuOpen, setIsMenuOpen] = useState(false);
@@ -16,10 +19,7 @@ export const TopBar: React.FC<{ onOpenRulebook: () => void; onlinePlayerCount?: 
   const [usernameDraft, setUsernameDraft] = useState(user?.username || user?.displayName || '');
   const [savingName, setSavingName] = useState(false);
   const [nameError, setNameError] = useState('');
-  const [bugCupPausedOpen, setBugCupPausedOpen] = useState(false);
-
-  const isInGame = location.pathname.startsWith('/battle/');
-  const isDeckBuilder = location.pathname === '/deck-builder';
+  const isDeckBuilder = location.pathname.replace(/\/$/, '') === '/deck-builder';
   const displayName = user?.username || user?.displayName || '玩家';
 
   useEffect(() => {
@@ -28,8 +28,9 @@ export const TopBar: React.FC<{ onOpenRulebook: () => void; onlinePlayerCount?: 
       try {
         const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || '';
         const token = localStorage.getItem('token');
-        const res = await fetch(`${BACKEND_URL}/api/user/profile`, { headers: { Authorization: `Bearer ${token}` } });
+        const res = await webFetch(`${BACKEND_URL}/api/user/profile`, { headers: { Authorization: `Bearer ${token}` } });
         const data = await readJsonResponse(res);
+        if (!res.ok) return;
         setCoins(data?.coins ?? 0);
         setCrystals(data?.cardCrystals ?? 0);
       } catch (e) { /* ignore */ }
@@ -71,12 +72,11 @@ export const TopBar: React.FC<{ onOpenRulebook: () => void; onlinePlayerCount?: 
     try {
       const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || '';
       const token = getAuthToken();
-      const res = await fetch(`${BACKEND_URL}/api/user/profile`, {
+      const res = await webFetch(`${BACKEND_URL}/api/user/profile`, {
         method: 'PUT',
         headers: {
           Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
-          ...(socket.id ? { 'X-Socket-Id': socket.id } : {})
+          'Content-Type': 'application/json'
         },
         body: JSON.stringify({ username: nextUsername })
       });
@@ -88,11 +88,11 @@ export const TopBar: React.FC<{ onOpenRulebook: () => void; onlinePlayerCount?: 
 
       if (data?.token) {
         setAuthToken(data.token);
-        socket.emit('authenticate', data.token);
       }
       if (data?.user) {
         setAuthUser(data.user);
         setUser(data.user);
+        onUserChanged(data.user);
         setUsernameDraft(data.user.username || data.user.displayName || nextUsername);
       }
       setEditingName(false);
@@ -105,36 +105,18 @@ export const TopBar: React.FC<{ onOpenRulebook: () => void; onlinePlayerCount?: 
 
   const handleLogout = () => {
     clearAuthSession();
-    socket.disconnect();
-    window.location.href = '/';
+    window.location.replace('/web');
   };
 
-  if (isInGame || isDeckBuilder) return null;
+  if (isDeckBuilder) return null;
 
   return (
     <>
       <div className="fixed top-4 right-4 z-50 flex items-center gap-2">
-        <button
-          type="button"
-          onClick={() => setBugCupPausedOpen(true)}
-          className="flex items-center gap-2 rounded-xl border border-red-400/20 bg-zinc-900/80 px-3 py-3 text-sm font-black text-white shadow-xl backdrop-blur-md transition-all hover:border-red-300/50 hover:bg-red-950/50"
-          aria-label="bug杯"
-        >
-          <Trophy className="h-4 w-4 text-red-300" />
-          <span className="hidden sm:inline">bug杯</span>
-        </button>
-        <button
-          type="button"
-          onClick={onToggleOnlinePlayers}
-          className="flex items-center gap-2 rounded-xl border border-white/10 bg-zinc-900/80 px-3 py-3 text-sm font-black text-white shadow-xl backdrop-blur-md transition-all hover:border-white/30 hover:bg-zinc-800/90"
-          aria-label="在线玩家"
-        >
-          <UsersRound className="h-4 w-4 text-emerald-300" />
-          <span className="hidden sm:inline">在线玩家</span>
-          <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-black text-emerald-300">
-            {onlinePlayerCount}
-          </span>
-        </button>
+        <a href="/" aria-label="返回官网" className="flex items-center gap-2 rounded-xl border border-white/10 bg-zinc-900/80 px-3 py-3 text-sm font-black text-white shadow-xl backdrop-blur-md hover:bg-zinc-800/90">
+          <House className="h-5 w-5" />
+          <span className="hidden sm:inline">官网</span>
+        </a>
         <button
           onClick={() => setIsMenuOpen(!isMenuOpen)}
           aria-label={isMenuOpen ? '关闭菜单' : '打开菜单'}
@@ -146,36 +128,6 @@ export const TopBar: React.FC<{ onOpenRulebook: () => void; onlinePlayerCount?: 
       </div>
 
       <AnimatePresence>
-        {bugCupPausedOpen && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="fixed inset-0 z-[100] flex items-center justify-center bg-zinc-950/80 p-4 text-white backdrop-blur-xl"
-            onClick={() => setBugCupPausedOpen(false)}
-          >
-            <motion.div
-              initial={{ scale: 0.94, opacity: 0, y: 16 }}
-              animate={{ scale: 1, opacity: 1, y: 0 }}
-              exit={{ scale: 0.94, opacity: 0, y: 16 }}
-              className="w-full max-w-sm rounded-3xl border border-red-400/20 bg-zinc-950 p-6 text-center shadow-2xl"
-              onClick={event => event.stopPropagation()}
-            >
-              <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-red-500/15">
-                <Trophy className="h-6 w-6 text-red-300" />
-              </div>
-              <h2 className="text-2xl font-black italic tracking-tighter">bug杯暂停</h2>
-              <p className="mt-3 text-sm font-bold leading-6 text-zinc-300">杯赛目前暂停，请自由约战。</p>
-              <button
-                type="button"
-                onClick={() => setBugCupPausedOpen(false)}
-                className="mt-6 w-full rounded-xl bg-red-600 px-4 py-3 text-sm font-black text-white transition-colors hover:bg-red-500"
-              >
-                知道了
-              </button>
-            </motion.div>
-          </motion.div>
-        )}
         {isMenuOpen && (
           <motion.div
             initial={{ opacity: 0 }}

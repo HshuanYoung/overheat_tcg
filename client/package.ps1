@@ -4,6 +4,7 @@ param(
     [string]$NdkVersion = '28.2.13676358',
     [string]$LlvmBin = "$PSScriptRoot\..\build\p1-tools\llvm-mingw-20261202-ucrt-x86_64\bin",
     [ValidatePattern('^[0-9a-f]{64}$')][string]$ExpectedBackend,
+    [string]$OutputRoot,
     [switch]$SkipBuild,
     [switch]$WindowsOnly,
     [switch]$Capture
@@ -17,8 +18,11 @@ $settings = "$tools\standalone\editor_data\editor_settings-4.5.tres"
 $versionLine = Select-String -LiteralPath "$game\project.godot" -Pattern '^config/version="(\d+\.\d+\.\d+)"$'
 if (!$versionLine) { throw 'Missing client version in project.godot' }
 $releaseVersion = $versionLine.Matches[0].Groups[1].Value
-$out = "$root\build\$releaseVersion\export"
-$reports = "$root\build\$releaseVersion\release"
+$signingDir = Join-Path $env:LOCALAPPDATA 'Overheat\Signing\cn.ohtcg.overheat'
+if (!$OutputRoot) { $OutputRoot = "$root\build\$releaseVersion" }
+$OutputRoot = [IO.Path]::GetFullPath($OutputRoot)
+$out = "$OutputRoot\export"
+$reports = "$OutputRoot\release"
 $assets = @(
     'sfx/attack.wav', 'sfx/defend.wav', 'sfx/shatter.wav', 'sfx/dissolve.wav',
     'sfx/play.wav', 'sfx/flip.wav', 'sfx/hurt.wav', 'sfx/land.wav',
@@ -46,6 +50,11 @@ $hashes = foreach ($target in $targets) {
 }
 if (@($hashes | Select-Object -Unique).Count -ne 1) { throw 'Rule pack versions differ. Rebuild all client platforms.' }
 Write-Output ("Full-library rules " + @($hashes)[0])
+Push-Location -LiteralPath $root
+try {
+    & node --import tsx script/tutorial-presets.mts --pack (@($hashes)[0])
+    if ($LASTEXITCODE) { throw 'Rebuild tutorial presets with node --import tsx script/tutorial-presets.mts --write' }
+} finally { Pop-Location }
 $backends = foreach ($target in $targets) {
     $digest = (Get-Content -LiteralPath "$tools\build-$target\core\full\backend.sha256" -Raw).Trim()
     if ($digest -cnotmatch '^[a-f0-9]{64}$') { throw "Invalid Lua backend digest for $target" }
@@ -125,6 +134,7 @@ function Test-BundledArt([string]$archivePath, [string[]]$assets) {
             }
         } finally { $reader.Dispose() }
     }
+    if (!$entries.Contains('tutorial_presets.json')) { throw "Missing tutorial presets in $archivePath" }
     $pets = @('pets/truth.png', 'pets/sarara.png', 'pets/kelier.png')
     foreach ($asset in @($assets) + $pets + 'truth.png') {
         # Theora streams are packed directly, without an import remap.
@@ -153,20 +163,17 @@ function Test-AndroidRelease([string]$apkPath) {
         Where-Object { $_.Name -match '^\d+\.\d+\.\d+$' } |
         Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1 -ExpandProperty FullName
     $badging = & "$androidTools\aapt.exe" dump badging $apkPath
-    if ($LASTEXITCODE -or !($badging -match "^package: name='org\.overheat\.offline\.p3' versionCode='17' versionName='$([regex]::Escape($releaseVersion))'")) {
+    if ($LASTEXITCODE -or !($badging -match "^package: name='cn\.ohtcg\.overheat' versionCode='18' versionName='$([regex]::Escape($releaseVersion))'")) {
         throw 'Android package identifier or version is not upgrade compatible'
     }
-    if (!($badging -cmatch "^application-label:'overheat'") -or !($badging -match "^application-icon-")) {
+    if (!($badging -cmatch "^application-label:'Overheat TCG'") -or !($badging -match "^application-icon-") -or ($badging -match '^application-debuggable')) {
         throw 'Android application name or launcher icon missing'
     }
     $signer = Get-SignerDigest $apkPath
-    foreach ($previousApk in "$root\build\p8\release\Overheat-0.8.1-Android-debug.apk",
-                             "$root\build\p9\release\overheat-0.9.0-Android-debug.apk") {
-        if (!(Test-Path -LiteralPath $previousApk)) { continue }
-        if ($signer -ne (Get-SignerDigest $previousApk)) { throw "Debug signing certificate differs from $previousApk" }
-        "Android signing certificate matched $([IO.Path]::GetFileName($previousApk))."
+    if ($signer -ne $env:OVERHEAT_ANDROID_CERT_SHA256) {
+        throw 'Android release certificate fingerprint mismatch'
     }
-    "org.overheat.offline.p3 $releaseVersion (17), signer SHA256 $signer"
+    "cn.ohtcg.overheat $releaseVersion (18), signer SHA256 $signer"
 }
 
 function Invoke-TrainingEditor([string]$stage, [string[]]$editorArgs) {
@@ -183,6 +190,13 @@ $localEnvironment = @{
     USERPROFILE="$tools\profile"; HOME="$tools\profile"; APPDATA="$tools\profile\Roaming"
     LOCALAPPDATA="$tools\profile\Local"; TEMP="$tools\tmp"; TMP="$tools\tmp"
     PATH="$Jdk\bin;$Sdk\platform-tools;$env:PATH"
+}
+if (!$WindowsOnly -and !$env:GODOT_ANDROID_KEYSTORE_RELEASE_PATH) {
+    $localEnvironment.GODOT_ANDROID_KEYSTORE_RELEASE_PATH = "$signingDir\release.keystore"
+    $localEnvironment.GODOT_ANDROID_KEYSTORE_RELEASE_USER = 'overheat'
+    $protectedPassword = Get-Content -LiteralPath "$signingDir\password.dpapi" -Raw | ConvertTo-SecureString
+    $localEnvironment.GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD = [System.Net.NetworkCredential]::new('', $protectedPassword).Password
+    $localEnvironment.OVERHEAT_ANDROID_CERT_SHA256 = (Get-Content -LiteralPath "$signingDir\certificate.sha256" -Raw).Trim()
 }
 $previous = @{}
 try {
@@ -227,8 +241,10 @@ try {
         'cinema' = '^CINEMA checks=[0-9]+ failures=0$'
         'battle_flow' = '^BATTLE FLOW .*"done"'
         'site_sandbox' = '^SANDBOX failures 0$'
+        'site_observer' = '^SITE OBSERVER failures 0$'
         'deck_share' = '^DECK SHARE failures 0$'
         'navigation' = '^NAVIGATION failures 0$'
+        'tutorial' = '^TUTORIAL checks=[0-9]+ failures=0$'
         'custom' = '^CUSTOM failures 0$'
         'store' = '^STORE failures 0$'
     }
@@ -240,7 +256,7 @@ try {
             throw "Incomplete checks. See $tools\$logName.log"
         }
         Copy-Item -LiteralPath "$tools\$logName.log" -Destination "$reports\verification\$logName.log"
-        if ($Capture -and $check -in 'battle_ui','site_sandbox','navigation','deck_share','custom','store') {
+        if ($Capture -and $check -in 'battle_ui','site_sandbox','navigation','tutorial','deck_share','custom','store') {
             $shots = "$reports\verification"
             $editorArgs = @('--path', ('"' + $game + '"'), '--windowed', '--resolution', '1600x900',
                 '--position', '-5000,-5000', '--script', ('"' + $scriptPath + '"'), '--quit-after', '3000',
@@ -265,14 +281,15 @@ try {
     Copy-Item -LiteralPath "$game\NOTICES.txt" -Destination "$out\Windows\NOTICES.txt"
     $files = 'overheat.exe', 'liboverheat.dll', 'NOTICES.txt' | ForEach-Object { "$out\Windows\$_" }
     $win = "$reports\overheat-$releaseVersion-Windows.zip"
-    $apk = "$reports\overheat-$releaseVersion-Android-debug.apk"
+    $apk = "$reports\overheat-$releaseVersion-Android.apk"
     Compress-Archive -LiteralPath $files -DestinationPath $win -Force
     $checks = @("Rule pack $(@($hashes)[0])", "Lua backend $backend")
     $checks += Test-PackagedLibrary $win 'win64' 'liboverheat.dll'
     $checks += Test-BundledArt "$out\Windows\overheat.exe" $assets
     $archives = @($win)
     if (-not $WindowsOnly) {
-        Invoke-TrainingEditor 'export-android' @('--export-debug', 'Android', "$out\overheat.apk")
+        if ($env:OVERHEAT_ANDROID_CERT_SHA256 -notmatch '^[0-9a-fA-F]{64}$') { throw 'Release certificate SHA256 is required' }
+        Invoke-TrainingEditor 'export-android' @('--export-release', 'Android', "$out\overheat.apk")
         Copy-Item -LiteralPath "$out\overheat.apk" -Destination $apk
         foreach ($abi in 'arm64-v8a','x86_64') {
             $checks += Test-PackagedLibrary $apk $abi "lib/$abi/liboverheat.so"

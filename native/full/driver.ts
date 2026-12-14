@@ -2,7 +2,7 @@
 // State and gamecardIds stay private. An action can only reference the current menu.
 import { ServerGameService } from '../../server/ServerGameService';
 import { SERVER_CARD_LIBRARY } from '../../server/card_loader';
-import { stackSource, unresolvedStack } from '../../server/stackSource';
+import { ruleRevealsHandCard, stackSource, unresolvedStack } from '../../server/stackSource';
 import { GameService } from '../../src/services/gameService';
 import { cardHasEffectiveColor } from '../../src/lib/effectiveColors';
 import { projectCinema } from '../../src/lib/duelCinema';
@@ -538,13 +538,14 @@ function zoneCards(s: any, cards: any[], side: number, zone: string, m: any, vie
   }
   return visible;
 }
-function board(s: any, m: any, side: number, viewer: number, chain: any[]) {
+function board(s: any, m: any, side: number, viewer: number, chain: any[], openHands: boolean) {
   const p = s.game.players[seats[side]];
   const show = s.game.phase !== 'RPS' && s.game.phase !== 'FIRST_PLAYER_CHOICE';
   const revealedHand: any[] = [];
-  if (side !== viewer && show && (chain.length || p.isHandPublic)) {
+  if (side !== viewer && show && (chain.length || p.isHandPublic || p.revealedHandCardIds)) {
     for (let slot = 0; slot < p.hand.length; slot++) {
-      if (p.isHandPublic || chain.some(c => c.owner === side && c.sourceZone === 'hand' && c.slot === slot)) {
+      if (ruleRevealsHandCard(s.game, p, p.hand[slot]) ||
+          chain.some(c => c.owner === side && c.sourceZone === 'hand' && c.slot === slot)) {
         revealedHand.push(face(s, p.hand[slot], side, 'hand', slot));
       }
     }
@@ -553,7 +554,7 @@ function board(s: any, m: any, side: number, viewer: number, chain: any[]) {
     hand_count: p.hand.length, grave_count: p.grave.length, deck_count: p.deck.length,
     status: getPlayerStatus(s.game, seats[side]),
     back_count: live(p.erosionBack).length, goddess: !!p.isGoddessMode,
-    hand: side === viewer && show ? zoneCards(s, p.hand, side, 'hand', m) : [],
+    hand: (side === viewer || openHands) && show ? zoneCards(s, p.hand, side, 'hand', m) : [],
     mulliganDone: side === viewer && !!p.mulliganDone, revealedHand,
     units: zoneCards(s, p.unitZone, side, 'unit', m), items: zoneCards(s, p.itemZone, side, 'item', m),
     front: zoneCards(s, p.erosionFront, side, 'erosion', m), grave: zoneCards(s, p.grave, side, 'grave', m),
@@ -580,7 +581,7 @@ function timing(g: any, m: any) {
   if (m.step === 'main') return '自由行动';
   return '等待操作';
 }
-function publicView(s: any, m: any, seat?: number) {
+function publicView(s: any, m: any, seat?: number, openHands = false) {
   const g = s.game;
   const chain: any[] = [];
   const orders: any = {};
@@ -600,7 +601,7 @@ function publicView(s: any, m: any, seat?: number) {
     chain.push(card);
   }
   const viewer = seat ?? (s.auto ? 0 : m.actor);
-  const players = [board(s, m, 0, viewer, chain), board(s, m, 1, viewer, chain)];
+  const players = [board(s, m, 0, viewer, chain, openHands), board(s, m, 1, viewer, chain, openHands)];
   if (chain.length) {
     for (const p of players) {
       for (const c of [...p.hand, ...p.revealedHand, ...p.units, ...p.items, ...p.front, ...p.grave, ...p.exile, ...p.play]) {
@@ -878,21 +879,18 @@ function project(state: any, seat: number, openHands: boolean, policyMenu?: any)
     const p = g.players[seats[side]];
     for (const c of p.deck) hidden[c.gamecardId] = true;
     if (side !== seat) {
-      if (!p.isHandPublic) for (const c of p.hand) hidden[c.gamecardId] = true;
+      if (!both) for (const c of p.hand) {
+        if (!ruleRevealsHandCard(g, p, c)) hidden[c.gamecardId] = true;
+      }
       for (const c of p.exile) if (c.displayState === 'FRONT_FACEDOWN') hidden[c.gamecardId] = true;
     }
   }
   for (const item of unresolvedStack(g)) {
     if (item.handSourceId && stackSource(g, item)?.zone === 'hand') delete hidden[item.handSourceId];
   }
-  const v = publicView(s, m, seat);
+  const v = publicView(s, m, seat, both);
   const restricted: any = {};
   for (const id of Object.keys(hidden)) if (s.ids[id]) restricted[s.ids[id]] = true;
-  if (both && g.phase !== 'RPS' && g.phase !== 'FIRST_PLAYER_CHOICE') {
-    for (let side = 0; side < 2; side++) {
-      v.players[side].hand = zoneCards(s, g.players[seats[side]].hand, side, 'hand', m);
-    }
-  }
   const flip = seat === 1 && !policyMenu;
   const local = (side: number) => flip && side >= 0 ? 1 - side : side;
   const localCard = (c: any) => ({ ...c, owner: local(c.owner) });
@@ -950,6 +948,12 @@ export function webClientTurn(s: any) {
   s.client = true;
   const m = !s.waiting && s.game.gameStatus !== 2 && acting(s.game) === 0 ? menu(s) : null;
   return { m, view: project(s, 0, false, m) };
+}
+// Call only after authenticating the spectator against the saved room.
+// Keep A/B orientation fixed and never construct either player's menu.
+export function webSpectatorView(s: any, openHands: boolean) {
+  s.client = true;
+  return project(s, 2, openHands);
 }
 export function validateClientChoice(m: any, ids: number[]) {
   validate(m, ids);

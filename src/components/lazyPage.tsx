@@ -21,8 +21,8 @@ export function PageLoadFailure({ onClose }: { onClose?: () => void }) {
               <button type="button" onClick={() => window.location.reload()} className="flex items-center gap-2 rounded-lg bg-orange-500 px-4 py-3 text-black hover:bg-orange-400">
                 <RefreshCw size={16} />刷新当前页面
               </button>
-              <Link to="/" replace className="flex items-center gap-2 px-3 py-3 text-zinc-200 hover:text-white">
-                <ArrowLeft size={16} />返回首页
+              <Link to="/web" replace className="flex items-center gap-2 px-3 py-3 text-zinc-200 hover:text-white">
+                <ArrowLeft size={16} />返回网页管理
               </Link>
             </>
           )}
@@ -32,7 +32,7 @@ export function PageLoadFailure({ onClose }: { onClose?: () => void }) {
   );
 }
 
-// Handle only the rejected import. Do not reload the document during editing or a battle.
+// Handle only the rejected import. Do not reload the document during editing.
 export function lazyPage<Props extends object>(
   load: () => Promise<{ default: React.ComponentType<Props> }>,
   fallback: React.ComponentType<Props> = () => <PageLoadFailure />

@@ -1,5 +1,5 @@
 import type { Card, EffectQuery, GameState, PlayerState } from '../src/types/game';
-import { stackSource, unresolvedStack } from './stackSource';
+import { ruleRevealsHandCard, stackSource, unresolvedStack } from './stackSource';
 import { getPlayerStatus } from '../src/lib/playerOngoingEffects';
 import { projectCinema } from '../src/lib/duelCinema';
 
@@ -7,9 +7,34 @@ function hasSeat(ids: string[] | undefined, uid: string) {
   return !!uid && !!ids?.some(id => id?.toString() === uid);
 }
 
-function isRegisteredSpectator(state: GameState, uid: string) {
+export function isRegisteredSpectator(state: GameState, uid: string) {
   return (state.mode === 'friend' || state.mode === 'bugCup' || state.mode === 'sandbox')
     && hasSeat(state.spectatorIds, uid) && !hasSeat(state.playerIds, uid);
+}
+
+// Room visibility controls discovery only. Older rooms have no opt-in.
+export function spectatorHandsOpen(state: GameState) {
+  return state.mode === 'friend' && state.openHands === true;
+}
+
+// Do not forward arbitrary rules text, chat, hand targets or historic logs to
+// a late observer. Only these public actions have a spectator announcement.
+const spectatorActions: Record<string, string> = {
+  CARD_PLAYED: '打出卡牌', CONFRONTATION: '对抗', BATTLE: '战斗',
+  DAMAGE: '造成伤害', DESTROYED: '卡牌被破坏'
+};
+
+export function spectatorEvents(state: GameState): string[] {
+  const result: string[] = [];
+  for (let i = (state.logs?.length ?? 0) - 1; i >= 0 && result.length < 50; i--) {
+    const entry = state.logs[i];
+    if (typeof entry !== 'object' || !entry) continue;
+    const action = spectatorActions[entry.category];
+    if (typeof action !== 'string') continue;
+    const side = entry.actorUid === state.playerIds[0] ? '甲方 · ' : entry.actorUid === state.playerIds[1] ? '乙方 · ' : '';
+    result.push('第 ' + Number(entry.turn) + ' 回合 · ' + side + action);
+  }
+  return result.reverse();
 }
 
 export function canReceiveGameState(state: GameState, uid: string) {
@@ -69,11 +94,12 @@ function unorderedDeck(player: PlayerState) {
   return [...player.deck].sort((a, b) => a.gamecardId.localeCompare(b.gamecardId));
 }
 
-function opponentView(player: PlayerState, showHand: boolean, activeHand: Set<string>): PlayerState {
+function opponentView(state: GameState, player: PlayerState, showHand: boolean, activeHand: Set<string>): PlayerState {
   return {
     ...player,
-    hand: showHand || player.isHandPublic ? player.hand :
-      player.hand.map(c => activeHand.has(c.gamecardId) ? c : faceDown(c)),
+    hand: player.hand.map(c => state.phase !== 'RPS' && state.phase !== 'FIRST_PLAYER_CHOICE'
+      && (showHand || ruleRevealsHandCard(state, player, c) || activeHand.has(c.gamecardId)) ? c : faceDown(c)),
+    revealedHandCardIds: undefined,
     deck: unorderedDeck(player).map(faceDown),
     exile: player.exile.map(card => card.displayState === 'FRONT_FACEDOWN' ? faceDown(card) : card),
     erosionBack: player.erosionBack.map(card => card && erosionFace(card)),
@@ -85,10 +111,15 @@ function opponentView(player: PlayerState, showHand: boolean, activeHand: Set<st
 export function gameViewForViewer(state: GameState, uid: string): GameState | undefined {
   if (!canReceiveGameState(state, uid)) return;
   const spectator = isRegisteredSpectator(state, uid);
-  const controlsDebug = state.debugMode?.enabled && state.debugMode.controllerUid === uid;
+  const controlsDebug = !spectator && state.debugMode?.enabled && state.debugMode.controllerUid === uid;
   const view: GameState = { ...state, players: { ...state.players },
     cinema: projectCinema(state, state.playerIds.indexOf(uid), false, Date.now()) };
   delete view.pendingStackResolution;
+  delete (view as GameState & { friendReadyDecks?: unknown }).friendReadyDecks;
+  if (spectator) {
+    view.logs = spectatorEvents(state);
+    delete view.friendDeckSelections;
+  }
   // Match nicknames and pets are for the separate Godot projection.
   if (state.mode === 'match') delete view.participantNames;
   const activeHand = new Set<string>();
@@ -113,7 +144,7 @@ export function gameViewForViewer(state: GameState, uid: string): GameState | un
   for (const [owner, player] of Object.entries(view.players)) {
     const projected = controlsDebug ? { ...player } : owner === uid
       ? { ...player, deck: unorderedDeck(player) }
-      : opponentView(player, spectator, activeHand);
+      : opponentView(state, player, spectator && spectatorHandsOpen(state), activeHand);
     // Conditions are functions and will not survive socket serialization.
     projected.playerStatus = getPlayerStatus(state, owner);
     delete projected.petId;

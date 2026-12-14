@@ -23,8 +23,7 @@ try {
             $flags += @("-DCMAKE_C_COMPILER=$LlvmBin\clang.exe", "-DCMAKE_CXX_COMPILER=$LlvmBin\clang++.exe")
         } else {
             $env:PATH = $oldPath
-            # The Android preset exports debug APKs. Match the template when changing build type.
-            $flags += @('-DGODOTCPP_TARGET=template_debug',
+            $flags += @('-DGODOTCPP_TARGET=template_release', '-DGODOTCPP_USE_HOT_RELOAD=OFF',
                         "-DCMAKE_TOOLCHAIN_FILE=$Sdk\ndk\$NdkVersion\build\cmake\android.toolchain.cmake",
                         "-DANDROID_ABI=$arch", '-DANDROID_PLATFORM=android-24',
                         '-DANDROID_STL=c++_static', '-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON')

@@ -201,6 +201,9 @@ export const dbInit = async () => {
         if (!(await columnExists(conn, 'users', 'session_version'))) {
             await conn.query(`ALTER TABLE users ADD COLUMN session_version INT NOT NULL DEFAULT 0 AFTER created_at`);
         }
+        if (!(await columnExists(conn, 'users', 'client_session_version'))) {
+            await conn.query('ALTER TABLE users ADD COLUMN client_session_version INT NOT NULL DEFAULT 0');
+        }
         if (!(await indexExists(conn, 'users', 'uq_users_email'))) {
             await conn.query(`ALTER TABLE users ADD UNIQUE INDEX uq_users_email (email)`);
         }

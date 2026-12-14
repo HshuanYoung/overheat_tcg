@@ -4,13 +4,13 @@ const UI := preload("res://duel_theme.gd")
 const RED := Color("f6374e")
 const MENU := [
 	["battle_menu", "对战模式", "匹配对手或邀请好友", ["battle", "friend"]],
-	["practice_menu", "练习模式", "人机对战与沙盒练习", ["practice", "sandbox"]],
+	["practice_menu", "练习模式", "新手教程、人机对战与沙盒练习", ["tutorial", "practice", "sandbox"]],
 	["store", "卡牌商店", "开卡包，扩充收藏", []],
 	["collection", "我的收藏", "管理卡组、卡牌与外观", ["library", "inventory", "backs", "ray", "pets"]],
 	["square", "套牌广场", "浏览与复制玩家套牌", []]
 ]
 const TITLES := {
-	"battle":"匹配模式", "friend":"好友约战", "practice":"人机对战", "sandbox":"沙盒模式",
+	"battle":"匹配模式", "friend":"好友约战", "tutorial":"新手教程", "practice":"人机对战", "sandbox":"沙盒模式",
 	"store":"卡牌商店", "square":"套牌广场", "library":"我的卡组", "inventory":"所有卡牌",
 	"backs":"卡背样式", "ray":"雷亚收藏", "pets":"桌宠", "resume":"继续对局"
 }
@@ -334,6 +334,10 @@ func _menu() -> void:
 	var height := (64 if resume else 78) if compact else (84 if resume else 96)
 	var gap := 8 if compact else 18
 	var y := 110 if resume else (117 if compact else 162)
+	if expanded == "practice_menu":
+		height = 80 if resume else 88
+		gap = 13
+		y = 110 if resume else 144
 	if resume:
 		_tile("resume",TITLES.resume,"",[],y,68)
 		y += 78

@@ -35,7 +35,8 @@ func _run() -> void:
 	dir=OS.get_environment("P5_CAPTURE")
 	main=load("res://main.tscn").instantiate()
 	root.add_child(main)
-	main.net.site="http://127.0.0.1:33470"
+	var local_port := OS.get_environment("CROSSPLAY_PORT").to_int()
+	main.net.site="http://127.0.0.1:"+str(local_port if local_port > 0 else 33470)
 	await process_frame
 	_check(main.front.visible and not main.net.authenticated and not main.board.visible,"login first")
 	main._action("practice")

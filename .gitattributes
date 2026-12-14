@@ -1,1 +1,2 @@
 script/p0-isolated-link.sh text eol=lf
+deploy/stage-downloads.sh text eol=lf

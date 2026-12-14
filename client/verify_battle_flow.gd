@@ -114,7 +114,10 @@ func _run() -> void:
 		for e in view.get("cinema",{}).get("events",[]):
 			var seq := int(e.seq)
 			var kind := str(e.kind)
-			if seq<=highest_seq or e.has("startAt") or ((e.to.zone in ["hand","deck"] or (e.to.zone=="erosion" and e.to.index>=10)) and e.has("card")):
+			# A face-up erosion card remains public during the move into hand.
+			var public_recovery: bool = e.kind=="move" and e.from.zone=="erosion" and e.from.index>=0 and e.from.index<10 and e.to.zone=="hand"
+			var hidden: bool = e.to.zone=="deck" or (e.to.zone=="hand" and not public_recovery) or (e.to.zone=="erosion" and e.to.index>=10)
+			if seq<=highest_seq or e.has("startAt") or (hidden and e.has("card")) or (public_recovery and not e.has("card")):
 				printerr("FAIL: action order or visibility at ",seq)
 				quit(1)
 				return

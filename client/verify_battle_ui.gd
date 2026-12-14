@@ -75,6 +75,50 @@ func _view() -> Dictionary:
 		"players":[a,b],"min":1,"max":1,"error":"","events":["我方回合开始"],"pending":null,"done":false,
 		"attackers":[],"defender":-1,"chain":[],"resolutions":[]}
 
+func _spectator_checks() -> void:
+	var v := _view()
+	v.watching=true
+	v.online=true
+	v.mode="friend"
+	v.step="waiting"
+	v.options=[]
+	v.buttons=[]
+	v.players[0].hand=[]
+	v.players[1].hand_count=2
+	board.present(v,{},true)
+	await process_frame
+	_check(board.row_cards.size()==5 and not board.row_cards.any(func(c):return c!=null),"hidden lower hand keeps only its count")
+	_check(not board.pieces.any(func(t):return t.card.zone=="hand"),"hidden hands have no interactive cards")
+	board._direct_many([9999])
+	_check(not sent and not board.primary,"no watcher commands")
+	var revealed := v.duplicate(true)
+	for side in 2:
+		revealed.players[side].revealedHand=[_card(41+side,"101100096:SR","柯莉尔",side)]
+	board.present(revealed,v,true)
+	await process_frame
+	_check(board.pieces.filter(func(t):return t.card.zone=="hand").size()==2,"one temporary reveal in each hand")
+	var opened := revealed.duplicate(true)
+	for side in 2:
+		var hand: Array=opened.players[side].revealedHand.duplicate()
+		for i in int(opened.players[side].hand_count)-1:
+			hand.append(_card(50+i+side*8,"102050090:SR","赛利亚",side))
+		opened.players[side].hand=hand
+	board.present(opened,revealed,true)
+	await process_frame
+	_check(board.pieces.filter(func(t):return t.card.zone=="hand").size()==7,"full observer hands do not duplicate temporary reveals")
+	await _capture("friend-open-hands")
+	await _click(Vector2(752,20))
+	_check(panels.page_kind=="inspect" and not sent,"top hand opens details only")
+	panels.dismiss()
+	board.present(v,opened,true)
+	await process_frame
+	_check(not board.pieces.any(func(t):return t.card.zone=="hand"),"hidden again after disclosure ends")
+	panels.online_menu({"seat":2,"players":["A","B"]},"C",true,false)
+	await process_frame
+	var labels := panels.find_children("*","Button",true,false).map(func(b):return b.text)
+	_check("离开观战" in labels and "认输" not in labels,"watchers can leave but cannot concede")
+	panels.dismiss()
+
 func _pet_checks() -> void:
 	var v := _view()
 	v.erase("remote")
@@ -529,6 +573,7 @@ func _run() -> void:
 	panels.z_index = 50
 	board.inspect.connect(panels.inspect)
 	board.command.connect(func(ids):sent.append(ids))
+	await _spectator_checks()
 	await _pet_checks()
 	var v := _view()
 	board.present(v,{},false)

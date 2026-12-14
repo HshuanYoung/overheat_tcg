@@ -20,7 +20,7 @@ const admin = (user: { role?: string }) => user.role?.toUpperCase() === 'ADMIN';
 export function registerAiRoutes(app: Express, options: Options) {
   const sessions = new Map<string, Account & { expiresAt: number }>();
   app.get('/ai-pair', (_req, res) => {
-    res.set('Cache-Control', 'no-store').sendFile(resolve(options.publicDir ?? 'dist', 'index.html'));
+    res.set('Cache-Control', 'no-store').sendFile(resolve(options.publicDir ?? 'dist', 'ai-pair/index.html'));
   });
   const router = express.Router();
   router.use((_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });

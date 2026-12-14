@@ -1,14 +1,18 @@
-# overheat 对战客户端 0.9.1
+# Overheat TCG 对战客户端 1.0.0
 
-Windows x64 解压 ZIP 后运行 `overheat.exe`，保留同目录的 DLL 与许可文件。Android 调试包包含 arm64-v8a 和 x86_64，包名 `org.overheat.offline.p3`，版本号 17，沿用 0.8.1 和 0.9.0 的调试签名。两端图标均取自项目素材中的圣女真理头像。Android 15 模拟器请使用宿主 GPU，旧版 SwiftShader 会因片元着色器 uniform 数量超限而黑屏。实体 ARM 设备仍待验证。
+Windows x64 解压 ZIP 后运行 `overheat.exe`，保留同目录的 DLL 与许可文件。Android 正式包包含 arm64-v8a 和 x86_64，包名 `cn.ohtcg.overheat`，版本号 18，使用独立正式签名。旧测试版可以保留，教程进度按应用分别保存。Android 15 模拟器请使用宿主 GPU，旧版 SwiftShader 可能黑屏。实体 ARM 设备仍待验证。
 
 ## 进入与操作
 
-本轮连接[备用站](https://hsyoung.icu)，登录后进入大厅。备用站已暂停邮箱注册，可用数据库生成的测试账号。登录状态只保留在内存中。旧档不会解锁大厅。网页和客户端通过同一个站点的 HTTPS 接口和 `/socket.io/` 共享匹配、好友房与对局。切换设备会让原登录失效。新端接续服务器已经确认的状态，未提交的费用和选择需要重新操作。
+从[官网](https://ohtcg.cn)下载，或进入[网页管理](https://ohtcg.cn/web)管理收藏、卡组、商店和套牌广场。客户端登录和注册会携带 `client: "godot-v1"`。客户端登录状态只保留在内存中，网页和一个客户端可以同时在线。切换对战设备会让上一个客户端下线。新端接续服务器已经确认的状态，未提交的费用和选择需要重新操作。
+
+在好友约战输入八位房间码即可选择观战。房主可在开局前开启公开手牌，默认隐藏双方手牌。观战者不能操作对局，退出观战不会导致任何一方认输。沙盒仅提供人机练习。
 
 登录时按 `/api/version` 选择卡库和分享码目录。兼容使用 `godot-v1` 的 654 版与 657 版卡库，前者只展示首批三种 OHR。其他协议或卡库大小仍会提示更新。用首批卡库对应的隔离服务验收时，将 `P5_CATALOG_SIZE` 设为 `654`。
 
 - 首页右上角菜单显示账户、金币和退出登录。「对战模式」「练习模式」「我的收藏」在原位展开。选择具体模式后再选卡组、匹配或准备。「卡牌商店」「套牌广场」和「继续对局」直接进入对应页面。
+- 「练习模式 → 新手教程」位于「人机对战」上方。登录后可离线练习，无需选卡组。卡牌介绍、支付费用、发动效果、战斗流程、女神化、侵蚀处理、胜利条件七章全部开放，可以任选或重练。按金色高亮操作，右键或长按可查看卡牌详情。暂停后可继续、重练或返回目录。
+- 教程只在本机按账号保存已完成的章节。中途退出后重进本章会从头开始。教学局独立于普通对局，不占用「继续对局」存档。
 - 在「我的收藏 → 我的卡组」中点卡组即可编辑。通过「管理」新建、重命名、保存、清空、删除、打乱、排序、导入或分享。点卡图查看详情，使用 ＋ 和 × 增减卡牌。未完成的卡组可保存为草稿，符合出战规则后才能分享和发布。
 - 「所有卡牌」可搜索、组合筛选和查看版本，在详情内制作与分解非 OHR 卡牌。「卡背样式」提供 5 款对战卡背，「雷亚收藏」提供 6 项首页背景，保存后可在同一账号上同步。默认和风花沿用网页端相同的图片。
 - 「我的收藏 → 桌宠」可自由选择真理、萨拉拉或柯莉尔，默认真理。轻点桌宠即可互动，也可预览女神化和受击。账号选择由服务器保存，对局开始时为双方各记录一次。旧服未支持时仍可预览，保存时会给出提示。
@@ -58,7 +62,17 @@ node script/test-web-deck-revision.mjs
 node script/generate-deck-collation.mjs
 ```
 
-产物在 `build/0.9.1/release/`。仅打包 Windows 可使用 `-WindowsOnly`。打包脚本核对原生库、规则包、图标、卡图和签名，并检查桌面版启动。`-Capture` 额外保存界面截图。更新卡库时运行 `node script/generate-deck-collation.mjs --write` 同步中文排序。旧版本的规则和独立房间说明保存在 [0.4.4 归档](P4.md)。
+产物在 `build/1.0.0/release/`。仅打包 Windows 可使用 `-WindowsOnly`。打包脚本核对原生库、规则包、图标、卡图和签名，并检查桌面版启动。`-Capture` 额外保存界面截图。更新卡库时运行 `node script/generate-deck-collation.mjs --write` 同步中文排序。旧版本的规则和独立房间说明保存在 [0.4.4 归档](P4.md)。
+
+Android 构建从当前 Windows 账户的 `%LOCALAPPDATA%\Overheat\Signing\cn.ohtcg.overheat` 中读取正式密钥、DPAPI 加密口令和证书摘要。在专用的其他构建环境中，使用已有签名，设置 `GODOT_ANDROID_KEYSTORE_RELEASE_PATH`、`GODOT_ANDROID_KEYSTORE_RELEASE_USER`、`GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD` 和 `OVERHEAT_ANDROID_CERT_SHA256`。密钥和口令应私下备份，不能放入仓库或上传到下载站。DPAPI 文件仅在原 Windows 用户环境下可解密。
+
+打包时会核对七章教学局与本地规则版本，运行 `client/verify_tutorial.gd`，并检查两个平台的包内资源。正式包验证通过后执行 `./client/stage-release.ps1`，生成只含双端安装包、校验清单及 Linux 准备脚本的服务器上传包。更新原生规则后，从仓库根目录同步教学局并单独输出测试包。只验证教学局时，运行不带 `--write` 的生成命令即可。
+
+```powershell
+./client/build.ps1 -Platform all
+node --import tsx script/tutorial-presets.mts --write
+./client/package.ps1 -SkipBuild -OutputRoot build/tutorial
+```
 
 ### 隔离联调
 
@@ -72,11 +86,13 @@ $env:CROSSPLAY_OHR_DECK = 'p5aliceohr'
 node --import tsx script/seed-p5-local.mts
 node --import tsx script/test-client-targets.mts
 node --import tsx script/test-client-crossplay.mts
+node --import tsx script/test-release-sessions.mts
+node --import tsx script/test-friend-spectator.mts
 node --import tsx script/test-ohr-local.mts
 node --import tsx --test script/test-duel-cinema.ts script/test-duel-clock.ts script/test-client-battle.ts
 node --import tsx script/test-web-cinema.mts --record
 $godot = './build/p1-godot/standalone/Godot_v4.5.1-stable_win64_console.exe'
-foreach ($test in 'battle_flow','battle_ui','opening','choices','cinema','site_sandbox','deck_share','navigation','custom','store','profile','site') {
+foreach ($test in 'battle_flow','battle_ui','opening','choices','cinema','site_sandbox','site_observer','deck_share','navigation','custom','store','profile','site') {
     & $godot --headless --path client/godot --script "$PWD/client/verify_$test.gd" --quit-after 15000
     if ($LASTEXITCODE) { throw "Godot check failed $test" }
 }

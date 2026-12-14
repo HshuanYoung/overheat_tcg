@@ -8,7 +8,7 @@ import { CardComponent } from './Card';
 import { KeywordBadges } from './KeywordBadges';
 import { CardEffectList } from './CardEffectList';
 import { cn } from '../lib/utils';
-import { getAuthUser } from '../socket';
+import { getAuthUser, webFetch } from '../auth';
 import { isAdjustedCard } from '../lib/cardAdjustments';
 import { isOhrRef } from '../lib/ohr';
 
@@ -55,7 +55,7 @@ export const DeckSquare: React.FC = () => {
   const loadPosts = async () => {
     setLoading(true);
     try {
-      const res = await fetch(`${BACKEND_URL}/api/deck-square`, {
+      const res = await webFetch(`${BACKEND_URL}/api/deck-square`, {
         headers: { Authorization: `Bearer ${token}` }
       });
       const data = await res.json();
@@ -131,7 +131,7 @@ export const DeckSquare: React.FC = () => {
     setSavingEdit(true);
     setNotice('');
     try {
-      const res = await fetch(`${BACKEND_URL}/api/deck-square/${editingPost.id}`, {
+      const res = await webFetch(`${BACKEND_URL}/api/deck-square/${editingPost.id}`, {
         method: 'PUT',
         headers: {
           Authorization: `Bearer ${token}`,
@@ -159,7 +159,7 @@ export const DeckSquare: React.FC = () => {
   const toggleLike = async (post: DeckSquarePost) => {
     setActionPostId(post.id);
     try {
-      const res = await fetch(`${BACKEND_URL}/api/deck-square/${post.id}/like`, {
+      const res = await webFetch(`${BACKEND_URL}/api/deck-square/${post.id}/like`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}` }
       });
@@ -177,7 +177,7 @@ export const DeckSquare: React.FC = () => {
     setActionPostId(post.id);
     setNotice('');
     try {
-      const res = await fetch(`${BACKEND_URL}/api/deck-square/${post.id}/copy`, {
+      const res = await webFetch(`${BACKEND_URL}/api/deck-square/${post.id}/copy`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}` }
       });
@@ -203,7 +203,7 @@ export const DeckSquare: React.FC = () => {
     setActionPostId(post.id);
     setNotice('');
     try {
-      const res = await fetch(`${BACKEND_URL}/api/deck-square/${post.id}`, {
+      const res = await webFetch(`${BACKEND_URL}/api/deck-square/${post.id}`, {
         method: 'DELETE',
         headers: { Authorization: `Bearer ${token}` }
       });
@@ -234,7 +234,7 @@ export const DeckSquare: React.FC = () => {
     <div className="min-h-screen bg-black px-6 pb-20 pt-20 text-white md:px-10">
       <div className="mx-auto max-w-6xl">
         <div className="mb-8 flex items-center gap-4">
-          <button onClick={() => navigate('/')} className="rounded-full bg-zinc-900 p-2 transition-colors hover:bg-zinc-800">
+          <button onClick={() => navigate('/web')} className="rounded-full bg-zinc-900 p-2 transition-colors hover:bg-zinc-800">
             <ArrowLeft className="h-6 w-6" />
           </button>
           <div>

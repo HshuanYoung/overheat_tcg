@@ -1,5 +1,6 @@
 import type { GameState } from '../src/types/game';
-import { preparePayment, validateClientChoice, webClientTurn } from '../native/full/driver';
+import { preparePayment, validateClientChoice, webClientTurn, webSpectatorView } from '../native/full/driver';
+import { isRegisteredSpectator, spectatorEvents, spectatorHandsOpen } from './gameView';
 import { ServerGameService as rules } from './ServerGameService';
 import { webSession } from './ai/webPolicy';
 import { cinemaLocked, getActiveTimerPlayerUid, getDefaultTurnTime, getRuntimeTimedState } from './gameTime';
@@ -39,7 +40,7 @@ function decision(state: GameState, uid: string) {
   ]);
 }
 
-function withClocks(state: GameState, uid: string, other: string, view: ProjectedView) {
+function withClocks(state: GameState, uid: string, other: string, view: ProjectedView, watching = false) {
   const now = Date.now();
   const timers = getRuntimeTimedState(state, now);
   const seats = [uid, other];
@@ -48,11 +49,14 @@ function withClocks(state: GameState, uid: string, other: string, view: Projecte
     displayName: names?.[id] || state.players[id].displayName,
     petId: duelPetId(state.players[id].petId),
     timeRemaining: timers[id]?.timeRemaining ?? getDefaultTurnTime(state) }));
-  const strategy = state.players[uid].confrontationStrategy || 'AUTO';
+  const strategy = watching ? 'AUTO' : state.players[uid].confrontationStrategy || 'AUTO';
   let timerOwner = -1;
   const setup = state.phase === 'RPS' ? state.rps : state.phase === 'FIRST_PLAYER_CHOICE' ? state.firstPlayerChoice : null;
   if (!view.done) {
-    if (setup && view.step !== 'waiting') {
+    if (watching && (setup || state.phase === 'MULLIGAN')) {
+      // An observer has no setup deadline of their own.
+      timerOwner = -1;
+    } else if (setup && view.step !== 'waiting') {
       timerOwner = 0;
       players[0].timeRemaining = Math.max(0, setup.timeoutMs - (now - setup.startedAt));
     } else if (state.phase === 'MULLIGAN') {
@@ -61,7 +65,8 @@ function withClocks(state: GameState, uid: string, other: string, view: Projecte
       timerOwner = seats.indexOf(getActiveTimerPlayerUid(state) || '');
     }
   }
-  return { ...view, cinema: { ...view.cinema, now }, players, strategy, timerOwner };
+  return { ...view, cinema: { ...view.cinema, now }, players, strategy, timerOwner, watching,
+    openHands: spectatorHandsOpen(state) };
 }
 
 /**
@@ -132,10 +137,38 @@ export class ClientBattle {
   }
 
   view(state: GameState, uid: string) {
+    if (state.mode === 'friend' && isRegisteredSpectator(state, uid)) {
+      const [a, b] = state.playerIds;
+      if (!a || !b || !state.players?.[a] || !state.players[b] || !state.phase ||
+          state.phase === 'INIT' || state.status === 'WAITING') return null;
+      const scope = JSON.stringify(['observer', state.gameId, uid, a, b]);
+      if (this.scope !== scope) {
+        this.scope = scope;
+        this.ids = {};
+        this.nextId = 0;
+        this.window = '';
+        this.resetMenu();
+      }
+      // A/B are the actual participants. The observer has no player state,
+      // menu, control session or private query, even when both hands are open.
+      const session = Object.assign(webSession(state, a), { ids: { ...this.ids }, nextId: this.nextId });
+      const view = webSpectatorView(session, spectatorHandsOpen(state));
+      this.ids = session.ids;
+      this.nextId = session.nextId;
+      view.events = spectatorEvents(state);
+      const signature = JSON.stringify([scope, state.openHands, view, state.cinema?.lastSeq]);
+      if (this.signature !== signature) {
+        this.signature = signature;
+        this.revision++;
+      }
+      view.revision = this.revision;
+      return withClocks(state, a, b, view, true);
+    }
     return this.project(state, uid)?.view ?? null;
   }
 
   command(state: GameState, uid: string, input: ClientInput): ClientReply {
+    if (!state.playerIds.includes(uid)) throw Error('观战席不能操作对局。');
     const isSurrender = Array.isArray(input?.ids) && input.ids.length === 1 && input.ids[0] === 9999;
     if (!isSurrender && cinemaLocked(state)) throw Error('对局演出尚未结束');
     if (!isSurrender && (!this.signature || input?.revision !== this.revision)) throw Error(stale);

@@ -122,19 +122,20 @@ function Test-BundledArt([string]$archivePath, [string[]]$assets) {
             }
         } finally { $reader.Dispose() }
     }
-    foreach ($asset in @($assets) + 'truth.png') {
+    $pets = @('pets/truth.png', 'pets/sarara.png', 'pets/kelier.png')
+    foreach ($asset in @($assets) + $pets + 'truth.png') {
         # Theora streams are packed directly, without an import remap.
         if ($asset.EndsWith('.ogv')) {
             if (!$entries.Contains("art/$asset")) { throw "Missing video $asset in $archivePath" }
             continue
         }
-        $file = if ($asset -eq 'truth.png') { 'truth.png.import' } else { "art/$asset.import" }
+        $file = if ($asset -eq 'truth.png' -or $asset -in $pets) { "$asset.import" } else { "art/$asset.import" }
         $remap = Select-String -LiteralPath "$game/$file" -Pattern '^path="res://(.+)"$'
         if (!$remap -or !$entries.Contains($file) -or !$entries.Contains($remap.Matches[0].Groups[1].Value)) {
             throw "Missing resource or import for $asset in $archivePath"
         }
     }
-    "$([IO.Path]::GetFileName($archivePath)) includes the application icon plus $($assets.Count) images, sounds and videos."
+    "$([IO.Path]::GetFileName($archivePath)) includes the application icon, $($pets.Count) pet atlases and $($assets.Count) images, sounds and videos."
 }
 
 function Get-SignerDigest([string]$apkPath) {

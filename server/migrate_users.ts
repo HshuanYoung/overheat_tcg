@@ -1,6 +1,7 @@
 import * as mariadb from 'mariadb';
 import dotenv from 'dotenv';
 import path from 'path';
+import { duelPetId } from './duelPets';
 
 dotenv.config({ path: path.join(process.cwd(), '.env') });
 
@@ -71,6 +72,7 @@ async function ensureUsersTable(conn: mariadb.PoolConnection) {
       card_crystals BIGINT DEFAULT 100000,
       favorite_card_id VARCHAR(50) DEFAULT 'fav_card',
       favorite_back_id VARCHAR(50) DEFAULT 'default',
+      favorite_pet_id VARCHAR(24) NOT NULL DEFAULT 'truth',
       created_at BIGINT,
       session_version INT NOT NULL DEFAULT 0
     )
@@ -91,7 +93,8 @@ async function ensureUsersTable(conn: mariadb.PoolConnection) {
   await addColumn('card_crystals', `ALTER TABLE users ADD COLUMN card_crystals BIGINT DEFAULT 100000 AFTER coins`);
   await addColumn('favorite_card_id', `ALTER TABLE users ADD COLUMN favorite_card_id VARCHAR(50) DEFAULT 'fav_card' AFTER card_crystals`);
   await addColumn('favorite_back_id', `ALTER TABLE users ADD COLUMN favorite_back_id VARCHAR(50) DEFAULT 'default' AFTER favorite_card_id`);
-  await addColumn('created_at', `ALTER TABLE users ADD COLUMN created_at BIGINT NULL AFTER favorite_back_id`);
+  await addColumn('favorite_pet_id', `ALTER TABLE users ADD COLUMN favorite_pet_id VARCHAR(24) NOT NULL DEFAULT 'truth' AFTER favorite_back_id`);
+  await addColumn('created_at', `ALTER TABLE users ADD COLUMN created_at BIGINT NULL AFTER favorite_pet_id`);
   await addColumn('session_version', `ALTER TABLE users ADD COLUMN session_version INT NOT NULL DEFAULT 0 AFTER created_at`);
 }
 
@@ -120,10 +123,15 @@ async function main() {
 
     await ensureUsersTable(targetConn);
 
+    // Import pre-pet backups without overwriting a newer selection on the target.
+    const petColumns = await sourceConn.query(`SELECT COLUMN_NAME FROM information_schema.COLUMNS
+      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'users' AND COLUMN_NAME = 'favorite_pet_id'`);
+    const hasPets = petColumns.length > 0;
     const users = await sourceConn.query(`
       SELECT
         id, username, email, password_hash, display_name, role, coins,
         card_crystals, favorite_card_id, favorite_back_id, created_at,
+        ${hasPets ? 'favorite_pet_id,' : ''}
         COALESCE(session_version, 0) AS session_version
       FROM users
       ORDER BY created_at ASC, id ASC
@@ -152,6 +160,7 @@ async function main() {
         card_crystals = VALUES(card_crystals),
         favorite_card_id = VALUES(favorite_card_id),
         favorite_back_id = VALUES(favorite_back_id),
+        ${hasPets ? 'favorite_pet_id = VALUES(favorite_pet_id),' : ''}
         created_at = VALUES(created_at),
         session_version = VALUES(session_version)
       `
@@ -163,6 +172,7 @@ async function main() {
         card_crystals = VALUES(card_crystals),
         favorite_card_id = VALUES(favorite_card_id),
         favorite_back_id = VALUES(favorite_back_id),
+        ${hasPets ? 'favorite_pet_id = VALUES(favorite_pet_id),' : ''}
         created_at = COALESCE(users.created_at, VALUES(created_at)),
         session_version = GREATEST(COALESCE(users.session_version, 0), VALUES(session_version))
       `;
@@ -173,10 +183,10 @@ async function main() {
         `
           INSERT INTO users (
             id, username, email, password_hash, display_name, role, coins,
-            card_crystals, favorite_card_id, favorite_back_id, created_at,
+            card_crystals, favorite_card_id, favorite_back_id, favorite_pet_id, created_at,
             session_version
           )
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON DUPLICATE KEY UPDATE ${updateClause}
         `,
         [
@@ -190,6 +200,7 @@ async function main() {
           user.card_crystals ?? 100000,
           user.favorite_card_id || 'fav_card',
           user.favorite_back_id || 'default',
+          duelPetId(user.favorite_pet_id),
           user.created_at || Date.now(),
           Number(user.session_version || 0)
         ]

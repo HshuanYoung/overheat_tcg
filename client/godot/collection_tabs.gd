@@ -1,7 +1,7 @@
 extends RefCounted
 
 const UI := preload("res://duel_theme.gd")
-const KEYS := {"library":"我的卡组","inventory":"所有卡牌","backs":"卡背样式","ray":"雷亚收藏"}
+const KEYS := {"library":"我的卡组","inventory":"所有卡牌","backs":"卡背样式","ray":"雷亚收藏","pets":"桌宠"}
 const ACCENT := Color("dc2626")
 
 static func draw_bar(parent: Control, active: String, leave: Callable, switch_tab: Callable) -> void:
@@ -13,7 +13,7 @@ static func draw_bar(parent: Control, active: String, leave: Callable, switch_ta
 	var x := 228
 	for key in KEYS:
 		var selected: bool = key == active
-		var tab := UI.button(parent, KEYS[key], Rect2(x,19,203,66), switch_tab.bind(key), Color.TRANSPARENT, 25)
+		var tab := UI.button(parent, KEYS[key], Rect2(x,19,180,66), switch_tab.bind(key), Color.TRANSPARENT, 25)
 		tab.name = "Tab_" + key
 		tab.add_theme_font_override("font",UI.bold)
 		tab.add_theme_color_override("font_color",Color.WHITE if selected else Color("a1a1aa"))
@@ -23,4 +23,4 @@ static func draw_bar(parent: Control, active: String, leave: Callable, switch_ta
 			if state=="focus":
 				box = UI.style(Color.TRANSPARENT, Color("ffffff70"),15,2)
 			tab.add_theme_stylebox_override(state,box)
-		x += 215
+		x += 192

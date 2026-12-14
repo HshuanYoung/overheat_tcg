@@ -3,6 +3,7 @@ extends Control
 const UI := preload("res://duel_theme.gd")
 const Board := preload("res://duel_board.gd")
 const Piece := preload("res://duel_piece.gd")
+const Pet := preload("res://duel_pet.gd")
 const CATALOG_PAGE := 6
 # Full games use the Web winReason codes (BattleField.tsx) and card-specific
 # outcomes. Preset games already supply localized, more detailed sentences.
@@ -136,8 +137,18 @@ func problem(description: String) -> void:
 	_open(Rect2(470,280,660,340), "提示", Callable(), "problem")
 	UI.text(self, description, Rect2(513,385,574,161), 24, UI.PALE, false, true)
 
-func outcome(state: Dictionary) -> void:
+func outcome(state: Dictionary, reduced := false) -> void:
 	_open(Rect2(409,151,782,598), "", request.emit.bind("home"), "outcome")
+	if int(state.winner) in [0,1]:
+		var players: Array = state.get("players",[])
+		for side in 2:
+			var pet := Pet.new()
+			pet.name = "ResultPet%d" % side
+			UI.place(self,pet,Rect2(50 if side == 0 else 1240,294,310,310))
+			pet.setup(players[side].get("petId","truth") if side < players.size() else "truth",side == 1)
+			pet.reduced = reduced
+			pet.mouse_filter = MOUSE_FILTER_IGNORE
+			pet.react("win" if side == int(state.winner) else "lose")
 	var won := int(state.winner) == 0
 	var winner := "我方" if won else "对方"
 	var loser := "对方" if won else "我方"
@@ -161,10 +172,10 @@ func outcome(state: Dictionary) -> void:
 	UI.text(self, reason, Rect2(450,406,700,70), 29, UI.ICE, false, true)
 	if state.get("online"):
 		UI.button(self,"返回联机大厅",Rect2(482,509,636,86),request.emit.bind("home"),UI.GOLD,30)
-		UI.button(self,"行动记录",Rect2(482,619,636,74),history.bind(state.events,outcome.bind(state)),Color.TRANSPARENT,25)
+		UI.button(self,"行动记录",Rect2(482,619,636,74),history.bind(state.events,outcome.bind(state,reduced)),Color.TRANSPARENT,25)
 		return
 	UI.button(self, "再来一局", Rect2(482,509,636,86), request.emit.bind("again"), UI.GOLD, 30)
-	UI.button(self, "行动记录", Rect2(482,619,301,74), history.bind(state.events, outcome.bind(state)), Color.TRANSPARENT, 25)
+	UI.button(self, "行动记录", Rect2(482,619,301,74), history.bind(state.events, outcome.bind(state,reduced)), Color.TRANSPARENT, 25)
 	UI.button(self, "返回首页", Rect2(817,619,301,74), request.emit.bind("home"), Color.TRANSPARENT, 25)
 
 func _copy(words: String, rect: Rect2, points: int, paging := false, compact := false) -> RichTextLabel:

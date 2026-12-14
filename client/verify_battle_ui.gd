@@ -75,6 +75,115 @@ func _view() -> Dictionary:
 		"players":[a,b],"min":1,"max":1,"error":"","events":["我方回合开始"],"pending":null,"done":false,
 		"attackers":[],"defender":-1,"chain":[],"resolutions":[]}
 
+func _pet_checks() -> void:
+	var v := _view()
+	v.erase("remote")
+	v.cinema={"events":[],"now":0,"until":0}
+	v.players[0].petId="sarara"
+	v.players[1].petId="kelier"
+	v.players[0].displayName="森之乐章"
+	v.players[1].displayName="天使"
+	board.present(v,{},false)
+	await process_frame
+	var us := board.pets[0]
+	var them := board.pets[1]
+	_check(us.pet_id=="sarara" and them.pet_id=="kelier" and them.opponent,"two pet identities")
+	for pet in board.pets:
+		pet.set_process(false)
+		await _click(pet.get_global_rect().get_center())
+		_check(pet.action=="tap" and sent.is_empty(),"pet input is local "+pet.pet_id)
+		pet._process(1.0)
+	var floor_rect := us.stage.get_global_rect()
+	us._rest=0
+	us._process(.2)
+	_check(us._walk>0 and us._offset(0).y<0 and us.stage.get_global_rect()==floor_rect,"walk above a stationary platform")
+	us._process(.8)
+	_check(is_equal_approx(us._walk,.09) and is_zero_approx(us._offset(0).y),"land within the edge of the platform")
+	var turn := v.duplicate(true)
+	turn.turn+=1
+	turn.active=1
+	board.present(turn,v,false)
+	_check(them.action=="turn" and us.action=="","only active seat greets")
+	them._process(1.0)
+	var changed := turn.duplicate(true)
+	changed.players[0].goddess=true
+	board.present(changed,turn,false)
+	_check(us.action=="rage" and not them.goddess,"transform once")
+	us._process(.7)
+	var badge := board.find_child("GoddessBadge0",true,false) as Panel
+	_check(us.goddess and us.stage.awake and is_instance_valid(badge) and badge.visible,"persistent mark and red platform")
+	await _capture("pets-goddess")
+	var impacts: Array = []
+	var track := func(side: int, amount: int, dealt: bool): impacts.append([side,amount,dealt])
+	board.cinema.damaged.connect(track)
+	var batch := changed.duplicate(true)
+	for i in 4:
+		var move := {"kind":"damage","seq":i+1,"first":i==0,"cause":"battle","ms":500,
+			"from":{"owner":0,"zone":"deck","index":0},"to":{"owner":0,"zone":"grave","index":i}}
+		if i==0:
+			move.amount=4
+			move.selfDamage=false
+		batch.cinema.events.append(move)
+	board.present(batch,changed,false)
+	board.cinema.set_process(false)
+	_check(us.action=="hit" and us.strength==3 and them.action=="cheer","heavy hit and cheer")
+	us._process(.25)
+	them._process(.25)
+	await _capture("pets-hit")
+	board.present(batch,batch,false)
+	board.cinema.set_process(false)
+	_check(us._age>=.25 and us.action=="hit","refresh preserves current pose")
+	for i in 4:
+		board.cinema.advance(500)
+	_check(impacts==[[0,4,true]],"four flips emit one reaction")
+	us._process(.45)
+	_check(us._pose(us._age/us._duration)==Board.Pet.Pose.DIZZY and is_zero_approx(us._offset(us._age/us._duration).y),"heavy hit lands on platform before recovery")
+	us._process(1.2)
+	them._process(1.2)
+	_check(us.goddess and us._pose(0)==Board.Pet.Pose.ANGRY,"return to furious idle")
+	var other := batch.duplicate(true)
+	other.cinema.events=[{"kind":"pay","seq":5,"ms":500,"from":{"owner":1,"zone":"deck","index":0},
+		"to":{"owner":1,"zone":"erosion","index":0}},{"kind":"damage","seq":6,"first":true,
+		"cause":"effect","amount":2,"selfDamage":true,"ms":500,"from":{"owner":1,"zone":"deck","index":0},
+		"to":{"owner":1,"zone":"erosion","index":1}}]
+	board.present(other,batch,true)
+	board.cinema.set_process(false)
+	_check(impacts.size()==1 and them.action=="","payment is not a hit")
+	board.cinema.advance(500)
+	_check(impacts.back()==[1,2,false] and them.strength==2 and us.action=="","no cheer for self damage")
+	board.cinema.advance(500)
+	board.present(other,{},false,0,true)
+	_check(impacts.size()==2 and us.action=="" and us.goddess and them.action=="","no replay on restore")
+	board.cinema.damaged.disconnect(track)
+	for amount in [1,2,3,4,8]:
+		us.react("hit",amount)
+		_check(us.strength==(1 if amount==1 else (2 if amount<4 else 3)),"tier "+str(amount))
+	us.set_goddess(false)
+	us._process(1.2)
+	_check(us.action=="" and not us.goddess and not us.stage.awake,"end transformation while being hit")
+	for pet in board.pets:
+		pet.set_process(true)
+	var result := other.merged({"done":true,"winner":0,"reason":"SURRENDER"},true)
+	board.present(result,other,false)
+	_check(not us.visible and not them.visible,"no duplicate pets behind the result")
+	panels.outcome(result)
+	await process_frame
+	var left := panels.get_node("ResultPet0") as Board.Pet
+	var right := panels.get_node("ResultPet1") as Board.Pet
+	_check(left.action=="win" and right.action=="lose" and left.pet_id==us.pet_id and right.pet_id==them.pet_id,"result roles")
+	_check(left.get_rect().end.x<409 and right.position.x>1191,"result buttons unobstructed")
+	for pet in [left,right]:
+		pet.set_process(false)
+		pet._process(.83)
+	await _capture("pets-result")
+	panels.dismiss()
+	await process_frame
+	result.winner=-1
+	panels.outcome(result)
+	_check(not panels.has_node("ResultPet0"),"no winner when interrupted")
+	panels.dismiss()
+	await process_frame
+
 func _full_board() -> void:
 	var v := _view()
 	v.players[0].hand=[]
@@ -407,6 +516,7 @@ func _run() -> void:
 	panels.z_index = 50
 	board.inspect.connect(panels.inspect)
 	board.command.connect(func(ids):sent.append(ids))
+	await _pet_checks()
 	var v := _view()
 	board.present(v,{},false)
 	await process_frame
@@ -438,8 +548,10 @@ func _run() -> void:
 		var more := _card(31+i,"101000105:U","宫廷信鸽")
 		crowded.players[0].hand.append(more)
 		crowded.options.append(more.merged({"kind":"play"}))
+	crowded.players[0].hand_count=crowded.players[0].hand.size()
 	board.present(crowded,{},true)
 	await process_frame
+	_check(crowded.players[0].hand_count==13 and board.pets[0].stage.get_global_rect().end.y<805,"platform clears wide hand")
 	for point_x in [290,1260]:
 		await _click(Vector2(point_x,864))
 		_check(is_instance_valid(board.action_popup) and sent.is_empty(),"first and last hand card")

@@ -2240,7 +2240,7 @@ export const ServerGameService = {
     }
 
     if (graveToDeckReplacementControllerUid) {
-      ServerGameService.applyDamageToPlayer(gameState, sourcePlayerId, 1, 'EFFECT');
+      ServerGameService.applyDamageToPlayer(gameState, sourcePlayerId, 1, 'EFFECT', graveToDeckReplacementControllerUid);
     }
 
     if (targetZone === 'EROSION_BACK') {
@@ -6102,7 +6102,8 @@ export const ServerGameService = {
     return gameState;
   },
 
-  applyDamageToPlayer(gameState: GameState, playerId: string, damage: number, source: 'BATTLE' | 'EFFECT' = 'BATTLE') {
+  applyDamageToPlayer(gameState: GameState, playerId: string, damage: number, source: 'BATTLE' | 'EFFECT' = 'BATTLE',
+      dealerPlayerUid?: string) {
     const player = gameState.players[playerId];
 
     if ((player as any).preventAllDamageTurn === gameState.turnCount) {
@@ -6149,6 +6150,7 @@ export const ServerGameService = {
       return 0;
     }
 
+    const selfDamage = dealerPlayerUid !== undefined ? dealerPlayerUid === playerId : source === 'BATTLE' ? false : undefined;
     for (let i = 0; i < finalAmount; i++) {
       let card = player.deck.pop()!;
       let loopDestination: TriggerLocation = finalDestination;
@@ -6244,7 +6246,7 @@ export const ServerGameService = {
       }
 
       recordMovement(gameState, card, playerId, 'DECK', 0, playerId, 'damage',
-        source === 'BATTLE' ? 'battle' : 'effect', i === 0);
+        source === 'BATTLE' ? 'battle' : 'effect', i === 0, { amount: finalAmount, selfDamage });
       // Check for goddess mode transformation
       const totalErosion = player.erosionFront.filter(c => c !== null).length + player.erosionBack.filter(c => c !== null).length;
       if (totalErosion >= 10 && !player.isGoddessMode) {

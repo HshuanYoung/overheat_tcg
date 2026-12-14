@@ -197,7 +197,7 @@ func _action(key: String) -> void:
 				front.hide()
 			else:
 				_collection_closed()
-		"backs","ray":
+		"backs","ray","pets":
 			front.hide()
 			custom.open(key)
 		"store": market.store()
@@ -344,6 +344,14 @@ func _present(view: Dictionary) -> void:
 		panels.share_code=full.encode_code(PackedStringArray(full.current.deck))
 		if _local_match and not view.has("remote") and not view.get("online",false):
 			_tick_local_clock()
+			if view.get("players",[]).size()==2:
+				view.players[0].petId=custom.selected_pet()
+				view.players[1].petId="truth"
+				var nickname: Variant = net.user.get("displayName")
+				if not nickname:
+					nickname=net.user.get("username")
+				if nickname:
+					view.players[0].displayName=nickname
 			if not view.has("strategy"):
 				view.strategy=_local_strategy
 			if view.get("players",[]).size()==2 and not view.players[0].has("timeRemaining"):
@@ -384,7 +392,7 @@ func _cinema_done() -> void:
 		return
 	if state.done:
 		_pending_concede=false
-		panels.outcome(state)
+		panels.outcome(state,quiet)
 	elif _pending_concede:
 		_send_concede()
 	elif state.get("error"):

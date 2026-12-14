@@ -1,5 +1,6 @@
 import { awaitingPlayRoute, cinemaLocked, getActiveTimerPlayerUid, getRuntimeTimedState, scheduleCinema } from './gameTime';
 import { ClientBattle, sandboxEndStep } from './clientBattle';
+import { duelPetId, isDuelPetId, snapshotDuelPets } from './duelPets';
 import { readLibrary, writeLibraryDeck } from './clientDeckStore';
 import { ClientFailure } from './client_library';
 // VERSION: 2026-04-07-IND-FIX-01
@@ -126,6 +127,7 @@ function scheduleBotMoveRetry(gameId: string, delayMs: number) {
 }
 
 async function insertGame(gameId: string, gameState: any, status = 0) {
+    await snapshotDuelPets(pool, gameState);
     const now = Date.now();
     await pool.query(
         'INSERT INTO games (id, state, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?)',
@@ -2427,6 +2429,7 @@ app.post('/api/games/sandbox/join', async (req, res): Promise<void> => {
                 gameState.playerIds[guestIndex] = userIdStr;
                 gameState.players[userIdStr] = { ...gameState.players.SANDBOX_GUEST, uid: userIdStr, displayName: user.displayName || user.username || '玩家' };
                 delete gameState.players.SANDBOX_GUEST;
+                await snapshotDuelPets(pool, gameState);
             }
             gameState.participantIds = Array.from(new Set([...(gameState.participantIds || []), userIdStr]));
             gameState.participantNames = {
@@ -3018,7 +3021,7 @@ app.get('/api/user/profile', async (req, res): Promise<void> => {
     if (!user) { return; }
 
     try {
-        const rows = await pool.query(`SELECT u.favorite_card_id, u.favorite_back_id, u.coins, u.card_crystals,
+        const rows = await pool.query(`SELECT u.favorite_card_id, u.favorite_back_id, u.favorite_pet_id, u.coins, u.card_crystals,
             p.total_packs, p.packs_since_sr, p.packs_since_ur FROM users u
             LEFT JOIN pack_history p ON p.user_id = u.id WHERE u.id = ?`, [user.userId]);
         res.json({
@@ -3029,6 +3032,7 @@ app.get('/api/user/profile', async (req, res): Promise<void> => {
             packsSinceSR: Number(rows[0]?.packs_since_sr ?? 0),
             packsSinceUR: Number(rows[0]?.packs_since_ur ?? 0),
             favoriteBackId: rows.length > 0 ? rows[0].favorite_back_id : 'default',
+            favoritePetId: duelPetId(rows[0]?.favorite_pet_id),
             coins: rows.length > 0 ? Number(rows[0].coins) : 0,
             cardCrystals: rows.length > 0 ? Number(rows[0].card_crystals) : 0
         });
@@ -3042,9 +3046,13 @@ app.put('/api/user/profile', async (req, res): Promise<void> => {
     if (!user) { return; }
 
     try {
-        const { favoriteCardId, favoriteBackId, username } = req.body || {};
+        const { favoriteCardId, favoriteBackId, favoritePetId, username } = req.body || {};
         const nextUsername = typeof username === 'string' ? username.trim() : undefined;
 
+        if (favoritePetId !== undefined && !isDuelPetId(favoritePetId)) {
+            res.status(400).json({ error: '请选择有效的桌宠' });
+            return;
+        }
         if (nextUsername !== undefined && !nextUsername) {
             res.status(400).json({ error: '用户名不能为空' });
             return;
@@ -3073,6 +3081,10 @@ app.put('/api/user/profile', async (req, res): Promise<void> => {
         if (favoriteBackId !== undefined) {
             updates.push('favorite_back_id = ?');
             params.push(favoriteBackId);
+        }
+        if (favoritePetId !== undefined) {
+            updates.push('favorite_pet_id = ?');
+            params.push(favoritePetId);
         }
         if (nextUsername !== undefined) {
             updates.push('username = ?');
@@ -3118,7 +3130,7 @@ app.put('/api/user/profile', async (req, res): Promise<void> => {
         }
         scheduleOnlinePlayers();
 
-        res.json({ success: true, user: issued.user, token: issued.token });
+        res.json({ success: true, favoritePetId, user: issued.user, token: issued.token });
     } catch (err) {
         res.status(500).json({ error: 'DB Error' });
     }
@@ -4951,6 +4963,7 @@ io.on('connection', (socket) => {
                                 gameState.players['BOT_PLAYER'] = botPlayer;
                             }
 
+                            await snapshotDuelPets(pool, gameState);
                             await syncAndSaveState(gameId, gameState);
                         } else {
                             console.error(`[Socket] Deck ${effectiveDeckId} not found for user ${userIdStr}`);

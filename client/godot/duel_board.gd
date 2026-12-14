@@ -14,6 +14,7 @@ const Lane := preload("res://duel_lane.gd")
 const Cinema := preload("res://duel_cinema.gd")
 const Status := preload("res://duel_status.gd")
 const Icons := preload("res://duel_icons.gd")
+const Pet := preload("res://duel_pet.gd")
 const PAGE := 12
 const STACK_PAGE := 12
 const ZONES := {"hand": "手牌", "unit": "单位区", "erosion": "正面侵蚀", "grave": "墓地", "exile": "放逐区", "stack": "对抗中",
@@ -37,7 +38,14 @@ var row_cards: Array
 var deck_title: String
 var faces: Dictionary
 var page := 0
-var quiet := false
+var pets: Array[Pet] = []
+var _greeting := -1
+var quiet := false:
+	set(value):
+		quiet = value
+		for pet in pets:
+			pet.reduced = value
+			pet.queue_redraw()
 var primary: Button
 var flights: Array[Motion] = []
 var by_card := {}
@@ -74,7 +82,15 @@ func _ready() -> void:
 	add_child(cinema)
 	hidden.connect(cinema.reset)
 	cinema.finished.connect(_unlock)
+	cinema.damaged.connect(_react_to_damage)
 	opening.finished.connect(cinema.resume_local)
+	opening.finished.connect(_greet)
+	for side in 2:
+		var pet := Pet.new()
+		pet.name = "DuelPet%d" % side
+		pet.hide()
+		add_child(pet)
+		pets.append(pet)
 	for layer in [chain_fx,opening]:
 		add_child(layer)
 		layer.inspect.connect(_inspect)
@@ -193,7 +209,7 @@ func present(data: Dictionary, previous: Dictionary, reduced: bool, played_id :=
 	# Keep the queue in-tree across every projection. Removing its audio
 	# players even briefly cuts off the sample that is currently playing.
 	for child in get_children():
-		if child!=cinema and child!=status:
+		if child!=cinema and child!=status and not child is Pet:
 			child.hide()
 			child.queue_free()
 	add_child(hold)
@@ -206,6 +222,7 @@ func present(data: Dictionary, previous: Dictionary, reduced: bool, played_id :=
 			if not by_card.has(physical):
 				by_card[physical] = []
 			by_card[physical].append(card)
+	_sync_pets(previous,restored)
 	for owner in [0,1]:
 		_side(owner)
 	_hand()
@@ -247,8 +264,47 @@ func present(data: Dictionary, previous: Dictionary, reduced: bool, played_id :=
 			lanes.hide()
 	if events:
 		_animate(events,before)
+	_greet()
+
+func _sync_pets(previous: Dictionary, restored: bool) -> void:
+	var preparing: bool = not Opening._stage(state).is_empty() or state.step == "first"
+	if preparing or state.done or restored or previous.is_empty():
+		_greeting = -1
+	elif not Opening._stage(previous).is_empty() or previous.step == "first" or state.turn != previous.turn or state.active != previous.active:
+		_greeting = int(state.active)
+	for side in 2:
+		var pet := pets[side]
+		var player: Dictionary = state.players[side]
+		var id := str(player.get("petId","truth"))
+		var fresh := previous.is_empty() or restored or pet.pet_id != id
+		if fresh:
+			pet.setup(id,side == 1)
+		pet.set_goddess(bool(player.goddess),not fresh)
+		pet.visible = not preparing
+		pet.mouse_filter = MOUSE_FILTER_IGNORE if state.done else MOUSE_FILTER_STOP
+		# Stay above a wide fan and clear of the status buttons and right rail.
+		var crowd := int(player.hand_count) >= 9
+		pet.size = Vector2(136,134) if side == 0 else Vector2(138,126)
+		pet.position = Vector2(158,667 if crowd else 706) if side == 0 else Vector2(1306,4)
+
+func _greet() -> void:
+	if state.done and not cinema.active:
+		for pet in pets:
+			pet.hide()
+		return
+	if _greeting in [0,1] and not cinema.active and not opening.is_active():
+		pets[_greeting].react("turn")
+		_greeting = -1
+
+func _react_to_damage(side: int, amount: int, from_opponent: bool) -> void:
+	if side not in [0,1] or amount <= 0:
+		return
+	pets[side].react("hit",amount)
+	if from_opponent:
+		pets[1-side].react("cheer")
 
 func _unlock() -> void:
+	_greet()
 	timer_start=Time.get_ticks_msec()
 	actions.show()
 	if choices:
@@ -336,29 +392,43 @@ func _header() -> void:
 	Icons.icon_button(self,"history" if timer_labels else "rules",Rect2(1516,391,56,52),
 		page_requested.emit.bind("history" if timer_labels else "rules"),"行动记录" if timer_labels else "玩法说明",Color.TRANSPARENT,13.5)
 
-func _side(owner: int) -> void:
-	var p: Dictionary = state.players[owner]
+func _player_badge(owner: int, p: Dictionary) -> void:
 	var mine := owner == 0
 	var accent := UI.GREEN if mine else UI.RED
 	var nickname := str(p.get("displayName",p.get("name","")))
 	var label := nickname if nickname else _seat_name(owner)
-	var badge := Rect2(22 if mine else 1323,787 if mine else 4,255,36)
-	UI.text(self,label,badge,23,accent,true,true)
+	var base := Vector2(14,769) if mine else Vector2(1444,7)
 	var hand_row := Control.new()
 	hand_row.mouse_filter = MOUSE_FILTER_IGNORE
-	UI.place(self,hand_row,Rect2(badge.position+Vector2(0,35),Vector2(255,34)))
+	UI.place(self,hand_row,Rect2(base,Vector2(142,70)))
+	var title := UI.text(hand_row,label,Rect2(0,0,85,32),22,accent,true,true)
+	title.autowrap_mode = TextServer.AUTOWRAP_OFF
+	title.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	title.tooltip_text = label
+	title.mouse_filter = MOUSE_FILTER_PASS
 	var hand_icon := Control.new()
 	hand_icon.mouse_filter = MOUSE_FILTER_IGNORE
-	var hand_x := 82.0 if p.goddess else 98.0
-	UI.place(hand_row,hand_icon,Rect2(hand_x,3,28,28))
+	UI.place(hand_row,hand_icon,Rect2(86,2,26,28))
 	hand_icon.draw.connect(_draw_glyph.bind(hand_icon,"hand",9.5,UI.PALE))
-	UI.text(hand_row,str(int(p.hand_count)),Rect2(hand_x+28,0,40,34),19,UI.ICE,true,true)
+	UI.text(hand_row,str(int(p.hand_count)),Rect2(111,0,31,32),20,UI.ICE,true,true)
 	if p.goddess:
+		var mark := UI.panel(hand_row,Rect2(9,35,124,34),Color("cb1236"),Color("ff9287"),8)
+		mark.name = "GoddessBadge%d" % owner
+		var style := mark.get_theme_stylebox("panel") as StyleBoxFlat
+		style.shadow_color = Color("fa163756")
+		style.shadow_size = 9
+		mark.mouse_filter = MOUSE_FILTER_PASS
+		mark.tooltip_text = "女神化：受到的战斗伤害翻倍"
 		var goddess_icon := Control.new()
-		goddess_icon.mouse_filter = MOUSE_FILTER_PASS
-		goddess_icon.tooltip_text = "女神化：受到的战斗伤害翻倍"
-		UI.place(hand_row,goddess_icon,Rect2(hand_x+72,3,28,28))
-		goddess_icon.draw.connect(_draw_glyph.bind(goddess_icon,"goddess",10.5,UI.GOLD))
+		goddess_icon.mouse_filter = MOUSE_FILTER_IGNORE
+		UI.place(mark,goddess_icon,Rect2(9,3,28,28))
+		goddess_icon.draw.connect(_draw_glyph.bind(goddess_icon,"goddess",11.5,Color.WHITE))
+		UI.text(mark,"女神化",Rect2(35,0,78,34),20,Color.WHITE,true,true)
+
+func _side(owner: int) -> void:
+	var p: Dictionary = state.players[owner]
+	var mine := owner == 0
+	_player_badge(owner,p)
 	for index in 3:
 		var zone: String = ["deck","grave","exile"][index]
 		var stack := Pile.new()
@@ -432,11 +502,13 @@ func _aux_zone(cards: Array, center: Vector2, _caption: String, share_chain := f
 		center = Vector2(210,289)
 	var dim := Vector2(94,132)
 	var span := (96.0 if center.y > 380 else 83.0) if reserve_status else 145.0
+	# PLAY piles may fan out toward, but never cover, the two pets.
+	span = minf(span,66.0 if center.y > 380 else 94.0)
 	var gap := minf(82,span/maxi(1,cards.size()-1))
 	for i in cards.size():
 		var pos := center - dim*.5 + Vector2(0,gap*(i-(cards.size()-1)*.5))
 		if cards.size() > 1:
-			pos.y = (471 if center.y > 380 else (153 if reserve_status else 91)) + i*gap
+			pos.y = (471 if center.y > 380 else (153 if reserve_status else 135)) + i*gap
 			if share_chain and state.get("chain",[]):
 				pos.y = 167 + i*minf(gap,72.0/(cards.size()-1))
 		var item: Dictionary = cards[i]

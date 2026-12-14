@@ -172,6 +172,7 @@ export const dbInit = async () => {
                 card_crystals BIGINT DEFAULT 100000,
                 favorite_card_id VARCHAR(50) DEFAULT 'fav_card',
                 favorite_back_id VARCHAR(50) DEFAULT 'default',
+                favorite_pet_id VARCHAR(24) NOT NULL DEFAULT 'truth',
                 created_at BIGINT
             )
         `);
@@ -191,8 +192,11 @@ export const dbInit = async () => {
         if (!(await columnExists(conn, 'users', 'favorite_back_id'))) {
             await conn.query(`ALTER TABLE users ADD COLUMN favorite_back_id VARCHAR(50) DEFAULT 'default' AFTER favorite_card_id`);
         }
+        if (!(await columnExists(conn, 'users', 'favorite_pet_id'))) {
+            await conn.query(`ALTER TABLE users ADD COLUMN favorite_pet_id VARCHAR(24) NOT NULL DEFAULT 'truth' AFTER favorite_back_id`);
+        }
         if (!(await columnExists(conn, 'users', 'created_at'))) {
-            await conn.query(`ALTER TABLE users ADD COLUMN created_at BIGINT NULL AFTER favorite_back_id`);
+            await conn.query(`ALTER TABLE users ADD COLUMN created_at BIGINT NULL AFTER favorite_pet_id`);
         }
         if (!(await columnExists(conn, 'users', 'session_version'))) {
             await conn.query(`ALTER TABLE users ADD COLUMN session_version INT NOT NULL DEFAULT 0 AFTER created_at`);

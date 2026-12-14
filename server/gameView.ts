@@ -89,6 +89,8 @@ export function gameViewForViewer(state: GameState, uid: string): GameState | un
   const view: GameState = { ...state, players: { ...state.players },
     cinema: projectCinema(state, state.playerIds.indexOf(uid), false, Date.now()) };
   delete view.pendingStackResolution;
+  // Match nicknames and pets are for the separate Godot projection.
+  if (state.mode === 'match') delete view.participantNames;
   const activeHand = new Set<string>();
   if (!controlsDebug) {
     for (const item of unresolvedStack(state)) {
@@ -114,6 +116,7 @@ export function gameViewForViewer(state: GameState, uid: string): GameState | un
       : opponentView(player, spectator, activeHand);
     // Conditions are functions and will not survive socket serialization.
     projected.playerStatus = getPlayerStatus(state, owner);
+    delete projected.petId;
     view.players[owner] = projected;
   }
 

@@ -11,6 +11,7 @@ const Pile := preload("res://duel_pile.gd")
 const MOVES := ["pay","damage","enter","draw","move","destroy","play"]
 signal finished
 signal began(seq: int)
+signal damaged(side: int, amount: int, from_opponent: bool)
 var audio := Cue.new()
 var cut := Cut.new()
 var skip_button: Button
@@ -149,6 +150,7 @@ func _enqueue(raw: Dictionary, before: RefCounted, after: RefCounted, restored: 
 	entry.printing=ref+":"+rarity if ref.is_valid_int() and ref.length()==9 and not card.get("faceDown",false) else ""
 	entry.score=Cue.score(entry)
 	entry.silent_before=clock-start if online and (clock>start and (restored or clock-start>=145)) else -1.0
+	entry.skip_reaction=restored and clock>start
 	pending.append(entry)
 	deadline=maxf(deadline,float(entry.end))
 
@@ -177,6 +179,7 @@ func offer(view: Dictionary, previous: Dictionary, before: RefCounted, after: Re
 		if restored:
 			for event in pending:
 				event.silent_before=clock-event.start
+				event.skip_reaction=clock>event.start
 			if pending and current==int(pending.front().seq):
 				_last_beat=maxf(_last_beat,clock-pending.front().start)
 	_tick=Time.get_ticks_msec()
@@ -236,6 +239,11 @@ func _sample() -> void:
 		current=int(event.seq)
 		_last_beat=event.silent_before
 		cut.start(event)
+		# A damage batch contains one move per card. Seeking into an existing
+		# batch or sampling that move again must not restart the reaction.
+		if event.kind == "damage" and event.get("first",false) and not event.skip_reaction:
+			var dealt: bool = not bool(event.selfDamage) if event.has("selfDamage") else event.get("cause") == "battle"
+			damaged.emit(int(event.to.owner),int(event.get("amount",1)),dealt)
 		began.emit(current)
 	var elapsed:=clock-float(event.start)
 	audio.pulse(event,_last_beat,elapsed)

@@ -12,6 +12,9 @@ export type CinemaEvent = {
   card?: { ref: string; rarity: string; name: string };
   first?: boolean;
   cause?: 'battle' | 'effect';
+  // Only the first flip of a hit carries its settled total and attribution.
+  amount?: number;
+  selfDamage?: boolean;
   holdMs?: number;
 };
 
@@ -123,7 +126,7 @@ export function beginUnopposedPlay(game: GameState, automatic: boolean) {
 // substitutions and capacity checks, before the next triggered effect runs.
 export function recordMovement(game: GameState, card: Card, uid: string, source: TriggerLocation,
     index: number, targetUid: string, kind: 'move' | 'pay' | 'damage' | 'draw' | 'play' | 'destroy' = 'move',
-    cause?: 'battle' | 'effect', first?: boolean) {
+    cause?: 'battle' | 'effect', first?: boolean, damage?: { amount: number; selfDamage?: boolean }) {
   const to = arrival(game, targetUid, card);
   if (!to || index < 0) return;
   const from = point(game.playerIds.indexOf(uid), source, index);
@@ -149,6 +152,10 @@ export function recordMovement(game: GameState, card: Card, uid: string, source:
     const event: CinemaEvent = { seq: 0, kind, from, to, ms };
     if (cause) event.cause = cause;
     if (first !== undefined) event.first = first;
+    if (kind === 'damage' && first && damage) {
+      event.amount = damage.amount;
+      if (damage.selfDamage !== undefined) event.selfDamage = damage.selfDamage;
+    }
     emit(game, event, face);
   }
   if (entering) emit(game, { seq: 0, kind: 'enter', from, to, ms: 800 }, face);
@@ -175,6 +182,10 @@ export function projectCinema(game: GameState, viewerSeat: number, relative = fa
     if (e.holdMs !== undefined) out.holdMs = e.holdMs;
     if (e.first !== undefined) out.first = e.first;
     if (e.cause) out.cause = e.cause;
+    if (e.kind === 'damage' && e.first) {
+      if (Number.isInteger(e.amount) && e.amount > 0) out.amount = e.amount;
+      if (typeof e.selfDamage === 'boolean') out.selfDamage = e.selfDamage;
+    }
     if (e.card && e.to.zone !== 'deck' && e.to.zone !== 'hand' && !(e.to.zone === 'erosion' && e.to.index >= 10)) {
       out.card = { ref: e.card.ref, name: e.card.name, rarity: e.card.rarity };
     }

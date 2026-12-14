@@ -391,8 +391,12 @@ export interface Card {
   declaredTargetMarkers?: DeclaredTargetMarker[];
 }
 
+export type DuelPetId = 'truth' | 'sarara' | 'kelier';
+
 export interface PlayerState {
   uid: string;
+  /** Public cosmetic fixed at the start of a match. Older saves may omit it. */
+  petId?: DuelPetId;
   /** Public summary attached only to a projected web view. */
   playerStatus?: import('../lib/playerOngoingEffects').PlayerStatus;
   turnRuleSources?: { turn: number; entries: { key: string; name: string; own: boolean }[] };

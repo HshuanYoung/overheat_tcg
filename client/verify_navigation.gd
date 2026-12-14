@@ -191,7 +191,9 @@ func _run() -> void:
 	front.update_home()
 	await _tap("collection")
 	await _capture("home-collection")
-	for id in ["library","inventory","backs","ray","store","square","resume"]:
+	var square := _control("square")
+	_check(square!=null and square.get_global_rect().end.y<=front.notice.position.y,"all collection entries fit above notice")
+	for id in ["library","inventory","backs","ray","pets","store","square","resume"]:
 		await _tap(id)
 		_check(target==id,"route "+id)
 	_route("back")

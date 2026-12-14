@@ -22,7 +22,7 @@ const cardEffects: CardEffect[] = [{
   },
   onQueryResolve: async (instance, gameState, playerState, selections) => {
     const targetUid = selections[0] === 'PLAYER_SELF' ? playerState.uid : getOpponentUid(gameState, playerState.uid);
-    dealUnpreventableSelfDamage(gameState, targetUid, 1, instance);
+    dealUnpreventableSelfDamage(gameState, targetUid, 1, instance, playerState.uid);
   }
 }];
 

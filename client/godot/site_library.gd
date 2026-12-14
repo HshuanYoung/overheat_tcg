@@ -90,7 +90,7 @@ func close(forced:=false) -> void:
 func _switch_tab(key: String) -> void:
 	if busy:
 		return
-	if key in ["backs","ray"]:
+	if key in ["backs","ray","pets"]:
 		close(true)
 		tab_requested.emit(key)
 	elif inventory!=(key=="inventory"):

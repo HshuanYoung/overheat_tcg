@@ -1978,7 +1978,8 @@ export const damagePlayerByEffect = async (gameState: GameState, sourcePlayerUid
   );
 };
 
-export const dealUnpreventableSelfDamage = (gameState: GameState, playerUid: string, amount: number, source: Card) => {
+export const dealUnpreventableSelfDamage = (gameState: GameState, playerUid: string, amount: number, source: Card,
+    dealerPlayerUid = playerUid) => {
   const player = gameState.players[playerUid];
   if (player.deck.length < amount) {
     gameState.gameStatus = 2;
@@ -2006,7 +2007,8 @@ export const dealUnpreventableSelfDamage = (gameState: GameState, playerUid: str
         else player.erosionFront.push(card);
       }
     }
-    recordMovement(gameState, card, playerUid, 'DECK', 0, playerUid, 'damage', 'effect', i === 0);
+    recordMovement(gameState, card, playerUid, 'DECK', 0, playerUid, 'damage', 'effect', i === 0,
+      { amount, selfDamage: dealerPlayerUid === playerUid });
   }
   gameState.logs.push(`[${source.fullName}] 对自己造成 ${amount} 点不能防止的效果伤害。`);
 };

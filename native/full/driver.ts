@@ -628,7 +628,7 @@ function publicView(s: any, m: any, seat?: number) {
     payment: m.payment || {}, timing: timing(g, m), mulliganHand,
     callbackKey: m.query || '', queryType: m.queryType || '', resolutions,
     actor: m.actor, active: g.currentTurnPlayer, turn: g.turnCount || 1, prompt: m.prompt, action: m.action,
-    strategy: g.players[seats[viewer]].confrontationStrategy || 'AUTO',
+    strategy: g.players[uid]?.confrontationStrategy || 'AUTO',
     min: m.min, max: m.max, options: m.options, buttons: m.buttons, players, events: [...s.events], chain,
     attackers: (battle?.attackers || []).map((id: string) => numberFor(s, id)),
     defender: numberFor(s, battle?.defender), pending: m.pending || (chain.length ? chain[chain.length - 1] : null),

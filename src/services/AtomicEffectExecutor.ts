@@ -736,7 +736,8 @@ export class AtomicEffectExecutor {
       }
 
       recordMovement(gameState, card, targetPlayerUid, 'DECK', 0, targetPlayerUid, 'damage',
-        source === 'BATTLE' ? 'battle' : 'effect', i === 0);
+        source === 'BATTLE' ? 'battle' : 'effect', i === 0,
+        { amount: finalAmount, selfDamage: targetPlayerUid === dealerPlayerUid });
       // Check for goddess transformation during resolution
       const totalErosion = player.erosionFront.filter(c => c !== null).length + player.erosionBack.filter(c => c !== null).length;
       if (totalErosion >= 10 && !player.isGoddessMode) {

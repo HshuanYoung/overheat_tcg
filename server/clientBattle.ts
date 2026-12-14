@@ -3,6 +3,7 @@ import { preparePayment, validateClientChoice, webClientTurn } from '../native/f
 import { ServerGameService as rules } from './ServerGameService';
 import { webSession } from './ai/webPolicy';
 import { cinemaLocked, getActiveTimerPlayerUid, getDefaultTurnTime, getRuntimeTimedState } from './gameTime';
+import { duelPetId } from './duelPets';
 
 type ClientInput = { revision: number; ids: number[] };
 type ProjectedView = ReturnType<typeof webClientTurn>['view'];
@@ -42,7 +43,10 @@ function withClocks(state: GameState, uid: string, other: string, view: Projecte
   const now = Date.now();
   const timers = getRuntimeTimedState(state, now);
   const seats = [uid, other];
+  const names = state.mode === 'match' ? state.participantNames : undefined;
   const players = seats.map((id, side) => ({ ...view.players[side], uid: id,
+    displayName: names?.[id] || state.players[id].displayName,
+    petId: duelPetId(state.players[id].petId),
     timeRemaining: timers[id]?.timeRemaining ?? getDefaultTurnTime(state) }));
   const strategy = state.players[uid].confrontationStrategy || 'AUTO';
   let timerOwner = -1;

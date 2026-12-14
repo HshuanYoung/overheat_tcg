@@ -2,6 +2,7 @@ extends SceneTree
 
 const UI := preload("res://duel_theme.gd")
 const Custom := preload("res://site_custom.gd")
+const Pet := preload("res://duel_pet.gd")
 const Slots := preload("res://duel_slots.gd")
 const Pile := preload("res://duel_pile.gd")
 const Piece := preload("res://duel_piece.gd")
@@ -11,11 +12,15 @@ class Session extends Node:
 	var account := "fixture"
 	var requests: Array = []
 	var fail := false
+	var supports_pets := true
 	func api(path: String, data: Dictionary, verb: String) -> Dictionary:
 		assert(path=="/api/user/profile" and verb=="PUT" and data.size()==1)
 		requests.append(data)
 		await get_tree().process_frame
-		return {"error":"保存失败"} if fail else {"success":true}
+		if fail: return {"error":"保存失败"}
+		if data.has("favoritePetId") and supports_pets:
+			return {"success":true,"favoritePetId":data.favoritePetId}
+		return {"success":true}
 
 class Lobby extends Control:
 	signal action(key: String)
@@ -43,7 +48,7 @@ func _capture(label: String) -> void:
 
 func _click(name: String) -> void:
 	await process_frame
-	var control := custom.content.find_child(name,false,false) as Button
+	var control := custom.content.find_child(name,true,false) as Control
 	if not control:
 		_check(false,"Button missing "+name)
 		return
@@ -100,6 +105,35 @@ func _run() -> void:
 	session.account = "other"
 	await process_frame
 	_check(front.profile.favoriteCardId=="fav_card_2" and session.requests.size()==13,"ignore double click and stale response")
+	custom.open("backs")
+	await _click("Tab_pets")
+	_check(dest=="pets","open pets from appearance tab")
+	custom.open("pets")
+	_check(custom.selected_pet()=="truth" and custom.content.get_node("Use_truth").disabled,"default pet")
+	var previews := custom.content.find_children("Preview_*","Control",true,false)
+	_check(previews.size()==3,"three previews")
+	await _capture("collection-pets")
+	await _click("Preview_sarara")
+	_check(previews.any(func(p: Pet):return p.pet_id=="sarara" and p.action=="tap"),"click the pet to interact")
+	await _click("PetMode")
+	_check(previews.all(func(p: Pet):return p.goddess) and custom.content.get_node("PetMode").text=="恢复普通状态","show goddess preview")
+	await _capture("collection-pets-goddess")
+	await _click("PetHit")
+	_check(previews.all(func(p: Pet):return p.action=="hit" and p.strength==2),"preview hit on all three pets")
+	if shots:
+		await create_timer(.16).timeout
+		await _capture("collection-pets-hit")
+	await _click("PetMode")
+	_check(custom.content.get_node("PetMode").text=="预览女神化" and session.requests.size()==13,"previews do not save")
+	for key in ["sarara","kelier","truth"]:
+		await _click("Use_"+key)
+		_check(front.profile.get("favoritePetId")==key and session.requests.back()=={"favoritePetId":key},"save pet "+key)
+		_check(custom.content.get_node("Use_"+key).disabled and front.profile.favoriteBackId=="back_3" and front.profile.favoriteCardId=="fav_card_2","preserve appearance")
+	session.supports_pets = false
+	await _click("Use_sarara")
+	_check(custom.selected_pet()=="truth" and custom.notice.text=="当前服务器暂不支持桌宠设置","old server cannot confirm pet selection")
+	front.profile.favoritePetId="unknown"
+	_check(custom.selected_pet()=="truth","unknown pet fallback")
 	UI.use_back("unknown")
 	_check(UI.sleeve==UI.CLASSIC,"unknown back fallback")
 	print("CUSTOM failures ",failures)

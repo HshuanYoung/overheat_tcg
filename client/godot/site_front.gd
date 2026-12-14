@@ -6,13 +6,13 @@ const MENU := [
 	["battle_menu", "对战模式", "匹配对手或邀请好友", ["battle", "friend"]],
 	["practice_menu", "练习模式", "人机对战与沙盒练习", ["practice", "sandbox"]],
 	["store", "卡牌商店", "开卡包，扩充收藏", []],
-	["collection", "我的收藏", "管理卡组、卡牌与外观", ["library", "inventory", "backs", "ray"]],
+	["collection", "我的收藏", "管理卡组、卡牌与外观", ["library", "inventory", "backs", "ray", "pets"]],
 	["square", "套牌广场", "浏览与复制玩家套牌", []]
 ]
 const TITLES := {
 	"battle":"匹配模式", "friend":"好友约战", "practice":"人机对战", "sandbox":"沙盒模式",
 	"store":"卡牌商店", "square":"套牌广场", "library":"我的卡组", "inventory":"所有卡牌",
-	"backs":"卡背样式", "ray":"雷亚收藏", "resume":"继续对局"
+	"backs":"卡背样式", "ray":"雷亚收藏", "pets":"桌宠", "resume":"继续对局"
 }
 # Small monochrome icons, rasterized once at 3x for the desktop and mobile HUD.
 const GLYPHS := {
@@ -214,11 +214,10 @@ func lobby(page := "") -> void:
 func _menu() -> void:
 	UI.clear(_home_menu)
 	var resume := not resume_id.is_empty()
-	# The two-item menus keep their anchor. Make room for all four collection
-	# links even when a pending game adds a sixth main menu entry.
+	# Keep the five collection links above the notice, including on resume.
 	var compact := expanded=="collection"
-	var height := (86 if compact else 96) - (12 if resume else 0)
-	var gap := 10 if compact else 18
+	var height := (64 if resume else 78) if compact else (84 if resume else 96)
+	var gap := 8 if compact else 18
 	var y := 110 if resume else (117 if compact else 162)
 	if resume:
 		_tile("resume",TITLES.resume,"",[],y,68)
@@ -243,7 +242,7 @@ func _menu() -> void:
 			icon(tile,"right",Rect2(373,15,24,24),Color("bbbbc6"))
 			tile.modulate.a = .15
 			tile.create_tween().tween_property(tile,"modulate:a",1.0,.13)
-			y += 60
+			y += 58 if compact else 60
 
 func _tile(key: String, title: String, hint: String, entries: Array, y: int, height: int) -> void:
 	var selected := key==expanded

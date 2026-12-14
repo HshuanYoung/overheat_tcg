@@ -37,7 +37,6 @@ DB_PASSWORD=
 DB_NAME=overheat
 PORT=3001
 VITE_BACKEND_URL=
-GEMINI_API_KEY=
 JWT_SECRET=replace-with-local-secret
 ```
 
@@ -156,7 +155,7 @@ npm run deletecards
 .
 ├── src
 │   ├── components      # React 页面与 UI 组件
-│   ├── data            # 前端卡牌数据加载
+│   ├── data            # 卡面、卡背和阵营配置
 │   ├── hooks           # React hooks
 │   ├── lib             # 前端工具函数
 │   ├── scripts         # 单卡效果脚本
@@ -201,7 +200,7 @@ npm run deletecards
 
 ## 卡牌数据与收藏
 
-前端通过 `src/data/cards.ts` 动态加载 `src/scripts/*.ts`。
+前端通过 `src/hooks/useCardCatalog.ts` 读取并缓存 `/api/cards/meta`。对战需要执行效果时，`src/services/cardLoader.ts` 按需加载 `src/scripts/*.ts`。
 
 后端通过 `server/card_loader.ts` 加载同一批脚本，用于卡组校验、收藏、商店和对局结算。
 

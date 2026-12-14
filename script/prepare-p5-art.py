@@ -4,12 +4,21 @@ import shutil
 import tarfile
 
 root = pathlib.Path(__file__).resolve().parents[1]
+site_images = {
+    "assets/icons/login_bg.jpg": "site/login.jpg",
+    "assets/cardpack/basic.JPG": "site/basic.jpg",
+    "assets/cardpack/prize.JPG": "site/prize.jpg",
+    **{f"assets/fav_card/fav_card{v}.jpg": f"site/fav_card{v}.jpg" for v in ("", "_1", "_2", "_3", "_4", "_5")},
+}
 for name in ("pics", "assets"):
     archive = root / (name + ".tar.gz")
     if not archive.exists():
         continue
     with tarfile.open(archive, encoding="utf-8") as source:
         for entry in source:
+            # Skip legacy icons and backups included in the original archive.
+            if name == "assets" and entry.name not in site_images and not entry.name.startswith("assets/card_bg/"):
+                continue
             if not entry.isfile() or pathlib.Path(entry.name).suffix.lower() not in (
                 ".png", ".jpg", ".webp", ".jpeg", ".svg", ".gif", ".ogg", ".mp3", ".wav", ".webm", ".ttf", ".woff2"
             ):
@@ -26,10 +35,7 @@ for path, dest in {
     "pics/ohr/柯莉尔.png": "OHR/101100096.png",
     "pics/ohr/赛利亚.png": "OHR/102050090.png",
     "pics/ohr/真理.png": "OHR/105110115.png",
-    "assets/icons/login_bg.jpg": "site/login.jpg",
-    "assets/cardpack/basic.JPG": "site/basic.jpg",
-    "assets/cardpack/prize.JPG": "site/prize.jpg",
-    **{f"assets/fav_card/fav_card{v}.jpg": f"site/fav_card{v}.jpg" for v in ("", "_1", "_2", "_3", "_4", "_5")},
+    **site_images,
 }.items():
     target = art / dest
     target.parent.mkdir(exist_ok=True, parents=True)

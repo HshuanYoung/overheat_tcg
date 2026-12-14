@@ -1,5 +1,5 @@
 // node --import tsx script/test-p0-database.mts
-// Requires the dedicated empty P0 schema behind the local tunnel. Never run schema.sql or a seed script.
+// Requires the dedicated empty P0 schema behind the local tunnel. Never run initialization or seed scripts.
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, lstatSync, readFileSync } from 'node:fs';

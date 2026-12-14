@@ -199,6 +199,16 @@ func _run() -> void:
 	_route("back")
 	_check(not front.expanded,"menu collapsed")
 	play.reset()
+	_check(ProjectSettings.get_setting("application/boot_splash/show_image", true) == false, "disable godot boot splash icon")
+	front.login(false, "", true)
+	_check(front._login_bg != null and front._login_bg.scale.x > 1.3 and front._login_frame != null and not front._login_frame.visible, "startup login intro zooms from zoomed-in bg")
+	front.finish_login_intro()
+	var login_center := front._login_frame.position + front._login_frame.size * 0.5
+	_check(front._login_bg.scale == Vector2.ONE and front._login_frame.visible and login_center.distance_to(Vector2(800, 450)) <= 1.0, "centered login panel after intro")
+	front.login(true)
+	front.finish_login_intro()
+	var reg_center := front._login_frame.position + front._login_frame.size * 0.5
+	_check(front._login_frame.visible and reg_center.distance_to(Vector2(800, 450)) <= 1.0, "centered register panel")
 	front.login()
 	_check(not front.profile and not front.expanded and not play.deck and not play.decks,"logout reset")
 	print("NAVIGATION failures ",failures)

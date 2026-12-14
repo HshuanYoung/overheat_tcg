@@ -4,7 +4,7 @@ import {addSakura} from './sakura.mjs';
 
 const {sin,cos,PI,pow,abs,min,max,sqrt,exp}=Math;
 const V=T.Vector3, C=T.Color, tau=2*PI;
-const clamp=x=>min(1,max(0,x)), mix=(a,b,k)=>a+(b-a)*k;
+const clamp=x=>min(1,max(0,x));
 const smooth=(a,b,x)=>{let k=clamp((x-a)/(b-a));return k*k*(3-2*k)};
 let seed=187113;
 function rand(){seed=(Math.imul(1664525,seed)+1013904223)>>>0;return seed/4294967296}
@@ -163,7 +163,7 @@ function wind(){
  geo.setAttribute('color',new T.Float32BufferAttribute(colors,3));
  geo.computeVertexNormals();
  const data=[];
- const n=410;
+ const n=446;
  const flowers=new T.InstancedMesh(geo,new T.MeshStandardMaterial({side:T.DoubleSide,vertexColors:true,roughness:.67,
     emissive:0xff7fba,emissiveIntensity:.2}),n);
  flowers.frustumCulled=false;scene.add(flowers);
@@ -180,8 +180,17 @@ function wind(){
      x=cos(u)*(564+92*sin(q.r));z=sin(u)*350-84;
      y=-191-.23*x+63*cos(q.r)+73*sin(2*u+t*2.7)+180*smooth(1.18,2.4,t);
     }
+    if(i>=410){
+      const k=i-410;
+      // Two crosswinds carry nearby petals through the lens before and after the reveal.
+      let life=(t-(k%2?1.81:.03)-q.k*.46)*1.68;
+      x=-515+life*1070;
+      y=52+152*sin(q.r)+155*life-128*life*life;
+      z=(k%2?974:643)-119*q.k;
+      if(k%4===1)y+=119;
+    }
     const guard=smooth(104,213,Math.hypot(x+10,y-174));
-    const s=q.s*(z>90?.06+.94*guard:1);
+    const s=i>=410 ? q.s*1.63*smooth(48,122,Math.hypot(x+8,y-112)) : q.s*(z>90?.06+.94*guard:1);
     temp.position.set(x,y,z);temp.scale.setScalar(s);
     temp.rotation.set(a*1.43,q.r+a*.88,1.3+a*.69);
     temp.updateMatrix();flowers.setMatrixAt(i,temp.matrix)
@@ -226,12 +235,63 @@ function glint(fuka){
    })
  });
 }
+function bank(){
+  // Rock and grass silhouettes under the overhanging tree.
+  const stone=new T.DodecahedronGeometry(1,0);
+  for(let i=0;i<72;i++){
+    const mesh=new T.Mesh(stone,new T.MeshStandardMaterial({flatShading:true,
+      color:new C(0x282045).lerp(new C(0x130f35),rand()),roughness:.94}));
+    const z=rand()*710-466,x=-1194+rand()*410;
+    const scale=34+83*rand();
+    mesh.scale.set(scale*1.29,scale*.63,scale*.73);
+    mesh.position.set(x,-368-34*rand(),z);mesh.rotation.y=rand()*6;scene.add(mesh)
+  }
+  const blades=new T.BufferGeometry(),points=[],tones=[];
+  for(let i=0;i<360;i++){
+    const x=-1095+233*rand(),z=-340+525*rand(),h=38+rand()*72,w=4+rand()*11;
+    points.push(x,-352,z,x+w,-352,z,x+rand()*104,-352+h,z+4);
+    const c=new C(0x28204c).lerp(new C(0x644881),rand());
+    tones.push(.01,.01,.04,.01,.01,.04,c.r,c.g,c.b)
+  }
+  blades.setAttribute('position',new T.Float32BufferAttribute(points,3));
+  blades.setAttribute('color',new T.Float32BufferAttribute(tones,3));
+  scene.add(new T.Mesh(blades,new T.MeshBasicMaterial({side:T.DoubleSide,vertexColors:true})));
+}
+const film=new T.Scene(),quadCamera=new T.OrthographicCamera(-1,1,1,-1,0,1);
+const pixels=new T.FramebufferTexture(1920,1080);
+pixels.magFilter=pixels.minFilter=T.LinearFilter;
+film.add(new T.Mesh(new T.PlaneGeometry(2,2),new T.ShaderMaterial({
+  uniforms:{source:{value:pixels},time:clock},
+  vertexShader:'varying vec2 v;void main(){v=uv;gl_Position=vec4(position.xy,0.,1.);}',
+  fragmentShader:`
+  uniform sampler2D source;
+  uniform float time;
+  varying vec2 v;
+  void main(){
+    vec3 col=texture2D(source,v).rgb;
+    float edge=smoothstep(.20,.65,distance(v,vec2(.5,.57)));
+    vec3 glow=vec3(0.), blur=vec3(0.);
+    for(int i=0;i<16;i++){
+      float a=float(i)*2.3999632;
+      vec2 delta=vec2(cos(a),sin(a))*vec2(.5625,1.)*sqrt((float(i)+.35)/16.);
+      vec3 s=texture2D(source,v+delta*.058).rgb;
+      glow+=s*s*s*s;
+      blur+=texture2D(source,v+delta*.0035).rgb;
+    }
+    col=mix(col,blur/16.,edge*.70);
+    col+=glow*.012;
+    col*=1.-edge*.39;
+    col+=vec3(.035,.012,.029)*edge;
+    col+=vec3(.13,.072,.085)*exp(-pow(abs(time-1.17)*7.,2.));
+    gl_FragColor=vec4(col,1.);
+  }`
+})));
 window.prepare=async url=>{
  const tex=await soft.loadAsync(url);
  tex.colorSpace=T.SRGBColorSpace;tex.anisotropy=8;
  landscape();atmosphere();
  const fuka=figure(scene,tex);
- updates.push(fuka.sample,addSakura(T,scene));wind();trail();glint(fuka);
+ updates.push(fuka.sample,addSakura(T,scene));wind();trail();glint(fuka);bank();
 };
 window.capture=t=>{
  clock.value=t;
@@ -246,5 +306,7 @@ window.capture=t=>{
  cam.lookAt(aim);cam.rotateZ(.122*(1-k)-.028*sin(3.46*t));
  updates.forEach(run=>run(t));
  renderer.render(scene,cam);
+ renderer.copyFramebufferToTexture(pixels);
+ renderer.render(film,quadCamera);
  return renderer.domElement.toDataURL('image/jpeg',.98)
 };

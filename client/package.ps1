@@ -14,8 +14,11 @@ $tools = "$root\build\p1-godot"
 $game = "$PSScriptRoot\godot"
 $editor = "$tools\standalone\Godot_v4.5.1-stable_win64_console.exe"
 $settings = "$tools\standalone\editor_data\editor_settings-4.5.tres"
-$out = "$root\build\p9\export"
-$reports = "$root\build\p9\release"
+$versionLine = Select-String -LiteralPath "$game\project.godot" -Pattern '^config/version="(\d+\.\d+\.\d+)"$'
+if (!$versionLine) { throw 'Missing client version in project.godot' }
+$releaseVersion = $versionLine.Matches[0].Groups[1].Value
+$out = "$root\build\$releaseVersion\export"
+$reports = "$root\build\$releaseVersion\release"
 $assets = @(
     'sfx/attack.wav', 'sfx/defend.wav', 'sfx/shatter.wav', 'sfx/dissolve.wav',
     'sfx/play.wav', 'sfx/flip.wav', 'sfx/hurt.wav', 'sfx/land.wav',
@@ -150,19 +153,20 @@ function Test-AndroidRelease([string]$apkPath) {
         Where-Object { $_.Name -match '^\d+\.\d+\.\d+$' } |
         Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1 -ExpandProperty FullName
     $badging = & "$androidTools\aapt.exe" dump badging $apkPath
-    if ($LASTEXITCODE -or !($badging -match "^package: name='org\.overheat\.offline\.p3' versionCode='16' versionName='0\.9\.0'")) {
+    if ($LASTEXITCODE -or !($badging -match "^package: name='org\.overheat\.offline\.p3' versionCode='17' versionName='$([regex]::Escape($releaseVersion))'")) {
         throw 'Android package identifier or version is not upgrade compatible'
     }
     if (!($badging -cmatch "^application-label:'overheat'") -or !($badging -match "^application-icon-")) {
         throw 'Android application name or launcher icon missing'
     }
     $signer = Get-SignerDigest $apkPath
-    $previousApk = "$root\build\p8\release\Overheat-0.8.1-Android-debug.apk"
-    if (Test-Path -LiteralPath $previousApk) {
-        if ($signer -ne (Get-SignerDigest $previousApk)) { throw 'Debug signing certificate differs from 0.8.1' }
-        'Android signing certificate matched the previous 0.8.1 debug package.'
+    foreach ($previousApk in "$root\build\p8\release\Overheat-0.8.1-Android-debug.apk",
+                             "$root\build\p9\release\overheat-0.9.0-Android-debug.apk") {
+        if (!(Test-Path -LiteralPath $previousApk)) { continue }
+        if ($signer -ne (Get-SignerDigest $previousApk)) { throw "Debug signing certificate differs from $previousApk" }
+        "Android signing certificate matched $([IO.Path]::GetFileName($previousApk))."
     }
-    "org.overheat.offline.p3 0.9.0 (16), signer SHA256 $signer"
+    "org.overheat.offline.p3 $releaseVersion (17), signer SHA256 $signer"
 }
 
 function Invoke-TrainingEditor([string]$stage, [string[]]$editorArgs) {
@@ -230,7 +234,7 @@ try {
     }
     foreach ($check in $checksByScript.Keys) {
         $scriptPath = [IO.Path]::GetFullPath("$PSScriptRoot\verify_$check.gd")
-        $logName = "p9-verify-$check"
+        $logName = "$releaseVersion-verify-$check"
         Invoke-TrainingEditor $logName @('--script', $scriptPath, '--quit-after', '3000')
         if (!(Select-String -Path "$tools\$logName.log" -Pattern $checksByScript[$check] -Quiet)) {
             throw "Incomplete checks. See $tools\$logName.log"
@@ -250,8 +254,9 @@ try {
     }
     Invoke-TrainingEditor 'export-windows' @('--export-release', 'Windows', "$out\Windows\overheat.exe")
     $identity = (Get-Item -LiteralPath "$out\Windows\overheat.exe").VersionInfo
-    if ($identity.ProductName -cne 'overheat' -or $identity.FileDescription -cne 'overheat') {
-        throw 'Windows resource metadata missing'
+    if ($identity.ProductName -cne 'overheat' -or $identity.FileDescription -cne 'overheat' -or
+        $identity.ProductVersion -ne "$releaseVersion.0" -or $identity.FileVersion -ne "$releaseVersion.0") {
+        throw 'Windows resource metadata or version mismatch'
     }
     $test = Start-Process -FilePath "$out\Windows\overheat.exe" -WindowStyle Hidden -WorkingDirectory "$out\Windows" -ArgumentList '--headless --quit-after 360' -Wait -PassThru -RedirectStandardOutput "$tools\win-run.log" -RedirectStandardError "$tools\win-run.err"
     if ($test.ExitCode -or (Select-String -Path "$tools\win-run.err" -Pattern 'ERROR:|FAIL:' -Quiet)) {
@@ -259,8 +264,8 @@ try {
     }
     Copy-Item -LiteralPath "$game\NOTICES.txt" -Destination "$out\Windows\NOTICES.txt"
     $files = 'overheat.exe', 'liboverheat.dll', 'NOTICES.txt' | ForEach-Object { "$out\Windows\$_" }
-    $win = "$reports\overheat-0.9.0-Windows.zip"
-    $apk = "$reports\overheat-0.9.0-Android-debug.apk"
+    $win = "$reports\overheat-$releaseVersion-Windows.zip"
+    $apk = "$reports\overheat-$releaseVersion-Android-debug.apk"
     Compress-Archive -LiteralPath $files -DestinationPath $win -Force
     $checks = @("Rule pack $(@($hashes)[0])", "Lua backend $backend")
     $checks += Test-PackagedLibrary $win 'win64' 'liboverheat.dll'

@@ -62,6 +62,14 @@ function surface(map,outline,rect,shape,step=4,holes=''){
         if(a<.35)discard;
         vec3 normal=normalize(n),view=normalize(p);
         vec3 c=texture2D(art,paper).rgb;
+        #ifdef BROCADE
+          // Continue the fabric behind the swinging locks. Crossfade the
+          // two samples so the flowers keep their shape across the fold.
+          vec2 xy=vec2(405.,292.)+vec2(465.,508.)*vec2(edge.x,1.-edge.y);
+          float top=1.-smoothstep(489.,513.,xy.y);
+          vec2 fold=vec2(661.+.3*(xy.x-540.),xy.y);
+          c=mix(c,texture2D(art,vec2(fold.x/768.,1.-fold.y/1072.)).rgb,top);
+        #endif
         float key=dot(normal,normalize(vec3(0.8,0.9,0.23)));
         float rim=pow(1.-abs(dot(view,normal)),2.);
         float flare=exp(-pow(abs(paper.x-time*.72+.31+paper.y*.23)*8.,2.));
@@ -143,7 +151,7 @@ export function figure(scene,texture){
       const grip=115*bulb(x,y,90,594,112,92)+27*bulb(x,y,167,517,126,54);
       const z=max(body(x,y),grip,field*trimZ(x),109*smooth((56-x)/97));
       return [z,u,min(v,1069)];
-    },3,`M156 588 L184 547 L220 573 L163 590 Z`));
+    },3,`M153 591 L183 551 L217 573 L163 590 Z`));
   follow.push(bend(robe,(x,y,z,t)=>{
     const a=smooth((x+130)/260)*smooth((y+398)/75)*smooth((-y-44)/121);
     return [2*a*sin(t*4),a*5*sin(t*5-x*.023),a*11*cos(t*5-x*.021)]
@@ -176,14 +184,26 @@ export function figure(scene,texture){
     L494 655 L421 530 Z`,
     [405,292,870,800],(x,y)=>{
       const u=x<552?x:552+(x-552)*.68;
-      const cloth=smooth((484-y)/44);
-      const free=662+max(0,u-622)*.68;
       return [-52+19*sin(x*.021+y*.009)-48*bulb(x,y,748,569,108,151),
-        u+cloth*(free-u),min(y,696)];
+        u,y>632?632+(y-632)*.51:y];
     },4));
+  obi.material.defines={BROCADE:1};
   follow.push(bend(obi,(x,y,z,t)=>{
     const a=smooth((x-116)/386),w=t*4.9-x*.012;
     return [65*a-18*a*sin(w),46*a*sin(w)+13*a*sin(2*w),71*a*cos(w)]
+  }));
+  // Loose lower lock follows the underside of the sleeve, behind the wrist.
+  const under=part(surface(texture,`
+    M246 590 Q255 644 219 682 C159 726 128 775 136 838
+    Q94 795 141 727 C88 764 67 864 120 914 Q17 844 95 721
+    Q-22 787 8 868 C-55 756 75 671 143 633 L190 581 Z`,
+    [-171,551,286,958],(x,y)=>{
+      const flow=x*.021+y*.015;
+      return [-51+28*sin(flow*1.9)+22*cos(flow*3.71),123+19*sin(flow*1.25),713+min(56,(y-590)*.245)+6*cos(flow*2)];
+    },4));
+  follow.push(bend(under,(x,y,z,t)=>{
+    const a=smooth((-y-247)/280);
+    return [18*a*cos(4*t+y*.013),9*a*sin(t*3),21*a*sin(t*5+x*.018)]
   }));
   // Head is pivoted under the ear. Eye, hair ornament and lip areas keep their own depth.
   part(surface(texture,`
@@ -203,7 +223,6 @@ export function figure(scene,texture){
     return [0,a*8*cos(t*5+x*.017),7*a*sin(t*5+x*.02)]
   }));
   // Thin loose strands on either side of the face.
-  
   function strand(coords,radius,col,parent=actor){
     const points=coords.map(([x,y,z])=>place(x,y,z));
     if(parent===head)points.forEach(v=>v.sub(pivot));
@@ -214,10 +233,15 @@ export function figure(scene,texture){
   for(let j=0;j<5;j++){
     const a=j*6;
     strand([[304,204,36],[225,244+a,-2],[72,229+a*.7,-24],[7-a,271+a*2,-12],[48,331+a*2,-21]],.51-j*.08,j%2?0xffdfc7:0xc38e88,head);
-    strand([[425,269,45],[544,322+a,17],[641+a,381,9],[638+a*.6,449,-9],[575,483+a*.65,-10]],j===1?1.45:.53,j%2?0x9b6a63:0xffdcc5);
+    strand([[425,269,45],[544,322+a,17],[641+a,381,9],[638+a*.6,449,-9],[575,483+a*.65,-10],[508+a,479,2]],j===1?1.22:.53,j%2?0x9b6a63:0xffdcc5);
   }
   for(let i=0;i<3;i++){
     strand([[352,80,111],[278,75+i*6,27],[225+i*8,63+7*i,12],[197+3*i,27+3*i,18],[218,6-i*3,16]],.41-i*.122,0xe7ac90,head);
+  }
+  for(let i=0;i<9;i++){
+    const u=i*2.32;
+    strand([[176,623,-41],[118+u,691,-28],[64+u,751,-45],[63+u,854,-24],[137,917+u,-18]],
+      i===1?1.8:.58,i%2?0xd59893:0x8f606f);
   }
   // A real curved braid looping behind the hair clip.
   for(let s=0;s<2;s++){
@@ -243,7 +267,7 @@ export function figure(scene,texture){
     follow.push(t=>{
       const s=exp(-(((t-.57)/.24)**2))+.6*exp(-(((t-1.72)/.21)**2));
       m.material.opacity=.26+.66*s;
-      m.scale.setScalar(.7+1.1*s)
+      m.scale.setScalar(.54+.92*s)
     })
   }
   return {

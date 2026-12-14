@@ -1,6 +1,6 @@
-# overheat 对战客户端 0.9.0
+# overheat 对战客户端 0.9.1
 
-Windows x64 解压 ZIP 后运行 `overheat.exe`，保留同目录的 DLL 与许可文件。Android 调试包包含 arm64-v8a 和 x86_64，包名 `org.overheat.offline.p3`，版本号 16，沿用 0.8.1 调试签名。两端图标均取自项目素材中的圣女真理头像。Android 15 模拟器请使用宿主 GPU，旧版 SwiftShader 会因片元着色器 uniform 数量超限而黑屏。实体 ARM 设备仍待验证。
+Windows x64 解压 ZIP 后运行 `overheat.exe`，保留同目录的 DLL 与许可文件。Android 调试包包含 arm64-v8a 和 x86_64，包名 `org.overheat.offline.p3`，版本号 17，沿用 0.8.1 和 0.9.0 的调试签名。两端图标均取自项目素材中的圣女真理头像。Android 15 模拟器请使用宿主 GPU，旧版 SwiftShader 会因片元着色器 uniform 数量超限而黑屏。实体 ARM 设备仍待验证。
 
 ## 进入与操作
 
@@ -58,7 +58,7 @@ node script/test-web-deck-revision.mjs
 node script/generate-deck-collation.mjs
 ```
 
-产物在 `build/p9/release/`。仅打包 Windows 可使用 `-WindowsOnly`。打包脚本核对原生库、规则包、图标、卡图和签名，并检查桌面版启动。`-Capture` 额外保存界面截图。更新卡库时运行 `node script/generate-deck-collation.mjs --write` 同步中文排序。旧版本的规则和独立房间说明保存在 [0.4.4 归档](P4.md)。
+产物在 `build/0.9.1/release/`。仅打包 Windows 可使用 `-WindowsOnly`。打包脚本核对原生库、规则包、图标、卡图和签名，并检查桌面版启动。`-Capture` 额外保存界面截图。更新卡库时运行 `node script/generate-deck-collation.mjs --write` 同步中文排序。旧版本的规则和独立房间说明保存在 [0.4.4 归档](P4.md)。
 
 ### 隔离联调
 

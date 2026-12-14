@@ -6,15 +6,19 @@ const UI := preload("res://duel_theme.gd")
 const Icons := preload("res://duel_icons.gd")
 const STATUS := {
 	"resolved":["结算",Color("8df4d1")],
-	"negated":["无效",Color("ff9072")],
-	"fizzled":["失效",Color("c8bafc")],
+	"negated":["效果无效",Color("cfd6e2")],
+	"fizzled":["效果失效",Color("b6bfcc")],
 	"pending":["对抗",Color("facc15")]
 }
 const DURATION := .42
+const SIDE_DURATION := 1.05
+const MAX_SIDE_NOTICES := 2
 const RAIL := Rect2(1330,130,115,637)
 const PER_PAGE := 8
 const ROW := 68
 signal inspect(card: Dictionary)
+
+static var _grey_material: ShaderMaterial
 
 var pending: Array = []
 var seen := {}
@@ -26,24 +30,38 @@ var links: Array[Dictionary] = []
 var tiles: Array[Button] = []
 var page := 0
 var rail: Control
-var fast_forward: Button
+var side_layer: Control
+var side_notices: Array[Dictionary] = []
+var _shown_side_ids := {}
 var _online := false
 var _response_zone := ""
+
+static func _monochrome() -> ShaderMaterial:
+	if not _grey_material:
+		var shader := Shader.new()
+		shader.code = "shader_type canvas_item;\nvoid fragment() {\n\tvec4 tex = COLOR;\n\tfloat lum = dot(tex.rgb, vec3(0.299, 0.587, 0.114));\n\tCOLOR = vec4(lum * 0.72, lum * 0.74, lum * 0.78, tex.a);\n}"
+		_grey_material = ShaderMaterial.new()
+		_grey_material.shader = shader
+	return _grey_material
 
 func _init() -> void:
 	mouse_filter = MOUSE_FILTER_IGNORE
 	size = UI.SCREEN.size
 	z_index = 18
 	rail = UI.layer(self)
+	side_layer = UI.layer(self)
 	reset()
 
 func _ready() -> void:
 	# The application loads its fonts after constructing the board.
 	if not UI.bold:
 		UI.fonts()
-	fast_forward = Icons.icon_button(self,"fast_forward",Rect2(1058,478,64,44),skip,"跳过",Color.TRANSPARENT,11.0)
-	fast_forward.focus_mode = Control.FOCUS_NONE
-	fast_forward.visible = not pending.is_empty() and not _online
+
+func _clear_side_notices() -> void:
+	side_notices.clear()
+	_shown_side_ids.clear()
+	if side_layer:
+		UI.clear(side_layer)
 
 func reset() -> void:
 	seen.clear()
@@ -52,6 +70,7 @@ func reset() -> void:
 	_response_zone = ""
 	page = 0
 	UI.clear(rail)
+	_clear_side_notices()
 	skip()
 
 func skip() -> void:
@@ -59,6 +78,7 @@ func skip() -> void:
 	ordinal = 0
 	total = 0
 	elapsed = 0
+	_clear_side_notices()
 	_update()
 
 static func _physical(card: Dictionary) -> int:
@@ -204,52 +224,138 @@ func push(view: Dictionary, previous: Dictionary, reduced: bool, restored := fal
 		pending.append_array(added)
 	_update()
 
+func _step_for(item: Dictionary) -> int:
+	var step := int(item.get("order", 0))
+	if step <= 0 and total > 0:
+		step = maxi(0, total - ordinal + 1)
+	return step
+
+func _draw_side_stamp(overlay: Control, result: String) -> void:
+	var box := Rect2(Vector2.ZERO, overlay.size)
+	overlay.draw_rect(box, Color("14171d58"))
+	overlay.draw_line(Vector2(3, overlay.size.y - 3), Vector2(overlay.size.x - 3, 3), Color("c8d0dc44"), 1.6, true)
+	var center := overlay.size * 0.5
+	var radius := 13.0
+	overlay.draw_circle(center, radius, Color("1b1f27e0"))
+	overlay.draw_arc(center, radius, 0.0, TAU, 28, Color("c8d0dc"), 1.8, true)
+	if result == "negated":
+		var d := 5.2
+		overlay.draw_line(center - Vector2(d, d), center + Vector2(d, d), Color("dfe5ee"), 2.3, true)
+		overlay.draw_line(center + Vector2(-d, d), center + Vector2(d, -d), Color("dfe5ee"), 2.3, true)
+	else:
+		var r := 6.0
+		overlay.draw_arc(center, r, 0.0, TAU, 24, Color("c8d0dc"), 2.0, true)
+		overlay.draw_line(center + Vector2(-4.2, 4.2), center + Vector2(4.2, -4.2), Color("c8d0dc"), 2.0, true)
+
+func _spawn_side_notice(item: Dictionary) -> void:
+	var result := str(item.get("result", ""))
+	if result not in ["negated", "fizzled"]:
+		return
+	if not UI.bold:
+		UI.fonts()
+	while side_notices.size() >= MAX_SIDE_NOTICES:
+		var oldest: Dictionary = side_notices.pop_front()
+		var old_node: Control = oldest.get("node")
+		if is_instance_valid(old_node):
+			old_node.hide()
+			old_node.queue_free()
+	var card: Dictionary = item.get("card", {})
+	var face_down := bool(card.get("faceDown", false)) or card.is_empty()
+	var card_art := null if face_down else UI.face(card)
+	var title := "对抗效果" if face_down else str(card.get("name", "对抗效果"))
+	var step := _step_for(item)
+	var status: Array = STATUS.get(result, STATUS.negated)
+	var accent: Color = Color("9aa3b0") if result == "negated" else Color("7f8896")
+
+	var box := UI.panel(side_layer, Rect2(1229, 178, 216, 90), Color("161920eb"), Color("8a93a1cc"), 10)
+	box.name = "SideNotice_%s" % result
+	box.mouse_filter = MOUSE_FILTER_IGNORE
+	UI.panel(box, Rect2(0, 10, 3, 70), accent, Color.TRANSPARENT, 2)
+	UI.panel(box, Rect2(12, 9, 52, 72), Color("232730"), Color("6e7684"), 5)
+	if card_art:
+		var thumb := UI.picture(box, card_art, Rect2(14, 11, 48, 68))
+		thumb.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+		thumb.material = _monochrome()
+	else:
+		UI.panel(box, Rect2(14, 11, 48, 68), Color("2c313c"), Color.TRANSPARENT, 4)
+	var stamp := Control.new()
+	stamp.mouse_filter = MOUSE_FILTER_IGNORE
+	UI.place(box, stamp, Rect2(14, 11, 48, 68))
+	stamp.draw.connect(_draw_side_stamp.bind(stamp, result))
+	if step > 0:
+		var badge := UI.panel(box, Rect2(74, 14, 26, 26), Color("353b45"), Color("9ea7b5"), 13)
+		UI.text(badge, str(step), Rect2(0, 0, 26, 26), 14, Color("dde2ea"), true, true).autowrap_mode = TextServer.AUTOWRAP_OFF
+	var status_rect := Rect2(106, 11, 100, 32) if step > 0 else Rect2(74, 11, 132, 32)
+	var status_label := UI.text(box, str(status[0]), status_rect, 20, status[1], true)
+	status_label.autowrap_mode = TextServer.AUTOWRAP_OFF
+	var title_label := UI.text(box, title, Rect2(74, 46, 132, 30), 16, Color("949dab"))
+	title_label.autowrap_mode = TextServer.AUTOWRAP_OFF
+	title_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	side_notices.append({
+		"id": str(item.get("id", "")),
+		"order": step,
+		"result": result,
+		"title": title,
+		"elapsed": 0.0,
+		"node": box
+	})
+
+func _layout_side_notices() -> void:
+	var base_x := 1104.0 if not links.is_empty() else 1229.0
+	var base_y := 178.0
+	for i in side_notices.size():
+		var notice: Dictionary = side_notices[i]
+		var node: Control = notice.get("node")
+		if not is_instance_valid(node):
+			continue
+		var t := clampf(float(notice.get("elapsed", 0.0)) / SIDE_DURATION, 0.0, 1.0)
+		var slide := 1.0 - smoothstep(0.0, 0.16, t)
+		var alpha := smoothstep(0.0, 0.14, t) * (1.0 - smoothstep(0.78, 1.0, t))
+		node.position = Vector2(base_x + slide * 20.0, base_y + i * 100.0)
+		node.modulate.a = alpha
+
 func _update() -> void:
-	visible = not links.is_empty() or not pending.is_empty()
-	set_process(not pending.is_empty())
-	if fast_forward:
-		fast_forward.visible = not pending.is_empty() and not _online
+	if pending:
+		var front: Dictionary = pending.front()
+		var result := str(front.get("result", ""))
+		if result in ["negated", "fizzled"]:
+			var key := str(front.get("id", "%d_%d" % [ordinal, int(front.get("order", 0))]))
+			if not _shown_side_ids.has(key):
+				_shown_side_ids[key] = true
+				_spawn_side_notice(front)
+	visible = not links.is_empty() or not pending.is_empty() or not side_notices.is_empty()
+	set_process(not pending.is_empty() or not side_notices.is_empty())
 	art = null
 	if pending:
 		var card: Dictionary = pending.front().get("card",{})
 		if not card.is_empty() and not card.get("faceDown",false):
 			art = UI.face(card)
+	_layout_side_notices()
 	queue_redraw()
 
 func _process(delta: float) -> void:
-	if not pending:
-		return
-	elapsed += delta
-	if elapsed>=DURATION:
-		elapsed = 0
-		pending.pop_front()
-		ordinal += 1
+	var changed := false
+	for i in range(side_notices.size() - 1, -1, -1):
+		var notice: Dictionary = side_notices[i]
+		notice.elapsed = float(notice.get("elapsed", 0.0)) + delta
+		if float(notice.elapsed) >= SIDE_DURATION:
+			var node: Control = notice.get("node")
+			if is_instance_valid(node):
+				node.hide()
+				node.queue_free()
+			side_notices.remove_at(i)
+			changed = true
+	if pending:
+		elapsed += delta
+		if elapsed>=DURATION:
+			elapsed = 0
+			pending.pop_front()
+			ordinal += 1
+			changed = true
+	if changed:
 		_update()
-	queue_redraw()
+	else:
+		_layout_side_notices()
 
 func _draw() -> void:
-	if pending.is_empty():
-		return
-	var item: Dictionary = pending.front()
-	var card: Dictionary = item.get("card",{})
-	var status: Array = STATUS.get(item.get("result"),STATUS.pending)
-	var t := elapsed/DURATION
-	var a := smoothstep(0,.14,t)*(1.0-smoothstep(.76,1,t))
-	var near := int(item.get("owner",0)) == 0
-	var accent: Color = status[1]
-	var origin := Vector2(800+(1-a)*75*(1 if near else -1),414)
-	var angle := .07*(1.0-a)
-	draw_set_transform(origin,angle if near else -angle)
-	var plate := PackedVector2Array([Vector2(-299,0),Vector2(-250,-54),Vector2(250,-54),Vector2(299,0),Vector2(250,54),Vector2(-250,54)])
-	draw_colored_polygon(plate,Color("101525",a*.97))
-	plate.append(plate[0])
-	draw_polyline(plate,Color(accent,a),2.2,true)
-	var title := "对抗效果" if card.get("faceDown",false) else str(card.get("name","对抗效果"))
-	if art:
-		draw_texture_rect(art,Rect2(-228,-71,102,142),false,Color(Color.WHITE,a))
-	var step := int(item.get("order",0))
-	if step<=0:
-		step = total-ordinal+1
-	draw_string(UI.bold,Vector2(-112,-11),"对抗链  %02d     %s" % [step,status[0]],HORIZONTAL_ALIGNMENT_LEFT,355,24,Color(accent,a))
-	draw_string(UI.bold,Vector2(-112,28),title,HORIZONTAL_ALIGNMENT_LEFT,355,25 if title.length()<15 else 18,Color(UI.ICE,a))
-	draw_line(Vector2(-111,42),Vector2(-111+332*t,42),Color(accent,a),2,true)
+	pass

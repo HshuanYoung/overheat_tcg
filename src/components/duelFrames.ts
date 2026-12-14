@@ -132,7 +132,7 @@ function card(ctx:Ctx,img:HTMLImageElement,box:Point,rotation=0,flip=1,border?:P
   ctx.restore();
 }
 
-function caption(ctx:Ctx,name:string,rank:string,x:number,y:number,width:number,size:number,tone:string) {
+function caption(ctx:Ctx,name:string,rank:string,x:number,y:number,width:number,size:number,tone:string,onFilm=false) {
   ctx.save();
   ctx.translate(x,y);
   const h=size*1.08;
@@ -151,6 +151,12 @@ function caption(ctx:Ctx,name:string,rank:string,x:number,y:number,width:number,
   ctx.textBaseline='middle';
   ctx.fillStyle=tone;
   ctx.font='900 '+Math.round(size*.65)+'px Georgia, serif';
+  if(onFilm) {
+    ctx.strokeStyle='#060818';
+    ctx.lineWidth=Math.max(2,size*.12);
+    ctx.lineJoin='round';
+    ctx.strokeText(rank,0,-h+1);
+  }
   ctx.fillText(rank,0,-h+1);
   ctx.fillStyle='#fffbed';
   ctx.font='800 '+Math.round(size)+'px "Microsoft YaHei", "Noto Sans SC", sans-serif';
@@ -235,7 +241,7 @@ function play(ctx:Ctx,w:number,h:number,e:CinemaEvent,img:HTMLImageElement,pair:
     const labelY=Math.min(h-size*1.45,stage.y+stage.h*.5+size*1.72);
     const movieY=Math.min(h-size*1.9,movieBottom+size*1.8);
     caption(ctx,e.card.name,rank,w*.5,lerp(labelY,movieY,mix),
-      Math.min(w*.96,Math.max(width*1.76,size*13)),size,tone);
+      Math.min(w*.96,Math.max(width*1.76,size*13)),size,tone,mix>0);
     ctx.restore();
   }
 }

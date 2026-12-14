@@ -69,7 +69,9 @@ export class DuelMovie {
     if (!v.videoWidth || !v.videoHeight || v.paused || v.seeking) return;
     // Never flash a newly loaded clip on screen during the exit fade.
     if (this.shownAt === undefined && remainingMs < 340) return;
-    this.shownAt ??= offset < 34 ? 0 : offset;
+    // Include the first drawable frame in a late fade, even if uploading
+    // that first texture takes more than a display refresh.
+    this.shownAt ??= Math.max(0, offset - 1000 / 60);
     return { video: v, fadeInMs: offset - this.shownAt, remainingMs };
   }
 }

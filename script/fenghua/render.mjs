@@ -40,7 +40,12 @@ if (stills<0) {
       '-frames:v','72','-pix_fmt','yuv420p','-an','-vf','scale=1280:720:flags=lanczos:in_range=full:out_range=tv',...args,path],
       {stdio:'inherit',windowsHide:true});
     if (ret.status!==0) throw ret.error || Error('Failed encoding '+path);
+    // Duration alone cannot detect damaged interframes. Decode every frame.
+    const check=spawnSync(encoder,['-v','error','-xerror','-i',path,'-f','null','-'],
+      {stdio:'inherit',windowsHide:true});
+    if (check.status!==0) throw check.error || Error('Failed decoding '+path);
   };
-  encode('public/sfx/104010124.mp4',['-c:v','libx264','-crf','16','-g','12','-preset','slow','-movflags','+faststart']);
-  encode('public/sfx/104010124.ogv',['-c:v','libtheora','-q:v','8','-g','12']);
+  encode('public/sfx/104010124.mp4',['-c:v','libx264','-crf','19','-g','12','-preset','slow','-movflags','+faststart']);
+  // The Godot Theora decoder needs a clean start, including on a replay.
+  encode('public/sfx/104010124.ogv',['-c:v','libtheora','-q:v','7','-g','1']);
 }

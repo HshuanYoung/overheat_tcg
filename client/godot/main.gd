@@ -70,7 +70,7 @@ func _ready() -> void:
 	full.battle.connect(_present)
 	full.problem.connect(panels.problem)
 	$Arena.set_lobby(false)
-	front.login()
+	front.login(false, "", true)
 	front.check_registration.call_deferred()
 
 func _logout(message: String) -> void:

@@ -44,6 +44,12 @@ var resume_id := ""
 var expanded := ""
 var account_panel: Control
 var _home_menu: Control
+var _login_bg: TextureRect
+var _login_veil: Panel
+var _login_frame: Panel
+var _login_target_y := 0.0
+var _brand: Control
+var _intro_tween: Tween
 
 static func icon(parent: Control, key: String, box: Rect2, tint := Color.WHITE) -> TextureRect:
 	if not _icons.has(key):
@@ -75,36 +81,64 @@ func setup(session: Node) -> void:
 	size = UI.SCREEN.size
 	mouse_filter = Control.MOUSE_FILTER_STOP
 
+func _stop_intro() -> void:
+	if is_instance_valid(_intro_tween):
+		_intro_tween.kill()
+	_intro_tween = null
+
 func _scene(image: String) -> void:
+	_stop_intro()
 	UI.clear(self)
 	account_panel = null
 	_home_menu = null
 	panel = null
+	_login_bg = null
+	_login_veil = null
+	_login_frame = null
+	_brand = null
 	show()
 	UI.panel(self, UI.SCREEN, Color("08080d"), Color.TRANSPARENT, 0)
-	var home := image != "login" and not active
-	var bg := UI.picture(self,load("res://art/site/"+image+".jpg"),Rect2(358,0,1242,900) if home else UI.SCREEN)
-	bg.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
-	if home:
-		bg.modulate = Color("d7d1d9")
-	elif active:
-		bg.modulate = Color("ffffff3f")
-	var gradient := GradientTexture2D.new()
-	gradient.gradient = Gradient.new()
-	gradient.gradient.colors = PackedColorArray([Color("08080d"),Color("08080d"),Color("0f0c16a4"),Color("0c091218")])
-	gradient.gradient.offsets = PackedFloat32Array([0.0,0.23,0.44,0.76])
-	UI.picture(self,gradient,UI.SCREEN).stretch_mode = TextureRect.STRETCH_SCALE
-	var vignette := GradientTexture2D.new()
-	vignette.fill_to = Vector2.DOWN
-	vignette.gradient = Gradient.new()
-	vignette.gradient.colors = PackedColorArray([Color("07070dbc"), Color("07070d00"), Color("07070d00"), Color("07070ddc")])
-	vignette.gradient.offsets = PackedFloat32Array([0.0,0.27,0.72,1.0])
-	UI.picture(self,vignette,UI.SCREEN).stretch_mode = TextureRect.STRETCH_SCALE
+	if image == "login":
+		var bg_clip := Control.new()
+		bg_clip.clip_contents = true
+		bg_clip.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		UI.place(self, bg_clip, UI.SCREEN)
+		_login_bg = UI.picture(bg_clip, load("res://art/site/" + image + ".jpg"), UI.SCREEN)
+		_login_bg.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+		_login_bg.pivot_offset = Vector2(900.0, 260.0)
+		var vignette := GradientTexture2D.new()
+		vignette.fill_to = Vector2.DOWN
+		vignette.gradient = Gradient.new()
+		vignette.gradient.colors = PackedColorArray([Color("07070d66"), Color("07070d14"), Color("07070d18"), Color("07070dc4")])
+		vignette.gradient.offsets = PackedFloat32Array([0.0, 0.25, 0.72, 1.0])
+		UI.picture(self, vignette, UI.SCREEN).stretch_mode = TextureRect.STRETCH_SCALE
+		_login_veil = UI.panel(self, UI.SCREEN, Color("06091268"), Color.TRANSPARENT, 0)
+		_login_veil.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	else:
+		var home := image != "login" and not active
+		var bg := UI.picture(self,load("res://art/site/"+image+".jpg"),Rect2(358,0,1242,900) if home else UI.SCREEN)
+		bg.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+		if home:
+			bg.modulate = Color("d7d1d9")
+		elif active:
+			bg.modulate = Color("ffffff3f")
+		var gradient := GradientTexture2D.new()
+		gradient.gradient = Gradient.new()
+		gradient.gradient.colors = PackedColorArray([Color("08080d"),Color("08080d"),Color("0f0c16a4"),Color("0c091218")])
+		gradient.gradient.offsets = PackedFloat32Array([0.0,0.23,0.44,0.76])
+		UI.picture(self,gradient,UI.SCREEN).stretch_mode = TextureRect.STRETCH_SCALE
+		var vignette := GradientTexture2D.new()
+		vignette.fill_to = Vector2.DOWN
+		vignette.gradient = Gradient.new()
+		vignette.gradient.colors = PackedColorArray([Color("07070dbc"), Color("07070d00"), Color("07070d00"), Color("07070ddc")])
+		vignette.gradient.offsets = PackedFloat32Array([0.0,0.27,0.72,1.0])
+		UI.picture(self,vignette,UI.SCREEN).stretch_mode = TextureRect.STRETCH_SCALE
 	if not active:
+		_brand = UI.layer(self)
 		for i in 3:
-			var slash := UI.panel(self,Rect2(77+i*14,44,9,33),RED,Color.TRANSPARENT,0)
+			var slash := UI.panel(_brand,Rect2(77+i*14,44,9,33),RED,Color.TRANSPARENT,0)
 			slash.rotation = .33
-		var logo := UI.text(self,"OVERHEAT",Rect2(128,21,410,74),44,Color.WHITE,true)
+		var logo := UI.text(_brand,"OVERHEAT",Rect2(128,21,410,74),44,Color.WHITE,true)
 		logo.add_theme_font_override("font",UI.crest)
 	notice = UI.text(self,"",Rect2(290,839,1020,60),22,UI.GOLD,true,true)
 	notice.add_theme_color_override("font_shadow_color",Color.BLACK)
@@ -124,7 +158,7 @@ static func field(parent: Control, rect: Rect2, hint: String, secret := false) -
 		edit.add_theme_stylebox_override(key,style)
 	return edit
 
-func login(create := false, message := "") -> void:
+func login(create := false, message := "", intro := false) -> void:
 	busy = false
 	active = ""
 	expanded = ""
@@ -133,25 +167,106 @@ func login(create := false, message := "") -> void:
 	registering = create
 	fields.clear()
 	_scene("login")
-	var frame := UI.panel(self,Rect2(98,151 if create else 215,523,612 if create else 489),Color("0b101aef"),Color("434551"))
-	UI.panel(frame,Rect2(0,0,115,5),RED,Color.TRANSPARENT,0)
-	UI.text(frame,"注册账号" if create else "账号登录",Rect2(45,27,425,72),38,UI.ICE,true)
-	fields.username = field(frame,Rect2(45,118,433,61),"用户名" if create else "用户名或邮箱")
-	fields.password = field(frame,Rect2(45,197,433,61),"密码",true)
+	var frame_w := 524.0
+	var frame_h := 612.0 if create else 489.0
+	var frame_x := roundf((UI.SCREEN.size.x - frame_w) * 0.5)
+	var frame_y := roundf((UI.SCREEN.size.y - frame_h) * 0.5)
+	var frame := UI.panel(self, Rect2(frame_x, frame_y, frame_w, frame_h), Color("0b101af0"), Color("56647a99"), 16)
+	frame.name = "LoginFrame"
+	_login_frame = frame
+	_login_target_y = frame_y
+	UI.panel(frame, Rect2(roundf((frame_w - 132.0) * 0.5), 0, 132, 4), RED, Color.TRANSPARENT, 2)
+	UI.text(frame, "注册账号" if create else "账号登录", Rect2(45, 26, frame_w - 90.0, 72), 38, UI.ICE, true, true)
+	fields.username = field(frame, Rect2(45, 118, 434, 61), "用户名" if create else "用户名或邮箱")
+	fields.password = field(frame, Rect2(45, 197, 434, 61), "密码", true)
 	var offset := 0
 	if create:
-		fields.email = field(frame,Rect2(45,276,433,61),"邮箱")
-		fields.verificationCode = field(frame,Rect2(45,355,232,61),"验证码")
-		UI.button(frame,"发送验证码",Rect2(288,355,190,61),_auth.bind(true),Color.TRANSPARENT,21)
+		fields.email = field(frame, Rect2(45, 276, 434, 61), "邮箱")
+		fields.verificationCode = field(frame, Rect2(45, 355, 232, 61), "验证码")
+		UI.button(frame, "发送验证码", Rect2(289, 355, 190, 61), _auth.bind(true), Color.TRANSPARENT, 21)
 		offset = 152
 	var last: LineEdit = fields.verificationCode if create else fields.password
 	last.text_submitted.connect(func(_s): _auth(false))
-	UI.button(frame,"注册并登录" if create else "登   录",Rect2(45,291+offset,433,65),_auth.bind(false),UI.GOLD,26)
-	switch_button=UI.button(frame,"返回登录" if create else "注册新账号",Rect2(45,374+offset,433,57),_switch)
+	UI.button(frame, "注册并登录" if create else "登   录", Rect2(45, 291 + offset, 434, 65), _auth.bind(false), UI.GOLD, 26)
+	switch_button = UI.button(frame, "返回登录" if create else "注册新账号", Rect2(45, 374 + offset, 434, 57), _switch)
 	if not create and not registration_enabled:
-		switch_button.text="邮箱注册暂未开放"
-		switch_button.disabled=true
-	notice = UI.text(self,message,Rect2(72,767,614,61),21,UI.RED,false,true)
+		switch_button.text = "邮箱注册暂未开放"
+		switch_button.disabled = true
+	notice.position = Vector2(460, frame_y + frame_h + 18)
+	notice.size = Vector2(680, 56)
+	notice.text = message
+	notice.add_theme_color_override("font_color", UI.RED)
+	notice.add_theme_font_size_override("font_size", 21)
+	notice.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_animate_login(intro)
+
+func _animate_login(intro: bool) -> void:
+	_stop_intro()
+	_login_frame.pivot_offset = _login_frame.size * 0.5
+	if intro:
+		_login_bg.scale = Vector2(1.48, 1.48)
+		_login_bg.modulate = Color(0.08, 0.10, 0.14, 1.0)
+		_login_veil.modulate.a = 0.0
+		if _brand:
+			_brand.modulate.a = 0.0
+		_login_frame.visible = false
+		_login_frame.scale = Vector2(0.90, 0.90)
+		_login_frame.position.y = _login_target_y + 34.0
+		_login_frame.modulate.a = 0.0
+		notice.modulate.a = 0.0
+		_intro_tween = create_tween().set_parallel(true)
+		_intro_tween.tween_property(_login_bg, "modulate", Color.WHITE, 0.35).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+		_intro_tween.tween_property(_login_bg, "scale", Vector2.ONE, 1.40).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+		_intro_tween.tween_callback(func():
+			if is_instance_valid(_login_frame):
+				_login_frame.visible = true
+		).set_delay(0.86)
+		_intro_tween.tween_property(_login_veil, "modulate:a", 1.0, 0.44).set_delay(0.86).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+		if _brand:
+			_intro_tween.tween_property(_brand, "modulate:a", 1.0, 0.44).set_delay(0.86).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+		_intro_tween.tween_property(_login_frame, "modulate:a", 1.0, 0.42).set_delay(0.86).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+		_intro_tween.tween_property(_login_frame, "scale", Vector2.ONE, 0.46).set_delay(0.86).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+		_intro_tween.tween_property(_login_frame, "position:y", _login_target_y, 0.44).set_delay(0.86).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+		_intro_tween.tween_property(notice, "modulate:a", 1.0, 0.40).set_delay(0.92).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+		return
+	_login_bg.scale = Vector2.ONE
+	_login_bg.modulate = Color.WHITE
+	_login_veil.modulate.a = 1.0
+	if _brand:
+		_brand.modulate.a = 1.0
+	notice.modulate.a = 1.0
+	_login_frame.visible = true
+	_login_frame.scale = Vector2(0.96, 0.96)
+	_login_frame.position.y = _login_target_y + 12.0
+	_login_frame.modulate.a = 0.0
+	_intro_tween = create_tween().set_parallel(true)
+	_intro_tween.tween_property(_login_frame, "modulate:a", 1.0, 0.18).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	_intro_tween.tween_property(_login_frame, "scale", Vector2.ONE, 0.20).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	_intro_tween.tween_property(_login_frame, "position:y", _login_target_y, 0.18).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+
+func finish_login_intro() -> void:
+	_stop_intro()
+	if is_instance_valid(_login_bg):
+		_login_bg.scale = Vector2.ONE
+		_login_bg.modulate = Color.WHITE
+	if is_instance_valid(_login_veil):
+		_login_veil.modulate.a = 1.0
+	if is_instance_valid(_brand):
+		_brand.modulate.a = 1.0
+	if is_instance_valid(_login_frame):
+		_login_frame.visible = true
+		_login_frame.scale = Vector2.ONE
+		_login_frame.position.y = _login_target_y
+		_login_frame.modulate.a = 1.0
+	if is_instance_valid(notice):
+		notice.modulate.a = 1.0
+
+func _gui_input(event: InputEvent) -> void:
+	if not is_instance_valid(_login_frame) or _login_frame.visible:
+		return
+	if (event is InputEventMouseButton and event.pressed) or (event is InputEventScreenTouch and event.pressed):
+		finish_login_intro()
+		accept_event()
 
 func _switch() -> void:
 	if not busy and (registering or registration_enabled):

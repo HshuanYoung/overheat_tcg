@@ -2,6 +2,8 @@
 // node --import tsx script/test-web-cinema.mts  (Playwright Core via P7_PLAYWRIGHT or build/p5/ui-test)
 // Add --quick --fenghua for a recorded play and recovery checks. Add --missing-video to exercise fallback.
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import express from 'express';
 import { mkdir, writeFile, readFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
@@ -25,7 +27,6 @@ const missingVideo = process.argv.includes('--missing-video');
 const folder = path.resolve(fenghua ? 'build/p9/fenghua-web'+(missingVideo?'-fallback':'') :
   process.argv.includes('--single')?'build/p8/single':p8?'build/p8/cinema/web':'build/p7/web');
 await mkdir(folder,{recursive:true});
-const origin = 'http://127.0.0.1:33483';
 const result = await build({
   configFile:false,envFile:false,publicDir:false,logLevel:'error',
   plugins:[react(),tailwind(),{
@@ -102,7 +103,16 @@ for(const sound of ['play','flip','hurt','land','attack','defend','shatter','dis
   const data=await readFile('public/sfx/'+sound+'.wav');
   samples[data.length+'-'+data.readUInt32LE(2456)]=sound;
 }
+// Let Chrome request byte ranges directly, isolating movie startup from
+// the cost of sending the entire file through the automation channel.
+const clips=express();
+clips.get('/sfx/104010124.mp4',(_req,res)=>res.sendFile(path.resolve('public/sfx/104010124.mp4')));
+const listener=clips.listen(0,'127.0.0.1');
 try {
+  await once(listener,'listening');
+  const address=listener.address();
+  assert(address && typeof address==='object');
+  const origin='http://127.0.0.1:'+address.port;
   const page=await browser.newPage({viewport:{width:1440,height:810},locale:'zh-CN'});
   // Observe the buffers actually decoded and started. Tap the post-limiter
   // graph, preserving its existing connection to the browser output.
@@ -207,14 +217,8 @@ try {
     if(key==='/sfx/ohr.wav')errors.push('obsolete OHR sound requested');
     if(key==='/sfx/104010124.mp4'){
       videoRequests++;
-      const file=process.env.FENGHUA_TEST_VIDEO || 'public'+key;
-      if(missingVideo || !existsSync(file))return route.fulfill({status:404,body:''});
-      const bytes=await readFile(file);
-      const range=/^bytes=(\d+)-(\d*)$/.exec(route.request().headers().range || '');
-      if(!range)return route.fulfill({contentType:'video/mp4',body:bytes});
-      const first=Number(range[1]),last=Math.min(Number(range[2] || bytes.length-1),bytes.length-1);
-      return route.fulfill({status:206,contentType:'video/mp4',body:bytes.subarray(first,last+1),
-        headers:{'Accept-Ranges':'bytes','Content-Range':`bytes ${first}-${last}/${bytes.length}`}});
+      if(missingVideo)return route.fulfill({status:404,body:''});
+      return route.continue();
     }
     if(key.startsWith('/pics/ohr/') || key.endsWith('.webp')){
       artRequests.push(key);
@@ -261,11 +265,31 @@ try {
   if(simulateMissingWebp)assert.deepEqual(new Set(artRequests.filter(url=>url.endsWith('.png'))),
     new Set(OHR_RELEASES.map(r=>'/pics/ohr/'+r.fileName)));
   else assert(!artRequests.some(url=>url.endsWith('.png')));
+  if(fenghua && !missingVideo) {
+    // Exercise an immediate cold play first, without the recorder or any
+    // scheduling lead. A delayed download must consume no extra battle time.
+    assert.equal(videoRequests,0);
+    const cold=event('play','104010124:OHR',3000,{holdMs:2400,to:point('center')});
+    const start=await page.evaluate(()=>performance.now());
+    await frame(cold);
+    await page.waitForFunction(()=>!document.querySelector('[data-cinema-locked=true]'));
+    const capture=await page.evaluate(()=>{
+      const w=window as any;
+      const result={draws:w.movies,time:performance.now(),paused:w.lastMovie?.paused};
+      w.movies=[];w.movieStarts=[];w.notes=[];w.playNames.clear();w.portraits=[];
+      return result;
+    });
+    assert(capture.time-start>=2950 && capture.time-start<3370,'cold clip must follow the 3 s play clock');
+    assert(capture.paused && capture.draws.some((f:any)=>f.alpha===1));
+    assert(capture.draws.every((f:any)=>Math.abs(f.time*1000-(f.at-start-300))<180));
+    console.log('PASS cold play, first video draw at',Math.round(capture.draws[0].at-start),'ms, lock',Math.round(capture.time-start),'ms');
+  }
   if(process.argv.includes('--preview') || fenghua) {
     // One public card moving from hand through the named play to the board.
     // A duplicate packet arrives during the hold. The actual field tile must
     // remain hidden until the 800 ms landing finishes.
     await page.waitForFunction(()=>(window as any).decoded.size===8);
+    if(fenghua)await page.setViewportSize({width:1280,height:720});
     const source=structuredClone(setup);
     source.players.player.hand[1]={cardRef:fenghua?'104010124:OHR':'102050090:OHR'};
     const state=createSandboxGameState({sandbox:source,playerUid:'731',opponentUid:'954',
@@ -278,21 +302,23 @@ try {
     const slot=page.locator('[data-animation-anchor="player:731:unit:3"][data-animation-card-id="'+card.gamecardId+'"]');
     originTime+=10000;
     start.cinema={events:[],now:originTime,until:0};
+    const previousRequests=videoRequests;
     await page.evaluate((v:any)=>(window as any).publish(v),start);
     await page.waitForTimeout(600);
-    assert.equal(videoRequests,0,'no unrevealed hand can trigger video preloading');
+    assert.equal(videoRequests,previousRequests,'no unrevealed hand can trigger video preloading');
     const capture=await startCapture(page,fenghua?'fenghua.webm':'single.webm');
     originTime+=1000;
-    const play=event('play',card.uniqueId,3000,{holdMs:2400,from:point('hand',0,1),to:point('center'),startAt:originTime+400});
-    const enter=event('enter',card.uniqueId,800,{from:point('center'),to:unit(0,3),startAt:originTime+3400});
-    end.cinema={events:[play,enter],now:originTime,until:originTime+4200};
+    const lead=400;
+    const play=event('play',card.uniqueId,3000,{holdMs:2400,from:point('hand',0,1),to:point('center'),startAt:originTime+lead});
+    const enter=event('enter',card.uniqueId,800,{from:point('center'),to:unit(0,3),startAt:play.startAt!+play.ms});
+    end.cinema={events:[play,enter],now:originTime,until:enter.startAt!+enter.ms};
     end.phaseTimerStart=end.cinema.until;
-    const playAt=await page.evaluate((v:any)=>{
-      const at=performance.now();(window as any).publish(v);return at+400;
+    const playAt=lead+await page.evaluate((v:any)=>{
+      const at=performance.now();(window as any).publish(v);return at;
     },end);
     await page.waitForSelector('canvas[data-kind="play"]');
     await page.waitForTimeout(800);
-    end.cinema.now+=1200;
+    end.cinema.now+=lead+800;
     await page.evaluate((v:any)=>(window as any).publish(v),end);
     await snap('single-name');
     assert.equal(await slot.isVisible(),false);
@@ -766,7 +792,10 @@ try {
     if(!simulateMissingWebp)assert(!artRequests.some(url=>url.endsWith('.png')));
     assert.deepEqual(errors,[]);
   }
-} finally { await browser.close(); }
+} finally {
+  listener.close();
+  await browser.close();
+}
 
 /** Capture just this isolated browser page, including its real Web Audio
  * mix. No system audio, microphone, desktop access or remote endpoints. */

@@ -1,4 +1,4 @@
-import { getAuthUser } from '../socket';
+import { getAuthToken, getAuthUser } from '../socket';
 import React, { useState, useEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Swords, Bot, ShoppingBag, Library, Play, Users, Layout, CreditCard, Image as ImageIcon, Plus, GalleryHorizontalEnd, Wrench } from 'lucide-react';
@@ -6,26 +6,55 @@ import { motion, AnimatePresence } from 'motion/react';
 import { RAY_CARDS } from '../data/customization';
 import { readJsonResponse } from '../lib/http';
 
+const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || '';
+const GAME_TYPES: Record<string, string> = {
+  match: '匹配对战', friend: '好友约战', practice: '人机对战', sandbox: '沙盒模式', bugCup: '赛事对战',
+};
+
 export const Home: React.FC = () => {
   const [favoriteCard, setFavoriteCard] = useState<any>(null);
-  const [loading, setLoading] = useState(true);
+  const [current, setCurrent] = useState<{ gameId: string; mode?: string } | null>(null);
   const [showBattleMenu, setShowBattleMenu] = useState(false);
   const [showPracticeMenu, setShowPracticeMenu] = useState(false);
   const [showCollectionMenu, setShowCollectionMenu] = useState(false);
   const navigate = useNavigate();
-  const user = getAuthUser();
+  const uid = getAuthUser()?.uid;
+
+  useEffect(() => {
+    let request: AbortController | undefined;
+    const refresh = async () => {
+      const token = getAuthToken();
+      if (!uid || !token || document.hidden) return;
+      request?.abort();
+      const controller = new AbortController();
+      request = controller;
+      try {
+        const res = await fetch(`${BACKEND_URL}/api/games/current`, {
+          headers: { Authorization: `Bearer ${token}` }, cache: 'no-store', signal: controller.signal
+        });
+        const game = res.ok ? await readJsonResponse(res) : null;
+        if (!controller.signal.aborted) setCurrent(game?.gameId ? game : null);
+      } catch {
+        // A failed refresh must not remove a known rejoin link.
+      }
+    };
+    void refresh();
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      request?.abort();
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [uid]);
 
   useEffect(() => {
     const loadProfile = async () => {
-      if (!user) {
+      if (!uid) {
         setFavoriteCard(RAY_CARDS[0]);
-        setLoading(false);
         return;
       }
       try {
-        const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || '';
         const res = await fetch(`${BACKEND_URL}/api/user/profile`, {
-          headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
+          headers: { Authorization: `Bearer ${getAuthToken()}` }
         });
         const data = await readJsonResponse(res);
         if (data?.favoriteCardId) {
@@ -37,12 +66,10 @@ export const Home: React.FC = () => {
       } catch (e) {
         console.error(e);
         setFavoriteCard(RAY_CARDS[0]);
-      } finally {
-        setLoading(false);
       }
     };
     loadProfile();
-  }, [user]);
+  }, [uid]);
 
   return (
     <div className="relative h-screen w-full overflow-hidden bg-black flex items-center">
@@ -58,7 +85,17 @@ export const Home: React.FC = () => {
 
       <div className="absolute inset-0 bg-gradient-to-r from-black via-black/70 to-black/40 z-10" />
 
-      <div className="relative z-20 px-6 md:pl-16 flex flex-col gap-6 w-full max-w-2xl">
+      <div className="relative z-20 px-6 md:pl-16 flex flex-col gap-6 w-full max-w-2xl max-h-screen overflow-y-auto py-20">
+        {current && (
+          <Link
+            to={`/battle/${encodeURIComponent(current.gameId)}`}
+            className="flex shrink-0 items-center gap-4 rounded-r-full border-l-4 border-amber-400 bg-amber-950/70 hover:bg-amber-900/80 px-6 py-3 w-full max-w-[420px] transition-colors"
+          >
+            <Play className="w-6 h-6 text-amber-300" />
+            <span className="text-xl font-black italic">继续对局</span>
+            <span className="ml-auto text-sm text-amber-200">{GAME_TYPES[current.mode || ''] || '进行中'}</span>
+          </Link>
+        )}
         <div>
           <motion.div
             whileHover={{ x: 16, scale: 1.01 }}
@@ -171,7 +208,7 @@ export const Home: React.FC = () => {
         <MenuButton title="套牌广场" icon={<GalleryHorizontalEnd className="w-6 h-6" />} description="发布、预览全服卡组" to="/deck-square" />
       </div>
 
-      <div className="absolute bottom-12 right-6 md:right-12 z-20 text-right">
+      <div className="absolute bottom-12 right-6 md:right-12 z-20 text-right pointer-events-none hidden md:block">
         <p className="text-zinc-500 text-[10px] md:text-xs italic tracking-widest mb-2">“在神蚀的创痕中，寻找最后的希望。”</p>
       </div>
     </div>

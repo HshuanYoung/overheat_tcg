@@ -7,7 +7,7 @@ import { cn, getCardColorHanzi, getCardImageUrl, getGainedCardColors } from '../
 import { KeywordBadges } from './KeywordBadges';
 import { DEFAULT_CARD_BACK_URL } from '../data/customization';
 import { getCardSkinUrl } from '../data/cardSkins';
-import { useCardSkinSettings } from '../hooks/useCardSkinSettings';
+import { portraitUrl } from './duelArt';
 
 interface CardProps {
   card?: CardType;
@@ -68,10 +68,8 @@ const CardComponentImpl: React.FC<CardProps> = ({
   cardBackUrl,
   isHighlighted,
   hideKeywords = false,
-  effectiveAcValue,
-  ignoreSkin = false
+  effectiveAcValue
 }) => {
-  const { isCardSkinEnabled } = useCardSkinSettings();
 
   if (isBack || !card) {
     const backExhausted = !!isExhausted;
@@ -102,9 +100,8 @@ const CardComponentImpl: React.FC<CardProps> = ({
   const displayedAcValue = effectiveAcValue ?? card.acValue;
   const isNegativeCost = displayedAcValue < 0;
   const fullImageUrl = card.fullImageUrl || getCardImageUrl(card.id, card.rarity, false, card.availableRarities);
-  const shouldUseSkin = !ignoreSkin && (card.skinEnabled === true || (card.skinEnabled === undefined && isCardSkinEnabled(card)));
-  const skinUrl = shouldUseSkin ? getCardSkinUrl(card) : undefined;
-  const imageUrl = skinUrl || card.imageUrl || fullImageUrl;
+  const skinUrl = getCardSkinUrl(card);
+  const imageUrl = skinUrl ? portraitUrl(card.id) : card.imageUrl || fullImageUrl;
   const exhausted = isExhausted ?? !!card.isExhausted;
   const showStats = displayMode !== 'erosion_item' && displayMode !== 'none';
   const showAC = showStats && (displayMode === 'hand' || displayMode === 'deck' || displayMode === 'erosion_item');
@@ -134,7 +131,7 @@ const CardComponentImpl: React.FC<CardProps> = ({
           ? statusBorder === 'red'
             ? 'border-2 border-red-500 shadow-[0_0_20px_rgba(239,68,68,0.6)]'
             : 'border-2 border-blue-500 shadow-[0_0_20px_rgba(59,130,246,0.6)]'
-          : `${getRarityClass(card.rarity)} border-2`,
+          : skinUrl ? 'shadow-[0_0_14px_rgba(103,232,249,0.35)]' : `${getRarityClass(card.rarity)} border-2`,
         isHighlighted && '!border-yellow-400 !border-2 shadow-[0_0_20px_rgba(250,204,21,1)] z-50 scale-105',
         exhausted && 'opacity-85 saturate-75 shadow-[inset_0_0_0_2px_rgba(251,191,36,0.35)]',
         className
@@ -151,7 +148,8 @@ const CardComponentImpl: React.FC<CardProps> = ({
           referrerPolicy="no-referrer"
           onError={(event) => {
             const img = event.currentTarget;
-            if (img.src !== fullImageUrl) img.src = fullImageUrl;
+            const fallback = skinUrl || fullImageUrl;
+            if (img.getAttribute('src') !== fallback) img.src = fallback;
           }}
         />
         <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-black/40" />

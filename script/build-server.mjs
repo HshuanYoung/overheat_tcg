@@ -2,6 +2,7 @@ import { build } from 'esbuild';
 import { spawnSync } from 'node:child_process';
 import fs from 'fs';
 import path from 'path';
+import { rulesHash } from '../server/ai/rulesHash.mjs';
 
 const generatedDir = path.join('server', 'generated');
 const commit = spawnSync('git', ['rev-parse', '--verify', 'HEAD'], {
@@ -14,7 +15,9 @@ const cardFiles = fs.readdirSync(scriptsDir)
   .sort();
 
 fs.mkdirSync(generatedDir, { recursive: true });
-const placeholder = 'export const bundledCardModules: any[] = [];\n';
+const placeholder = fs.existsSync(manifestPath)
+  ? fs.readFileSync(manifestPath)
+  : 'export const bundledCardModules: any[] = [];\n';
 
 try {
   fs.writeFileSync(
@@ -24,13 +27,14 @@ try {
 
   await build({
     entryPoints: ['server/index.ts'],
-    outfile: 'build/server/index.js',
+    outfile: process.env.OVERHEAT_SERVER_OUTFILE || 'build/server/index.js',
     bundle: true,
     platform: 'node',
     format: 'esm',
     target: ['node22'],
     define: {
       __OVERHEAT_COMMIT__: JSON.stringify(/^[a-f0-9]{40}$/.test(commit || '') ? commit : 'unknown'),
+      __OVERHEAT_AI_RULES__: JSON.stringify(rulesHash()),
     },
     sourcemap: false,
     minify: false,

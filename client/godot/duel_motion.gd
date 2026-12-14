@@ -5,13 +5,13 @@ const UI := preload("res://duel_theme.gd")
 const Piece := preload("res://duel_piece.gd")
 const Eclipse := preload("res://duel_eclipse.gdshader")
 const Signature := preload("res://duel_signature.gd")
-const STAGE := Vector2(722, 326)
+const STAGE := Vector2(800, 414)
 const SUN := Color("ffcf70")
 const MOON := Color("70eeff")
 const PEARL := Color("fff8db")
 const TILE := Vector2(150, 200)
 const SMALL := Vector2(51, 68)
-const FULL := Vector2(222, 316)
+const FULL := Vector2(331, 462)
 
 var change: Dictionary
 var tile: Button
@@ -36,8 +36,6 @@ var extent: Vector2
 var tilt := 0.0
 var weight := 0.0
 var path_time := 0.0
-var caption_width := 0.0
-var caption_size := 29
 
 func start(event: Dictionary, origin: Rect2, destination: Rect2, button: Button,
 		featured: bool, offset: float, printed: Dictionary) -> void:
@@ -50,10 +48,10 @@ func start(event: Dictionary, origin: Rect2, destination: Rect2, button: Button,
 	moving = change.kind in ["move", "shift"]
 	leaving = change.kind == "leave"
 	marked = not moving and change.card.get("godMark", false)
-	hero = marked and featured
+	hero = featured and Signature.can_show_portrait(change.card) and change.kind == "enter"
 	# Briefly lift the outermost departing cards towards the play surface
 	# so their wings, petals and notes clear both sidebars.
-	gate = Vector2(clampf(source.x,455,995),clampf(source.y,243,468)) if leaving else STAGE
+	gate = Vector2(clampf(source.x,350,1230),clampf(source.y,276,558)) if leaving else STAGE
 	delay = offset
 	tint = Piece.TONES.get(change.card.color, UI.ICE)
 	if change.target.zone == "exile":
@@ -79,7 +77,7 @@ func start(event: Dictionary, origin: Rect2, destination: Rect2, button: Button,
 		signature.setup(theme, anchor, leaving, change.card.type == "ITEM")
 		if not hero or leaving:
 			signature.scale = Vector2(.49, .65)
-			signature.scale.x = minf(.49, (1234-anchor.x)/460)
+			signature.scale.x = clampf((1324-anchor.x)/460,.20,.49)
 	var proxy := Piece.new()
 	add_child(proxy)
 	proxy.setup(change.card, Rect2(-TILE*.5, TILE), false, "", false, printed)
@@ -90,11 +88,7 @@ func start(event: Dictionary, origin: Rect2, destination: Rect2, button: Button,
 		if proxy.texture:
 			portrait = UI.picture(self, proxy.texture, Rect2(-FULL*.5, FULL))
 			portrait.pivot_offset = FULL*.5
-			portrait.stretch_mode = TextureRect.STRETCH_SCALE
-		var title := str(change.card.name)
-		while caption_size > 17 and UI.bold.get_string_size(title,HORIZONTAL_ALIGNMENT_LEFT,-1,caption_size).x > 555:
-			caption_size -= 1
-		caption_width = maxf(292, UI.bold.get_string_size(title,HORIZONTAL_ALIGNMENT_LEFT,-1,caption_size).x + 68)
+			portrait.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	_pose()
 
 func _eclipse(theme: Array) -> void:
@@ -187,7 +181,7 @@ func _pose() -> void:
 	proxy.modulate.a = alpha * (1.0-face if portrait else 1.0)
 	if portrait:
 		portrait.position = center - FULL*.5
-		portrait.scale = extent/FULL
+		portrait.scale = Vector2.ONE*minf(extent.x/FULL.x,extent.y/FULL.y)
 		portrait.rotation = tilt
 		portrait.modulate.a = face
 	if backlight:
@@ -255,31 +249,12 @@ func _constellation(t: float) -> void:
 		var point := at + Vector2(side*(234+12*cos(t*TAU)), 0)*scale_factor
 		_star(point, weight*31, Color(PEARL, weight))
 
-func _caption(t: float) -> void:
-	var a := smoothstep(.14,.27,t)*(1-smoothstep(.58,.69,t))
-	if a <= 0.0:
-		return
-	var base := STAGE + Vector2(0, 207 + (1.0-a)*12)
-	var w := caption_width*.5
-	var plate := PackedVector2Array([base+Vector2(-w-22,0),base+Vector2(-w,-35),
-		base+Vector2(w,-35),base+Vector2(w+22,0),base+Vector2(w,35),base+Vector2(-w,35)])
-	draw_colored_polygon(plate, Color("050f21", .94*a))
-	plate.append(plate[0])
-	draw_polyline(plate, Color(SUN, .83*a), 1.6, true)
-	for side in [-1,1]:
-		draw_line(base + Vector2(side*51,-16), base+Vector2(side*(w-18),-16), Color(SUN,.6*a), 1.0)
-		_star(base+Vector2(side*(w+21),0), 15, Color(PEARL,a))
-	draw_string(UI.bold, base+Vector2(-w,-9), "神    蚀", HORIZONTAL_ALIGNMENT_CENTER, w*2, 20, Color(SUN,a))
-	draw_string(UI.bold, base+Vector2(-w,23), str(change.card.name), HORIZONTAL_ALIGNMENT_CENTER, w*2, caption_size, Color(PEARL,a))
-
 func _draw() -> void:
 	if moving or elapsed < delay:
 		return
 	var t := clampf((elapsed-delay)/duration, 0, 1)
 	_ribbon()
 	if hero:
-		if not leaving:
-			_caption(t)
 		_constellation(t)
 	if leaving:
 		_pulse(source, t/.61, 1.0, marked)

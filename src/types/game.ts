@@ -1,4 +1,5 @@
 import { Faction } from '../data/factions';
+import type { CinemaState } from '../lib/duelCinema';
 
 export const GAME_TIMEOUTS = {
   MAIN_PHASE_TOTAL: 300000, // 300 seconds (5 minutes)
@@ -311,7 +312,7 @@ export interface PlayerOngoingEffect {
   category: 'CONTINUOUS' | 'TEMPORARY' | 'WEALTH';
 }
 
-export type Rarity = 'C' | 'U' | 'R' | 'SR' | 'UR' | 'SER' | 'PR';
+export type Rarity = 'C' | 'U' | 'R' | 'SR' | 'UR' | 'SER' | 'PR' | 'OHR';
 
 export interface Card {
   id: string; // Base ID
@@ -392,6 +393,9 @@ export interface Card {
 
 export interface PlayerState {
   uid: string;
+  /** Public summary attached only to a projected web view. */
+  playerStatus?: import('../lib/playerOngoingEffects').PlayerStatus;
+  turnRuleSources?: { turn: number; entries: { key: string; name: string; own: boolean }[] };
   deck: Card[];
   hand: Card[];
   grave: Card[];
@@ -438,6 +442,10 @@ export type StackItemType = 'PLAY' | 'EFFECT' | 'ATTACK' | 'PHASE_END';
 
 export interface StackItem {
   card?: Card;
+  /** Fixed at declaration, before later links resolve or move this source. */
+  linkNumber?: number;
+  /** Only a declared effect from this exact hand instance may reveal it. */
+  handSourceId?: string;
   ownerUid: string;
   type: StackItemType;
   effectIndex?: number;
@@ -563,11 +571,25 @@ export interface PendingShenyi {
 
 export interface GameState {
   gameId: string;
+  cinema?: CinemaState;
   phase: GamePhase;
   currentTurnPlayer: 0 | 1; // 0 for first, 1 for second
   turnCount: number; // Starts at 1
   isCountering: 0 | 1; // 1 if countering
   counterStack: StackItem[]; // LIFO
+  /** Recent card resolutions in playback order. Never retain hidden art or physical instance IDs here. */
+  stackResolutions?: {
+    id: number;
+    order?: number;
+    ownerUid: string;
+    printing?: string;
+    result: 'resolved' | 'negated' | 'fizzled';
+  }[];
+  /** Server only. A popped link can still be waiting on one or more choices. */
+  pendingStackResolution?: {
+    item: StackItem;
+    outcome: NonNullable<GameState['stackResolutions']>[number];
+  };
   currentConfrontationChainId?: string;
   priorityPlayerId?: string; // Player who currently has the option to respond
   isResolvingStack?: boolean; // True when chain is resolving
@@ -584,6 +606,9 @@ export interface GameState {
   mode?: string;
   botDifficulty?: 'simple' | 'hard';
   botDeckProfiles?: Record<string, string>;
+  /** Written by the server at creation. Absence preserves pre-publication games. */
+  aiModelId?: string;
+  aiUsedSkills?: { turn: number; keys: string[] };
   debugMode?: {
     enabled: boolean;
     controllerUid: string;

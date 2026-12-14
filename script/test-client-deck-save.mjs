@@ -17,7 +17,7 @@ const { createClientAuth } = require('../build/p4/auth.cjs');
 assert.ok(!require.cache[require.resolve('mariadb')] && !require.cache[require.resolve('dotenv')]);
 const sql = new DatabaseSync(':memory:');
 sql.exec(`
-  CREATE TABLE users (id TEXT PRIMARY KEY, username TEXT, email TEXT, display_name TEXT, password_hash TEXT);
+  CREATE TABLE users (id TEXT PRIMARY KEY, username TEXT, email TEXT, display_name TEXT, password_hash TEXT, session_version INTEGER DEFAULT 0);
   CREATE TABLE decks (id TEXT PRIMARY KEY, user_id TEXT, name TEXT NOT NULL, cards TEXT NOT NULL,
     created_at INTEGER, updated_at INTEGER, is_favorite INTEGER DEFAULT 0);
   CREATE TABLE user_cards (user_id TEXT, card_id TEXT, rarity TEXT, quantity INTEGER);`);
@@ -25,7 +25,7 @@ const random = () => randomBytes(16).toString('hex');
 const password = random();
 const hash = await bcrypt.hash(password, 4);
 for (const user of ['testerA', 'testerB']) {
-  sql.prepare('INSERT INTO users VALUES (?,?,?,?,?)').run(user, user, '', user, hash);
+  sql.prepare('INSERT INTO users VALUES (?,?,?,?,?,0)').run(user, user, '', user, hash);
 }
 const device = random();
 let time = Date.now();
@@ -99,7 +99,7 @@ const save = (data, session, status) => post('deck/save', data, session, status)
 const starter = ['105110348:C', '105110224:C', '105110226:C', '105120264:U', '105120265:U',
   '205110041:U', '104020067:U', '104010219:C', '104020250:R', '104020251:R', '103090076:C',
   '103090253:U', '103000215:C'].flatMap((id, i) => Array(i === 12 ? 2 : 4).fill(id));
-const entries = [adjusted, '102050085:PR', adjusted, '102050085:U', ...starter.slice(4)]
+const entries = [adjusted, '102050085:PR', '102050090:OHR:adjusted', '102050085:U', ...starter.slice(4)]
   .map((id, i) => i === 1 ? { id, skinEnabled: true } : { id });
 try {
   const a = await login('testerA');
@@ -131,6 +131,7 @@ try {
   const full = (await save(makeFull, a)).deck;
   assert.deepEqual((await save(makeFull, a)).deck, full);
   assert.ok(full.usable && full.code && full.count === 50 && full.missingCount === 49);
+  assert.equal(full.ohrReplacementCount, 1);
   assert.equal(full.index, -1);
   assert.deepEqual(full.cards, entries);
   assert.deepEqual(JSON.parse(row(id).cards), entries);

@@ -29,8 +29,8 @@ export const normalizeDeckCardEntries = (entries: unknown = []): DeckCardEntry[]
 export const getDeckCardIds = (entries: unknown = []): string[] =>
   normalizeDeckCardEntries(entries).map(entry => entry.id);
 
-export const applyDeckEntrySkin = <T extends Card>(card: T, entry?: DeckCardReference | null): T => {
-  const skinEnabled = typeof entry === 'object' && entry?.skinEnabled === true;
+export const applyDeckEntrySkin = <T extends Card>(card: T, _entry?: DeckCardReference | null): T => {
+  const skinEnabled = card.rarity === 'OHR';
   return {
     ...card,
     skinEnabled

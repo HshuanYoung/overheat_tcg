@@ -1,217 +1,184 @@
 import type { Card, CardEffect, GameState, PlayerOngoingEffect, PlayerState, TriggerLocation } from '../types/game';
+import { GameService } from '../services/gameService';
 import { getPlayerWealthSources } from './wealth';
 
-type PlayerEffectScope = NonNullable<CardEffect['playerEffectScope']>;
+// Only public, presentation-safe fields. "own" is relative to the affected seat,
+// not the viewer. A spectator and either client receive the same ordering.
+export interface PlayerStatus {
+  rules: {
+    description: string;
+    temporary: boolean;
+    sources: { name: string; own: boolean; location: string }[];
+  }[];
+  wealth: number;
+  contributions: { name: string; target: string; value: number; location: string }[];
+}
 
-type PlayerEffectDisplayRule = {
-  scope: PlayerEffectScope;
-  description?: string;
+type Scope = NonNullable<CardEffect['playerEffectScope']>;
+
+// Rules change what a player may do or how an action resolves. A stat,
+// keyword, protection or cost granted to cards belongs in their details.
+const scopes: Record<string, Scope> = {
+  '101060059_continuous_ignore_equip_color': 'SELF',
+  '101130203_draw_replacement': 'SELF',
+  '102050259_disable_opponent_activated': 'OPPONENT',
+  '102050432_story_lock': 'OPPONENT',
+  '104010308_deck_to_hand_discard': 'BOTH',
+  '105000406_beast_attacks_cannot_be_defended_by_non_god': 'OPPONENT',
+  '105000408_opponent_field_to_grave_exile_and_mill': 'OPPONENT',
+  '105110160_disable_erosion_requirement_effects': 'BOTH',
+  '301140059_uncounterable_shingi': 'OPPONENT',
+  'continuous_defense_restriction': 'OPPONENT',
+  '303000052_grave_protection': 'SELF',
+  '305000018_replace_damage': 'BOTH'
 };
 
-const DISPLAY_RULES: Record<string, PlayerEffectDisplayRule> = {
-  '101060059_continuous_ignore_equip_color': { scope: 'SELF' },
-  '101130153_first_holy_discount': { scope: 'SELF' },
-  '101130203_draw_replacement': { scope: 'SELF' },
-  '101130204_erosion_boost': { scope: 'SELF' },
-  '101140437_god_limit': { scope: 'SELF' },
-  '101150208_exile_boost': { scope: 'SELF' },
-  '102050091_red_rush': { scope: 'SELF' },
-  '102050259_disable_opponent_activated': { scope: 'OPPONENT' },
-  '102050392_promotion_all_units_attack_units': { scope: 'SELF' },
-  '102050432_god_limit': { scope: 'SELF' },
-  '102050432_story_lock': { scope: 'OPPONENT' },
-  '102060244_power_bonus': { scope: 'SELF' },
-  '102060321_hand_access_discount': { scope: 'SELF' },
-  '103000426_god_limit': { scope: 'SELF' },
-  '103080184_totem_grant': { scope: 'SELF' },
-  '104010308_deck_to_hand_discard': { scope: 'BOTH' },
-  '104010449_fuka_restriction': { scope: 'SELF' },
-  'fuka_restriction': { scope: 'SELF' },
-  '105000406_beast_attacks_cannot_be_defended_by_non_god': { scope: 'OPPONENT' },
-  '105000407_beast_battle_and_target_protection': { scope: 'SELF' },
-  '105000408_opponent_field_to_grave_exile_and_mill': { scope: 'OPPONENT' },
-  '105040457_legend_boost': { scope: 'SELF' },
-  '105110160_disable_erosion_requirement_effects': { scope: 'BOTH' },
-  '105110445_limit': { scope: 'SELF' },
-  '301000072_lone_god_boost': { scope: 'SELF' },
-  '301140059_uncounterable_shingi': { scope: 'OPPONENT' },
-  '302000035_boost': { scope: 'SELF' },
-  'continuous_defense_restriction': { scope: 'OPPONENT' },
-  '302050024_ten_rush': { scope: 'SELF' },
-  '302050065_protect_first_opponent_leave': { scope: 'SELF' },
-  '303000052_grave_protection': { scope: 'SELF' },
-  '303000071_lone_god_protect': { scope: 'SELF' },
-  '303080070_awakened_units_damage': { scope: 'SELF' },
-  '303090021_all_access_plus_two': { scope: 'SELF' },
-  '304010068_sword_immortal_power': { scope: 'SELF' },
-  '305000018_replace_damage': { scope: 'BOTH' },
-  '305000049_non_god_power': { scope: 'SELF' }
-};
+export function activePlayerRule(game: GameState, owner: PlayerState, card: Card, effect: CardEffect): boolean {
+  const loc = card.cardlocation as TriggerLocation;
+  if (!owner || effect.type !== 'CONTINUOUS' || !loc) return false;
+  if (!effect.triggerLocation?.length && loc !== card.type) return false;
+  if (!GameService.checkEffectLimitsAndReqs(game, owner.uid, card, effect, loc).valid) return false;
 
-const activeZonesForPlayer = (player: PlayerState) => [
-  ...player.unitZone,
-  ...player.itemZone,
-  ...player.erosionFront
-];
-
-const isCardFullySilenced = (gameState: GameState, card: Card) => {
-  const data = (card as any).data;
-  if (data?.permanentEffectSilenced) return true;
-  if (data?.fullEffectSilencedUntilOwnStartUid) return true;
-  if (data?.fullEffectSilencedTurn === undefined || data.fullEffectSilencedTurn < gameState.turnCount) return false;
-  const zones = data.fullEffectSilencedZones as TriggerLocation[] | undefined;
-  return !zones || zones.includes(card.cardlocation as TriggerLocation);
-};
-
-const isContinuousEffectActiveAtLocation = (card: Card, effect: CardEffect) => {
-  const cardLoc = card.cardlocation as TriggerLocation;
-  if (effect.type !== 'CONTINUOUS') return false;
-  if (effect.triggerLocation?.length) return effect.triggerLocation.includes(cardLoc);
-  if (card.type === 'UNIT') return cardLoc === 'UNIT';
-  if (card.type === 'ITEM') return cardLoc === 'ITEM';
-  return cardLoc === 'PLAY';
-};
-
-const erosionCount = (player: PlayerState, kind: 'front' | 'back' | 'total') => {
-  const front = player.erosionFront.filter(card => card !== null).length;
-  const back = player.erosionBack.filter(card => card !== null).length;
-  if (kind === 'front') return front;
-  if (kind === 'back') return back;
-  return front + back;
-};
-
-const countIsInRange = (count: number, range?: [number, number]) =>
-  !range || (count >= range[0] && count <= range[1]);
-
-const effectIsActive = (gameState: GameState, owner: PlayerState, card: Card, effect: CardEffect) => {
-  if (effect.type !== 'CONTINUOUS') return false;
-  if (isCardFullySilenced(gameState, card)) return false;
-  if (!isContinuousEffectActiveAtLocation(card, effect)) return false;
-  if (card.silencedEffectIds?.includes(effect.id || '')) return false;
-  if (card.canActivateEffect === false) return false;
-  if (owner.negatedNames?.includes(card.fullName)) return false;
-  if (!countIsInRange(erosionCount(owner, 'front'), effect.erosionFrontLimit)) return false;
-  if (!countIsInRange(erosionCount(owner, 'back'), effect.erosionBackLimit)) return false;
-  if (!countIsInRange(erosionCount(owner, 'total'), effect.erosionTotalLimit)) return false;
-
-  try {
-    return !effect.condition || effect.condition(gameState, owner, card);
-  } catch {
-    return false;
+  const battle = game.battleState;
+  if (effect.id === 'continuous_defense_restriction') {
+    return !!card.equipTargetId && !!battle && !battle.isAlliance &&
+      battle.attackers.includes(card.equipTargetId);
   }
-};
-
-const affectedUidsForScope = (gameState: GameState, ownerUid: string, scope: PlayerEffectScope) => {
-  if (scope === 'NONE') return [];
-  if (scope === 'SELF') return [ownerUid];
-  if (scope === 'OPPONENT') return gameState.playerIds.filter(uid => uid !== ownerUid);
-  return [...gameState.playerIds];
-};
-
-const dynamicContinuousDescription = (
-  gameState: GameState,
-  owner: PlayerState,
-  card: Card,
-  effect: CardEffect,
-  fallback?: string
-) => {
-  if (effect.id === '102060321_hand_access_discount') {
-    const soulDevourCount = Number((owner as any)[`soulDevourActivatedTurn_${gameState.turnCount}`] || 0);
-    if (soulDevourCount <= 0) return undefined;
-    return `你的手牌中的<雷霆>单位卡和红色非神蚀单位卡ACCESS值-${soulDevourCount}（最低为0）。`;
+  if (effect.id === '105000406_beast_attacks_cannot_be_defended_by_non_god') {
+    return !!battle && !battle.isAlliance && battle.attackers.length === 1 &&
+      owner.unitZone.some(unit => !!unit && unit.gamecardId === battle.attackers[0] && unit.fullName.includes('炼金幻兽'));
   }
+  return true;
+}
 
-  if (effect.id === '102060321_hand_access_discount') {
-    const soulDevourCount = Number((owner as any)[`soulDevourActivatedTurn_${gameState.turnCount}`] || 0);
-    if (soulDevourCount <= 0) return undefined;
-    return `你的手牌中的<雷霆>单位卡和红色非神蚀卡ACCESS值-${soulDevourCount}（最低为0）。`;
+/** Use the same active source for both card movement implementations and the HUD. */
+export function deckToHandDiscardSource(game: GameState) {
+  for (const uid of game.playerIds) {
+    const owner = game.players[uid];
+    if (!owner) continue;
+    for (const card of [...owner.unitZone, ...owner.itemZone]) {
+      if (card?.effects?.some(effect => effect.replaceDeckToHandWithDiscard &&
+        activePlayerRule(game, owner, card, effect))) return card;
+    }
   }
+  return undefined;
+}
 
-  return fallback || effect.playerEffectDescription || effect.description;
+// Rules remain active even if a one-shot source has since left the board.
+// Record its public name and side when the effect resolves, not the card ID.
+export function noteTurnRule(player: PlayerState, turn: number, key: string, source: Card, own: boolean) {
+  if (player.turnRuleSources?.turn !== turn) player.turnRuleSources = { turn, entries: [] };
+  player.turnRuleSources.entries.push({ key, name: source.fullName, own });
+}
+
+type Row = PlayerOngoingEffect & {
+  ruleKey: string;
+  own: boolean;
+  location: string;
 };
 
-const addUnique = (effects: PlayerOngoingEffect[], effect: PlayerOngoingEffect) => {
-  if (effects.some(item => item.id === effect.id && item.affectedPlayerUid === effect.affectedPlayerUid)) return;
-  effects.push(effect);
-};
-
-const addContinuousEffects = (gameState: GameState, affectedPlayerUid: string, effects: PlayerOngoingEffect[]) => {
-  Object.entries(gameState.players).forEach(([ownerUid, owner]) => {
-    activeZonesForPlayer(owner).forEach(card => {
-      if (!card?.effects?.length) return;
-      card.effects.forEach(effect => {
-        const rule = effect.playerEffectScope
-          ? { scope: effect.playerEffectScope, description: effect.playerEffectDescription }
-          : DISPLAY_RULES[effect.id || ''];
-        if (!rule || rule.scope === 'NONE') return;
-        if (!effectIsActive(gameState, owner, card, effect)) return;
-        if (!affectedUidsForScope(gameState, ownerUid, rule.scope).includes(affectedPlayerUid)) return;
-        const description = dynamicContinuousDescription(gameState, owner, card, effect, rule.description);
-        if (!description) return;
-
-        addUnique(effects, {
-          id: `${card.gamecardId}:${effect.id || effect.description}:${affectedPlayerUid}`,
-          affectedPlayerUid,
-          sourceCardName: card.fullName,
-          sourceCardId: card.gamecardId,
-          description,
-          category: 'CONTINUOUS'
-        });
+const continuousRules = (game: GameState, uid: string, result: Row[]) => {
+  // Unit slot numbers and player order must agree on the JS and native paths.
+  for (const ownerUid of [uid, ...game.playerIds.filter(id => id !== uid)]) {
+    const owner = game.players[ownerUid];
+    if (!owner) continue;
+    const own = ownerUid === uid;
+    const visit = (cards: (Card | null)[], zone: string) => {
+      cards.forEach((card, slot) => {
+        if (!card) return;
+        for (const effect of card.effects || []) {
+          const limit = effect.limitGodmarkCount;
+          const scope = effect.playerEffectScope || (limit !== undefined ? 'SELF' : scopes[effect.id || '']);
+          if (!scope || scope === 'NONE' || (scope === 'SELF' && !own) || (scope === 'OPPONENT' && own)) continue;
+          if (!activePlayerRule(game, owner, card, effect)) continue;
+          const description = effect.playerEffectDescription || effect.description;
+          if (!description) continue;
+          // Equivalent limits have distinct script IDs. Never merge unrelated
+          // rules simply because they share a short label or source name.
+          const ruleKey = limit !== undefined ? 'god-limit-' + limit :
+            (effect.id || card.id) + ':' + description;
+          result.push({
+            id: card.gamecardId + ':' + ruleKey + ':' + uid,
+            affectedPlayerUid: uid, sourceCardName: card.fullName, sourceCardId: card.gamecardId,
+            description, category: 'CONTINUOUS', ruleKey, own, location: zone + ' ' + (slot + 1)
+          });
+        }
       });
-    });
-  });
-};
-
-const addTemporaryEffects = (gameState: GameState, affectedPlayer: PlayerState, effects: PlayerOngoingEffect[]) => {
-  const data = affectedPlayer as any;
-  if (data.snowstormTurn === gameState.turnCount) {
-    addUnique(effects, {
-      id: `snowstorm:${affectedPlayer.uid}:${gameState.turnCount}`,
-      affectedPlayerUid: affectedPlayer.uid,
-      sourceCardName: data.snowstormSourceName || '暴风雪',
-      description: '本回合宣言攻击或防御时可以支付1费；若不支付，参与战斗单位伤害-1、力量-1000。',
-      category: 'TEMPORARY'
-    });
+    };
+    visit(owner.unitZone, '单位区');
+    visit(owner.itemZone, '道具区');
+    visit(owner.erosionFront, '侵蚀区');
   }
 };
 
-const addWealthEffects = (gameState: GameState, affectedPlayer: PlayerState, effects: PlayerOngoingEffect[]) => {
-  getPlayerWealthSources(affectedPlayer, { turnCount: gameState.turnCount }).forEach(source => {
-    addUnique(effects, {
-      id: `wealth:${source.id}:${affectedPlayer.uid}`,
-      affectedPlayerUid: affectedPlayer.uid,
-      sourceCardName: source.sourceCardName,
-      sourceCardId: source.sourceCardId,
-      description: source.targetCardName && source.targetCardName !== source.sourceCardName
-        ? `${source.targetCardName}：${source.description}`
-        : source.description,
-      category: 'WEALTH'
-    });
-  });
-};
-
-export const getPlayerOngoingEffects = (gameState: GameState, affectedPlayerUid: string): PlayerOngoingEffect[] => {
-  const affectedPlayer = gameState.players[affectedPlayerUid];
-  if (!affectedPlayer) return [];
-
-  const effects: PlayerOngoingEffect[] = [];
-  addContinuousEffects(gameState, affectedPlayerUid, effects);
-  addTemporaryEffects(gameState, affectedPlayer, effects);
-  addWealthEffects(gameState, affectedPlayer, effects);
-
-  return effects.sort((a, b) => {
-    const categoryOrder = { CONTINUOUS: 0, TEMPORARY: 1, WEALTH: 2 };
-    return categoryOrder[a.category] - categoryOrder[b.category] ||
-      a.sourceCardName.localeCompare(b.sourceCardName) ||
-      a.description.localeCompare(b.description);
-  });
-};
-
-export const getPlayerOngoingEffectSummary = (gameState: GameState, affectedPlayerUid: string) => {
-  const effects = getPlayerOngoingEffects(gameState, affectedPlayerUid);
-  return {
-    effects,
-    continuousCount: effects.filter(effect => effect.category !== 'WEALTH').length,
-    wealthCount: effects.filter(effect => effect.category === 'WEALTH').length
+const temporaryRules = (game: GameState, player: PlayerState, result: Row[]) => {
+  const data = player as any;
+  const active = player.turnRuleSources;
+  const add = (key: string, description: string, name?: string, own = true) => {
+    if (data[key + 'Turn'] !== game.turnCount) return;
+    const records = active?.turn === game.turnCount ? active.entries.filter(entry => entry.key === key) : [];
+    // Old saved games only recorded the last public source name.
+    if (!records.length) records.push({ key, own, name: name || data[key + 'SourceName'] || '卡牌效果' });
+    records.forEach((record, i) => result.push({
+      id: key + ':' + player.uid + ':' + game.turnCount + ':' + i,
+      affectedPlayerUid: player.uid, sourceCardName: record.name,
+      description, category: 'TEMPORARY', ruleKey: key, own: record.own, location: '本回合'
+    }));
   };
+  add('snowstorm', '本回合宣言攻击或防御时可以支付1费。若不支付，参与战斗单位伤害-1、力量-1000。', data.snowstormSourceName || '暴风雪');
+  add('preventAllDamage', '本回合防止受到的所有伤害。');
+  add('preventOpponentEffectDamage', '本回合防止受到的对手效果伤害。');
+  add('preventBattleDamageUpTo', '本回合防止下一次不超过' + data.preventBattleDamageUpToAmount + '点的战斗伤害。');
+  add('cannotDeclareAttack', '本回合不能宣言攻击。');
+  add('uncounterableActions', '本回合使用卡牌与发动效果时不可被对抗、反击或无效。', data.quickMysterySourceName);
+  add('replaceOwnGraveToDeckWithExile', '本回合墓地的卡因效果返回卡组时改为放逐。', undefined, false);
+  add('ownEffectPlacedUnitsEnterExhaustedSilenced', '本回合由自己的效果放置到战场的单位横置入场且效果失效。', undefined, false);
+  add('windProduction', '本回合下一次支付 ACCESS 时，可以使侵蚀区中的卡刚好达到10张。');
+  add('loseAtEndOf', '本回合结束时败北。', data.loseAtEndOfTurnSourceName);
+};
+
+const collect = (game: GameState, uid: string) => {
+  const player = game.players[uid];
+  const rows: Row[] = [];
+  const status: PlayerStatus = { rules: [], wealth: 0, contributions: [] };
+  if (!player) return { rows, status };
+  continuousRules(game, uid, rows);
+  temporaryRules(game, player, rows);
+  const ruleKeys: string[] = [];
+  for (const row of rows) {
+    const temporary = row.category === 'TEMPORARY';
+    const key = row.category + ':' + row.ruleKey;
+    let index = ruleKeys.indexOf(key);
+    if (index < 0) {
+      index = ruleKeys.length;
+      ruleKeys.push(key);
+      status.rules.push({ description: row.description, temporary, sources: [] });
+    }
+    status.rules[index].sources.push({ name: row.sourceCardName, own: row.own, location: row.location });
+  }
+
+  for (const source of getPlayerWealthSources(player, { turnCount: game.turnCount })) {
+    const slot = player.unitZone.findIndex(card => !!card && card.gamecardId === source.targetCardId);
+    const location = slot < 0 ? '' : '单位区 ' + (slot + 1);
+    const target = source.sourceCardId === source.targetCardId ? '' : source.targetCardName || '';
+    status.contributions.push({ name: source.sourceCardName, target, value: source.value, location });
+    status.wealth += source.value;
+    rows.push({
+      id: 'wealth:' + source.id + ':' + uid, affectedPlayerUid: uid, category: 'WEALTH',
+      sourceCardName: source.sourceCardName, sourceCardId: source.sourceCardId,
+      description: target ? target + '：' + source.description : source.description,
+      ruleKey: source.id, location, own: true
+    });
+  }
+  return { rows, status };
+};
+
+export const getPlayerStatus = (game: GameState, uid: string): PlayerStatus => collect(game, uid).status;
+
+// Preserve the previous per-source API for callers that need individual effects.
+export const getPlayerOngoingEffects = (game: GameState, uid: string): PlayerOngoingEffect[] => collect(game, uid).rows;
+
+export const getPlayerOngoingEffectSummary = (game: GameState, uid: string) => {
+  const { rows, status } = collect(game, uid);
+  return { effects: rows, continuousCount: status.rules.length, wealthCount: status.wealth };
 };

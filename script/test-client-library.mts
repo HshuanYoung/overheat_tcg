@@ -44,6 +44,7 @@ for (const card of cards) {
   assert.ok(actual.usable, card.uniqueId + ' ' + actual.reason);
   assert.equal(actual.code, encodeDeckShareCode(deck, refs));
   assert.equal(actual.missingCount, 50);
+  assert.equal(actual.ohrReplacementCount, card.rarity === 'OHR' ? 1 : 0);
   if (SERVER_CARD_LIBRARY[card.id].uniqueId === card.uniqueId) {
     assert.equal(clientDeck({ id: 'old-1', name: 'old', cards: [card.id, ...deck.slice(1)] }, 1, {}).code, actual.code);
   }

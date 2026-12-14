@@ -1,5 +1,6 @@
 import nodemailer from 'nodemailer';
-import { getLiveCardInventoryVariations } from './card_inventory';
+import { getStarterCardInventoryVariations } from './card_inventory';
+import { grantOhrReleases } from './ohr';
 
 const REGISTRATION_SENDER_EMAIL = '2032461502@qq.com';
 const REGISTRATION_SENDER_PASS =
@@ -116,7 +117,7 @@ export async function sendPasswordResetVerificationEmail(targetEmail: string, co
 }
 
 export async function seedStarterResources(conn: any, userId: string) {
-    const cardVariations = getLiveCardInventoryVariations();
+    const cardVariations = getStarterCardInventoryVariations();
 
     await conn.query(
         `INSERT INTO pack_history (user_id, total_packs, packs_since_sr, packs_since_ur)
@@ -129,8 +130,9 @@ export async function seedStarterResources(conn: any, userId: string) {
         await conn.query(
             `INSERT INTO user_cards (user_id, card_id, rarity, quantity)
              VALUES (?, ?, ?, 4)
-             ON DUPLICATE KEY UPDATE quantity = 4`,
+             ON DUPLICATE KEY UPDATE quantity = quantity`,
             [userId, card.cardId, card.rarity]
         );
     }
+    await grantOhrReleases(conn, userId);
 }

@@ -10,6 +10,7 @@ import { CardEffectList } from './CardEffectList';
 import { cn } from '../lib/utils';
 import { getAuthUser } from '../socket';
 import { isAdjustedCard } from '../lib/cardAdjustments';
+import { isOhrRef } from '../lib/ohr';
 
 const DECK_PREVIEW_TYPE_ORDER: Record<string, number> = {
   UNIT: 0,
@@ -81,7 +82,7 @@ export const DeckSquare: React.FC = () => {
       (post.description || '').toLowerCase().includes(term) ||
       post.authorName.toLowerCase().includes(term) ||
       (post.tags || []).some(tag => tag.toLowerCase().includes(term)) ||
-      post.cards.some(cardId => getCardByReference(cardId)?.fullName.toLowerCase().includes(term))
+      post.cards.some(cardId => cardId.toLowerCase().includes(term) || getCardByReference(cardId)?.fullName.toLowerCase().includes(term))
     );
   }, [posts, searchTerm, getCardByReference]);
 
@@ -182,7 +183,8 @@ export const DeckSquare: React.FC = () => {
       });
       const data = await res.json();
       if (!res.ok || data.error) throw new Error(data.error || '复制失败');
-      setNotice(`已复制《${post.name}》到我的卡组`);
+      const suffix = post.cards.some(isOhrRef) ? '。已保留 OHR 版本，联机时超出持有量的部分会换成普通版。' : '';
+      setNotice(`已复制《${post.name}》到我的卡组${suffix}`);
     } catch (e: any) {
       setNotice(e.message || '复制失败');
     } finally {

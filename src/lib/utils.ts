@@ -1,6 +1,7 @@
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 import type { Card, CardColor } from '../types/game';
+import { OHR_RELEASES } from './ohr';
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
@@ -66,6 +67,10 @@ export function getCardImageUrl(
     ? import.meta.env.VITE_CARD_IMAGE_BASE_URL.replace(/\/$/, '')
     : '';
 
+  if (rarityUpper === 'OHR') {
+    const art = OHR_RELEASES.find(r => r.cardId === cardId);
+    if (art) return `${imageBaseUrl}/pics/ohr/${art.fileName}`;
+  }
   return `${imageBaseUrl}/pics${rarityPath}/${cardId}.jpg`;
 }
 

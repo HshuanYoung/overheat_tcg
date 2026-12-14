@@ -8,6 +8,7 @@ import { getAuthUser } from '../socket';
 import { Deck } from '../types/game';
 import { PageFallback } from './PageFallback';
 import { useCardCatalog } from '../hooks/useCardCatalog';
+import { usePublishedAI } from '../hooks/usePublishedAI';
 
 const AI_OPPONENT_DECKS = [
   { id: 'adventurer-guild', name: '冒险家公会', detail: '换位铺场并持续进攻' },
@@ -15,6 +16,7 @@ const AI_OPPONENT_DECKS = [
 ] as const;
 
 export const PracticeSetup: React.FC = () => {
+  const version = usePublishedAI();
   const navigate = useNavigate();
   const [myDecks, setMyDecks] = useState<Deck[]>([]);
   const [selectedDeckId, setSelectedDeckId] = useState<string | null>(null);
@@ -212,13 +214,13 @@ export const PracticeSetup: React.FC = () => {
           <div className="mb-4 flex items-center justify-between gap-3">
             <h2 className="text-sm font-bold uppercase tracking-widest text-zinc-500">人机难度</h2>
             <span className="text-xs font-bold text-zinc-500">
-              {botDifficulty === 'hard' ? '困难人机 Beta' : '简单策略'}
+              {botDifficulty === 'hard' ? version || '困难人机 Beta' : '简单策略'}
             </span>
           </div>
           <div className="grid grid-cols-2 gap-3">
             {([
               { id: 'simple', label: '简单', detail: '保持当前逻辑' },
-              { id: 'hard', label: '困难人机 Beta', detail: '启用评分策略' },
+              { id: 'hard', label: version ? '困难人机' : '困难人机 Beta', detail: version ? '公平抽牌与换牌' : '启用评分策略' },
             ] as const).map(option => {
               const active = botDifficulty === option.id;
               return (

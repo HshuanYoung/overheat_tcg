@@ -1,4 +1,5 @@
 import { Card, CardEffect } from '../types/game';
+import { noteTurnRule } from '../lib/playerOngoingEffects';
 import { createSelectCardQuery, moveCard, moveCardAsCost, moveCardsToBottom, story } from './BaseUtil';
 
 const MODE_PREVENT = 'PREVENT_EFFECT_DAMAGE';
@@ -102,6 +103,7 @@ const cardEffects: CardEffect[] = [story('201000114_empty_fantasy', '选择1项�
 
     if (mode === MODE_PREVENT) {
       (playerState as any).preventOpponentEffectDamageTurn = gameState.turnCount;
+      noteTurnRule(playerState, gameState.turnCount, 'preventOpponentEffectDamage', instance, true);
       (playerState as any).preventOpponentEffectDamageSourceName = instance.fullName;
       (playerState as any).preventOpponentEffectDamageSourceCardId = instance.gamecardId;
     }

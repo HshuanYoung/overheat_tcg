@@ -323,7 +323,7 @@ if(process.argv.includes('--reference')) {
 const authority=new Map([['dispatch',luaSource('public_dispatch')]]);
 if(!process.argv.includes('--reference') &&
    fingerprint('runtime')==='249e43c2a8ea233269a72a4f40c3b36f56a99d0d70eefd1c968949d387827748' &&
-   fingerprint('native/full/driver')==='d28a9046bdcc5cd5ae32a2036d25d45fdb34fdce054003734d179846e750595f') {
+   fingerprint('native/full/driver')==='aab2fca2f7a2816d383db9409656c741d210a4955820c3b2d19662e67c3fbfd4') {
   authority.set('runtime',luaSource('public_values'));
   authority.set('native/full/driver',luaSource('public_driver'));
 }

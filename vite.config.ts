@@ -6,7 +6,18 @@ import { defineConfig, loadEnv } from 'vite';
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, '.', '');
   return {
-    plugins: [react(), tailwindcss()],
+    plugins: [react(), tailwindcss(), {
+      name: 'ai-pair-static-entry',
+      apply: 'build',
+      enforce: 'post',
+      generateBundle(_, bundle) {
+        // Static hosts without a general SPA rewrite can still resolve the
+        // dashboard's /ai-pair link through their directory index.
+        const page = bundle['index.html'];
+        if (page?.type !== 'asset') this.error('Cannot build AI pairing page without index.html');
+        this.emitFile({ type: 'asset', fileName: 'ai-pair/index.html', source: page.source });
+      },
+    }],
     define: {
       'import.meta.env.ENABLE_PERF_LOGS': JSON.stringify(env.ENABLE_PERF_LOGS || process.env.ENABLE_PERF_LOGS || ''),
     },

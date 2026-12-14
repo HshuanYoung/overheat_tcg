@@ -1,6 +1,9 @@
 extends Button
 
 const UI := preload("res://duel_theme.gd")
+const Lane := preload("res://duel_lane.gd")
+const TARGET := Color("facc15")
+const CHOSEN := Color("f27d26")
 const TONES := {"BLUE":Color("84c5ff"), "GREEN":Color("7be6b8"), "YELLOW":Color("ffdc7b"),
 	"RED":Color("ff9586"), "WHITE":Color("ecedff")}
 var card: Dictionary
@@ -14,6 +17,27 @@ var shown_name := ""
 var boost := ""
 var rest := Vector2.ZERO
 var lift: Tween
+var pointer_origin := Vector2.ZERO
+var dragging := false
+var tracking := false
+
+# A tap is the only pointer gesture that can select a card. Keep the
+# button's hitbox still while the larger hand preview animates above it.
+func _gui_input(event: InputEvent) -> void:
+	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
+		tracking = event.pressed
+		if tracking:
+			pointer_origin = event.global_position
+			dragging = false
+		elif pointer_origin.distance_to(event.global_position) > 14:
+			dragging = true
+	elif event is InputEventMouseMotion and tracking:
+		dragging = dragging or pointer_origin.distance_to(event.global_position) > 14
+	elif event is InputEventKey:
+		dragging = false
+
+func is_tap() -> bool:
+	return not dragging
 
 static func bonus(info: Dictionary, printed: Dictionary) -> String:
 	if printed.is_empty() or info.get("zone") != "unit":
@@ -30,7 +54,7 @@ static func bonus(info: Dictionary, printed: Dictionary) -> String:
 func setup(info: Dictionary, box: Rect2, can_select: bool, combat: String, hand: bool, printed: Dictionary = {}) -> void:
 	card = info
 	boost = bonus(info, printed)
-	texture = UI.face(card)
+	texture = preload("res://art/default_card_bg.jpg") if card.get("faceDown",false) else UI.face(card)
 	legal = can_select
 	in_hand = hand
 	role = combat
@@ -38,7 +62,7 @@ func setup(info: Dictionary, box: Rect2, can_select: bool, combat: String, hand:
 	position = rest
 	size = box.size
 	pivot_offset = size * 0.5
-	shown_name = str(card.name)
+	shown_name = str(card.get("name",""))
 	if "「" in shown_name:
 		shown_name = shown_name.get_slice("「", 1).trim_suffix("」")
 		if shown_name.length()>12:
@@ -60,7 +84,7 @@ func mark(order: int, preview: bool, animated: bool) -> void:
 	hot = preview
 	if lift:
 		lift.kill()
-	var target := rest.y - (16 if in_hand and marked else 0)
+	var target := rest.y - (16 if in_hand and marked and card.zone == "hand" else 0)
 	if animated:
 		lift = create_tween().set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_QUAD)
 		lift.tween_property(self, "position:y", target, .13)
@@ -68,83 +92,85 @@ func mark(order: int, preview: bool, animated: bool) -> void:
 		position.y = target
 	queue_redraw()
 
+static func draw_orders(canvas: CanvasItem, orders: Array, owner: int, at: Vector2, columns := 3) -> void:
+	# Use real digits rather than a finite set of circled Unicode glyphs.
+	var tint := Color("185398") if owner == 0 else Color("a6262b")
+	for i in orders.size():
+		var col := i % columns
+		var n := mini(columns,orders.size()-i+col)
+		var p := at + Vector2((col-(n-1)*.5)*34, floorf(i/float(columns))*33)
+		canvas.draw_circle(p+Vector2(0,2),19,Color("040918ca"),true,-1,true)
+		canvas.draw_circle(p,17,Color("ffda9d"),true,-1,true)
+		canvas.draw_circle(p,15,tint,true,-1,true)
+		canvas.draw_string(UI.bold,p+Vector2(-16,7),str(int(orders[i])),HORIZONTAL_ALIGNMENT_CENTER,32,19,Color.WHITE)
+
 func _draw() -> void:
 	if not card:
 		return
-	draw_set_transform(Vector2.ZERO, 0, size / Vector2(144, 192))
-	var tone: Color = TONES.get(card.color, UI.ICE)
-	var edge := UI.GOLD if marked else (UI.GREEN if legal else (UI.RED if role else UI.LINE))
-	if is_hovered() or hot or has_focus():
-		edge = edge.lightened(0.40)
-	var full := Rect2(0, 0, 144, 192)
+	var mine := int(card.get("owner",0)) == 0
+	var unit: bool = card.zone == "unit"
+	var hand: bool = card.zone == "hand"
+	var face_down: bool = card.get("faceDown",false)
+	var horizontal: bool = card.get("exhausted",false) and not face_down and not hand
+	var edge := CHOSEN if marked else (TARGET if legal else (UI.RED if role else Color("7c849260")))
+	if not marked and (is_hovered() or hot or has_focus()) and not face_down:
+		edge = edge.lightened(.36)
+	var box := Rect2(Vector2.ZERO,size)
 	if marked or legal:
-		draw_style_box(UI.style(Color(edge, .10), Color(edge, .3), 13), full.grow(5))
-	draw_style_box(UI.style(Color("06121e"), edge, 9, 3 if marked or legal else 1), full)
+		draw_style_box(UI.style(Color(edge,.22),Color(edge,.34),10),box.grow(4))
+	draw_style_box(UI.style(Color("030711"),edge,6,4 if marked else (3 if legal else 1)),box)
 	if texture:
-		# The compact board uses the art window. A touch opens the full face in the inspector.
-		var tex := texture.get_size()
-		draw_texture_rect_region(texture, Rect2(5, 5, 134, 123),
-				Rect2(tex.x * .071, tex.y * .14, tex.x * .858, tex.y * .564))
+		var turn := (PI*.5 if horizontal else 0.0) + (PI if not mine and not hand else 0.0)
+		draw_set_transform(size*.5,turn)
+		var dim := Vector2(size.y,size.x) if horizontal else size
+		draw_texture_rect(texture,Rect2(-dim*.5,dim).grow(-3 if marked or legal else -1),false)
+		draw_set_transform(Vector2.ZERO)
 	else:
-		draw_circle(Vector2(72, 66), 42, Color(tone, .25))
-		draw_string(UI.bold, Vector2(7, 84), shown_name.left(1), HORIZONTAL_ALIGNMENT_CENTER, 130, 51, tone)
-	if card.exhausted:
-		draw_rect(Rect2(5, 5, 134, 123), Color("030a16a8"))
-	if card.zone == "unit":
-		var colors: Array = card.get("colors", [])
-		if colors.size() > 1:
-			draw_style_box(UI.style(UI.DEEP), Rect2(6, 7, colors.size()*20+7, 25))
-			for index in range(colors.size()):
-				draw_circle(Vector2(19+20*index, 19), 8, TONES.get(colors[index], UI.ICE))
-		if boost:
-			var top := 36 if colors.size() > 1 else 7
-			var stamp := boost.replace("力量", "").replace("伤害", "").replace("   ", " / ")
-			draw_style_box(UI.style(UI.DEEP, Color(UI.GREEN,.65), 6), Rect2(6, top, 101, 28))
-			draw_string(UI.bold, Vector2(6, top+20), stamp, HORIZONTAL_ALIGNMENT_CENTER, 101, 17, UI.GREEN)
-		if card.get("blocked", false):
-			draw_style_box(UI.style(UI.RED, Color.TRANSPARENT, 5), Rect2(81,66,57,26))
-			draw_string(UI.bold, Vector2(81,85), "禁防", HORIZONTAL_ALIGNMENT_CENTER, 57, 16, UI.DEEP)
-	var status := role
-	if status.is_empty() and card.get("usable", false) and legal:
-		status = "能力"
-	if status.is_empty() and card.exhausted:
-		status = "横置"
-	if status.is_empty() and card.fresh and card.zone == "unit":
-		status = "速攻" if card.get("rush", false) else "入场"
-	if not status.is_empty():
-		var back := UI.RED if role else (UI.GREEN if status == "能力" else Color("132538f5"))
-		draw_style_box(UI.style(back, Color.TRANSPARENT, 5), Rect2(6, 95, 60, 31))
-		draw_string(UI.bold, Vector2(6, 117), status, HORIZONTAL_ALIGNMENT_CENTER, 60, 17, UI.DEEP if role or status == "能力" else UI.ICE)
-	if card.zone == "hand":
-		draw_circle(Vector2(22, 22), 21, UI.DEEP)
-		draw_circle(Vector2(22, 22), 18, tone)
-		draw_string(UI.bold, Vector2(1, 30), str(int(card.cost)), HORIZONTAL_ALIGNMENT_CENTER, 42, 22, UI.DEEP)
-	if card.feijing:
-		draw_style_box(UI.style(UI.DEEP), Rect2(79, 96, 57, 30))
-		draw_string(UI.bold, Vector2(79, 118), "菲晶", HORIZONTAL_ALIGNMENT_CENTER, 57, 17, tone)
-	elif card.get("rush", false) and status != "速攻":
-		draw_style_box(UI.style(UI.DEEP), Rect2(79, 96, 57, 30))
-		draw_string(UI.bold, Vector2(79, 118), "速攻", HORIZONTAL_ALIGNMENT_CENTER, 57, 17, tone)
-	var font_size := 19
-	while font_size > 12 and UI.bold.get_string_size(shown_name, HORIZONTAL_ALIGNMENT_LEFT,-1,font_size).x > 132:
-		font_size -= 1
-	draw_string(UI.bold, Vector2(5, 151), shown_name, HORIZONTAL_ALIGNMENT_CENTER, 134, font_size, UI.ICE)
-	if card.type == "UNIT":
-		draw_string(UI.bold, Vector2(0, 179), str(int(card.power)), HORIZONTAL_ALIGNMENT_CENTER, 94, 23, tone)
-		draw_line(Vector2(92, 162), Vector2(92, 181), UI.LINE, 2)
-		draw_string(UI.bold, Vector2(94, 179), str(int(card.damage)), HORIZONTAL_ALIGNMENT_CENTER, 43, 22, UI.GOLD)
-	else:
-		draw_string(UI.bold, Vector2(0, 179), "道具" if card.type == "ITEM" else "故事", HORIZONTAL_ALIGNMENT_CENTER, 144, 20, tone)
-	if card.get("godMark",false) and not marked:
-		# Preserve the selection number and the status labels.
-		var seal := Vector2(123,21)
-		draw_circle(seal, 17, Color("071329ed"))
-		draw_arc(seal, 15.5, 0, TAU, 32, UI.GOLD, 1.3, true)
-		draw_circle(seal, 10, Color("ffd886"), true, -1, true)
-		draw_circle(seal + Vector2(4,-3), 9, Color("071329"), true, -1, true)
-		draw_colored_polygon(PackedVector2Array([seal+Vector2(4,-10),seal+Vector2(7,-3),
-			seal+Vector2(4,4),seal+Vector2(1,-3)]), Color("fff5cb"))
+		draw_string(UI.bold,Vector2(3,size.y*.52),shown_name.left(6),HORIZONTAL_ALIGNMENT_CENTER,size.x-6,17,UI.ICE)
+	if face_down:
+		if marked:
+			draw_circle(size*.5,18,CHOSEN,true,-1,true)
+			draw_string(UI.bold,Vector2(0,size.y*.5+7),str(marked),HORIZONTAL_ALIGNMENT_CENTER,size.x,20,UI.DEEP)
+		return
+	if unit:
+		var band := Rect2((size.x-120)*.5,size.y-35 if mine else 4,120,32)
+		draw_style_box(UI.style(Color("050c19f2"),Color("8397a584"),5),band)
+		var base := band.position + Vector2(1,23)
+		draw_string(UI.bold,base,str(int(card.damage)),HORIZONTAL_ALIGNMENT_CENTER,40,21,Color("ff9378"))
+		draw_line(band.position+Vector2(40,7),band.position+Vector2(40,25),UI.LINE,1)
+		draw_string(UI.bold,base+Vector2(40,0),str(int(card.power)),HORIZONTAL_ALIGNMENT_CENTER,77,21,UI.GREEN if boost else UI.ICE)
+		var status := role
+		if status.is_empty():
+			if card.get("blocked",false):
+				status = "禁防"
+			elif card.get("rush",false):
+				status = "速攻"
+			elif card.get("fresh",false):
+				status = "入场"
+		if role:
+			Lane.emblem(self,Vector2(15,12 if mine else size.y-12),role=="防守",22)
+		elif status:
+			_tag(status,Vector2(3,5 if mine else size.y-30),UI.ICE)
+		if UI.is_ohr(card):
+			_tag("OHR",Vector2(size.x-58,5 if mine else size.y-30),UI.GOLD)
+	elif hand and mine and in_hand:
+		var dot := Vector2(13,15)
+		draw_circle(dot,19,Color("fff3d2"),true,-1,true)
+		draw_circle(dot,16,Color("c22920"),true,-1,true)
+		draw_string(UI.bold,dot+Vector2(-16,8),str(int(card.cost)),HORIZONTAL_ALIGNMENT_CENTER,32,21,Color.WHITE)
+	elif (card.zone == "play" and not has_meta("response")) or (hand and not mine):
+		_tag("出牌" if not hand else "手牌",Vector2(3,size.y-30),UI.ICE)
+	var orders: Array = card.get("chainOrders",[])
+	var offset := Vector2(size.x*.5,44 if hand and mine else size.y*.5)
+	if hand and not mine:
+		offset = Vector2(size.x*.5,23)
+	draw_orders(self,orders,card.owner,offset,mini(4,maxi(2,int(size.x/34))))
 	if marked:
-		draw_circle(Vector2(125, 19), 22, UI.DEEP)
-		draw_circle(Vector2(125, 19), 19, UI.GOLD)
-		draw_string(UI.bold, Vector2(104, 27), str(marked), HORIZONTAL_ALIGNMENT_CENTER, 42, 23, UI.DEEP)
+		var p := Vector2(size.x*.5,43 if hand else size.y*.5) if orders.is_empty() else Vector2(size.x-14,14)
+		draw_circle(p,21,UI.DEEP,true,-1,true)
+		draw_circle(p,19,CHOSEN,true,-1,true)
+		draw_string(UI.bold,p+Vector2(-21,8),str(marked),HORIZONTAL_ALIGNMENT_CENTER,42,23,UI.DEEP)
+
+func _tag(words: String, at: Vector2, tone: Color) -> void:
+	draw_style_box(UI.style(Color("091424ef"),Color(tone,.55),6),Rect2(at,Vector2(54,26)))
+	draw_string(UI.bold,at+Vector2(0,19),words,HORIZONTAL_ALIGNMENT_CENTER,54,16,tone)

@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
-import ts from 'typescript';
+import * as skinRegistry from '../src/data/cardSkins';
+import { storePools } from '../server/store';
 import { initServerCardLibrary, SERVER_CARD_LIBRARY } from '../server/card_loader';
 import { getBaseCardIds, getLiveCardInventoryVariations, getLiveCardVariations } from '../server/card_inventory';
 import { ServerGameService as web } from '../server/ServerGameService';
@@ -48,45 +49,24 @@ function readImages() {
   return images;
 }
 
-// Substitute only Vite's file lookup. Execute the actual skin name and preference rules.
-async function readSkins(paths: string[]) {
-  const module = read('src/data/cardSkins.ts');
-  const assets = Object.fromEntries(paths.map(path => ['../../' + path, path]));
-  const source = module.replace(/import\.meta\.glob\([\s\S]*?\}\)/, () => JSON.stringify(assets));
-  assert.ok(source !== module && !source.includes('import.meta.glob'));
-  const code = ts.transpileModule(source, { compilerOptions: {
-    target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext,
-  } }).outputText;
-  const url = 'data:text/javascript;base64,' + Buffer.from(code).toString('base64');
-  return await import(url) as typeof import('../src/data/cardSkins');
-}
-
-// Do not import server/index.ts: it starts the network service. Reject changes to the
-// pool filters and ownership gates instead of silently applying an old shop policy.
+// Use the production shop's eligible printings without starting the server.
 function readShop() {
   const source = read('server/index.ts');
-  const buy = source.slice(source.indexOf("app.post('/api/store/buy-pack'"), source.indexOf('// Card Crystallization Endpoints'));
-  assert.ok(buy.includes('const allCards = getLiveCardVariations().filter(card => !isAdjustedCard(card)).filter(isCardVisibleInCatalog);'));
-  assert.ok(buy.includes("packType === 'prize'") && buy.includes('pickRandom(prPool)'));
   assert.ok(source.includes('card.uniqueId !== cardReference || !card?.rarity || isAdjustedCard(card)'));
   assert.equal(source.match(/const card = resolveInventoryCard\(cardId\);/g)?.length, 2);
   const buckets = new Map<string, string>();
-  for (const [, bucket, condition] of buy.matchAll(/const (\w+Pool) = allCards.filter\(c => (.*)\);/g)) {
-    const rarities = [...condition.matchAll(/c\.rarity === '([A-Z]+)'/g)];
-    assert.equal(rarities.map(r => r[0]).join(' || '), condition);
-    assert.ok(buy.includes('pickRandom(' + bucket + ')'));
-    for (const [, key] of rarities) {
-      assert.ok(!buckets.has(key));
-      buckets.set(key, bucket);
+  for (const [bucket, pool] of Object.entries(storePools(getLiveCardVariations()))) {
+    for (const card of pool) {
+      assert.ok(!buckets.has(card.uniqueId));
+      buckets.set(card.uniqueId, bucket);
     }
   }
-  const values = source.slice(source.indexOf('const CRYSTAL_VALUES:'), source.indexOf('function pickRandom'));
+  const values = source.slice(source.indexOf('const CRYSTAL_VALUES:'), source.indexOf('function resolveInventoryCard'));
   const crystals = new Map<string, { decompose: number; produce: number }>();
   for (const [, key, a, b] of values.matchAll(/([A-Z]+): \{ decompose: (\d+), produce: (\d+) \}/g)) {
     crystals.set(key, { decompose: Number(a), produce: Number(b) });
   }
-  assert.deepEqual([...buckets.keys()].sort(), ['C', 'PR', 'R', 'SER', 'SR', 'U', 'UR']);
-  assert.deepEqual([...crystals.keys()].sort(), [...buckets.keys()].sort());
+  assert.deepEqual([...crystals.keys()].sort(), ['C', 'PR', 'R', 'SER', 'SR', 'U', 'UR']);
   return { buckets, crystals };
 }
 
@@ -147,14 +127,13 @@ const ids = getBaseCardIds().sort();
 const inventory = new Map(getLiveCardInventoryVariations().map(i => [i.uniqueId, i]));
 const inventoryKeys = new Set(prints.map(getCardOwnershipKey));
 assert.equal(ids.length, 644);
-assert.equal(prints.length, 650);
-assert.equal(inventory.size, 649);
+assert.equal(prints.length, 654);
+assert.equal(inventory.size, 652);
 assert.deepEqual(inventoryKeys, new Set(inventory.keys()));
 assert.deepEqual(ids, readdirSync('src/scripts').filter(name => /^\d{9}\.ts$/.test(name)).map(name => name.slice(0, 9)).sort());
 
 const images = readImages();
 const skinPaths = [...images.keys()].filter(path => /^pics\/ohr\/[^/]+\.(png|jpg)$/.test(path)).sort();
-const skinRegistry = await readSkins(skinPaths);
 const shop = readShop();
 const starter = p2Copies();
 const references = referenceIndex();
@@ -200,8 +179,10 @@ const cards = prints.map(c => {
   assert.ok(web.validateDeck([...fill.slice(0, 49), c]).valid, c.uniqueId);
   if (adjusted) assert.ok(!web.validateDeck([...fill.slice(0, 48), SERVER_CARD_LIBRARY[ownershipUniqueId], c]).valid);
   const visible = isCardVisibleInCatalog(c);
-  const bucket = visible && !adjusted ? shop.buckets.get(c.rarity) : undefined;
+  const bucket = shop.buckets.get(c.uniqueId);
+  assert.equal(!!bucket, visible && !adjusted);
   const skin = skinRegistry.getCardSkin(c);
+  assert.equal(!!skin, c.rarity === 'OHR');
   const face = getCardImageUrl(c.id, c.rarity, false, c.availableRarities).slice(1);
   assert.ok(images.has(face), face);
   return {
@@ -215,8 +196,8 @@ const cards = prints.map(c => {
     adjustmentGroupId: group, adjustmentVersion: getCardAdjustmentVersionKey(c),
     adjustmentLabel: c.adjustmentLabel ?? null, adjustmentDescription: c.adjustmentDescription ?? null,
     ownershipUniqueId, inventoryEligible: inventory.has(c.uniqueId), visible, deckValidated: true,
-    drawPool: bucket ? (bucket === 'prPool' ? 'prize' : 'basic') : null, bucket: bucket ?? null,
-    crystalValues: adjusted ? null : shop.crystals.get(c.rarity),
+    drawPool: bucket ? (bucket === 'prize' || bucket === 'bonus' ? bucket : 'basic') : null, bucket: bucket ?? null,
+    crystalValues: adjusted ? null : shop.crystals.get(c.rarity) ?? null,
     face, skinKey: skin?.key ?? null, skinPath: skin?.url ?? null,
     migrationBatch: base.migrationBatch, p2Playable: starter.has(c.uniqueId), p2Copies: starter.get(c.uniqueId) ?? 0,
     script: base.script, effects: c.effects.map(effectInfo),
@@ -226,7 +207,8 @@ const facePaths = [...new Set(cards.map(c => c.face))].sort();
 const faces = facePaths.map(path => images.get(path)!);
 const skins = skinRegistry.getAvailableCardSkins().sort((a,b) => compare(a.key, b.key)).map(s => {
   const matches = cards.filter(c => c.skinKey === s.key);
-  return { key: s.key, name: s.name, ...images.get(s.url)!, ids: [...new Set(matches.map(c => c.id))], refs: matches.map(c => c.uniqueId) };
+  assert.ok(skinPaths.includes(s.url.slice(1)));
+  return { key: s.key, name: s.name, ...images.get(s.url.slice(1))!, ids: [...new Set(matches.map(c => c.id))], refs: matches.map(c => c.uniqueId) };
 });
 const unmatchedSkinKeys = skins.filter(s => !s.ids.length).map(s => s.key);
 const batches = countBy(baseCards.map(c => c.migrationBatch));
@@ -254,25 +236,24 @@ const summary = {
   pendingBatches: countBy(baseCards.filter(c => !c.p2Playable).map(c => c.migrationBatch)),
 };
 assert.deepEqual(batches, { A: 19, B: 80, C: 85, D: 218, E: 241, F: 1 });
-assert.deepEqual(pools, { basic: 597, prize: 52, excluded: 1 });
-assert.deepEqual(summary.versions, { original: 649, adjusted: 1 });
-assert.deepEqual(summary.multiRarityIds, ['102050085', '104020066', '104030125', '105000117', '105110113']);
-assert.deepEqual(summary.adjustedRefs, ['102050090:SR:adjusted']);
+assert.deepEqual(pools, { basic: 597, prize: 52, excluded: 2, bonus: 3 });
+assert.deepEqual(summary.versions, { original: 652, adjusted: 2 });
+assert.deepEqual(summary.multiRarityIds, ['101100096', '102050085', '102050090', '104020066', '104030125', '105000117', '105110113', '105110115']);
+assert.deepEqual(summary.adjustedRefs, ['102050090:OHR:adjusted', '102050090:SR:adjusted']);
 assert.deepEqual(summary.baseTypes, { UNIT: 436, STORY: 133, ITEM: 75 });
-assert.equal(summary.visibleCount, 650);
+assert.equal(summary.visibleCount, 654);
 assert.equal(summary.baseGodMark, 143);
-assert.equal(summary.referenceGodMark, 146);
+assert.equal(summary.referenceGodMark, 150);
 assert.equal(summary.baseEffects, 926);
 assert.equal(summary.emptyFeijing, 16);
 assert.equal(summary.pendingBase, 631);
-assert.equal(summary.pendingRefs, 637);
-assert.equal(summary.faceCount, 649);
-assert.deepEqual(summary.faceFormats, { JPEG: 573, PNG: 76 });
-assert.equal(summary.skinCount, 21);
-assert.equal(summary.skinCount, skinPaths.length);
-assert.equal(summary.skinIds, 44);
-assert.equal(summary.skinRefs, 45);
-assert.deepEqual(unmatchedSkinKeys, ['妮可拉斯']);
+assert.equal(summary.pendingRefs, 641);
+assert.equal(summary.faceCount, 652);
+assert.deepEqual(summary.faceFormats, { JPEG: 573, PNG: 79 });
+assert.equal(summary.skinCount, 3);
+assert.equal(summary.skinIds, 3);
+assert.equal(summary.skinRefs, 4);
+assert.deepEqual(unmatchedSkinKeys, []);
 const notes = {
   A: '主卡效果数组为空，仍需处理关键词和费用',
   B: '其余脚本，可能包含触发、费用、目标或引擎标记',
@@ -296,14 +277,15 @@ const rows = [
 ];
 const md = [
   '# P3 卡池与迁移目录', '',
-  '现有 Web 卡池有 **644 种基础卡，650 条卡牌引用**。原生 P2 对战仅开放固定预组的 **13 种**，其余 **631 种** 待迁移。按引用计，还需覆盖 637 条。', '',
+  '现有 Web 卡池有 **644 种基础卡，654 条卡牌引用**。原生 P2 固定预组包含 **13 种**，其余 **631 种** 未包含在该预组内，合计 641 条引用。', '',
   '[筛选用 CSV](catalog.csv) 每条引用一行。[完整 JSON](catalog.json) 保留脚本位置、版本关系、效果元数据、图像摘要及皮肤匹配。', '',
   '## 统计口径', '',
   '| 口径 | 数量 | 用途 |', '|---|---:|---|',
   '| 基础 ID | 644 | 436 单位、133 故事、75 道具。143 种带神蚀标记 |',
-  '| 原版引用 | 649 | 5 种另有 PR 稀有度。库存按 ID 与稀有度区分 |',
-  '| 调整版引用 | 1 | 第二王女「赛利亚」102050090:SR:adjusted 与原版 102050090:SR 共用库存和卡图 |',
-  '| 可见引用 | 650 | 逐条用 49 张不同的非神蚀基础卡补足，均通过 Web 构筑校验。含 146 条神蚀引用 |',
+  '| 原版引用 | 652 | 5 种另有 PR 稀有度，3 种另有 OHR。库存按 ID 与稀有度区分 |',
+  '| 调整版引用 | 2 | 第二王女「赛利亚」的 SR 和 OHR 调整版各自与同稀有度的原版共用库存和卡面 |',
+  '| 可见引用 | 654 | 逐条用 49 张不同的非神蚀基础卡补足，均通过 Web 构筑校验。含 150 条神蚀引用 |',
+  '| 基础卡包额外掉落 | 3 | 每包独立判定一次，0.1% 概率获得 OHR，优先补齐未满 4 张的款式 |',
   '| 普通卡包 | 597 | C/U、R、SR、UR/SER 接入对应的抽取池 |',
   '| 奖品卡包 | 52 | PR 池。调整版不单独抽取、制作或分解 |', '',
   '双稀有度 ID 为 ' + summary.multiRarityIds.join('、') + '。每组最多 4 张，跨稀有度合计，调整前后不可混用。构筑校验只验证规则。库存记录表示可独立持有的条目，不读取账号收藏，也不推算抽中概率。', '',
@@ -320,7 +302,7 @@ const md = [
     c.feijingMark ? '菲晶' : c.type === 'STORY' ? '己方单位参战时中止战斗' : '普通单位'].join(' | ') + ' |'),
   '', '只计入 [原生预组](../../native/src/starter.hpp) 的实际引用。P1 独立练习及已编目的其他卡牌未计入可实战范围。', '',
   '## 资源与复核', '',
-  '649 张不同卡面均在原图归档内。扩展名均为 .jpg，核对文件头后有 573 张 JPEG 和 76 张 PNG。调整版沿用原图。21 张皮肤中有 20 个键匹配 44 种基础单位、45 条引用，妮可拉斯未匹配。皮肤不产生新规则或库存。', '',
+  '652 张不同卡面均在原图归档内，核对文件头后有 573 张 JPEG 和 79 张 PNG。调整版沿用同稀有度的原图。首批 3 张无框插画仅用于指定的 OHR 卡牌，共 4 条引用。', '',
   '在仓库根目录保留原始 pics.tar.gz，运行 `node --import tsx script/p3-catalog.mts` 生成目录，追加 `--check` 逐字比对现有文件。脚本只写本目录下的三个 catalog 文件。', '',
   '数据来自 [服务端加载器](../../server/card_loader.ts)、[库存目录](../../server/card_inventory.ts)、[商店与图鉴](../../server/index.ts)、[版本关系](../../src/lib/cardAdjustments.ts)、[皮肤](../../src/data/cardSkins.ts) 及 [卡图路径](../../src/lib/utils.ts)。效果函数只列回调名，JSON 不能替代可执行脚本。', '',
 ].join('\n');

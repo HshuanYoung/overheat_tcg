@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
 
 import { GameState, PlayerState, Card, StackItem, CardEffect, EffectQuery, TriggerLocation, GAME_TIMEOUTS, SandboxEditableZone, SandboxPlayerKey } from '../types/game';
-import { socket, getAuthUser, onceAuthenticated, isSocketAuthenticated } from '../socket';
+import { socket, getAuthUser, isSocketAuthenticated } from '../socket';
 
 import { GameService } from '../services/gameService';
 import { hydrateGameState, loadCardLibrary } from '../services/cardLoader';
@@ -23,9 +23,14 @@ import { BattleLogPanel } from './BattleLogPanel';
 import { battleLogText } from '../lib/battleLog';
 import { type PendingConfrontationStrategy, resolveConfrontationStrategy, shouldAutoPassConfrontation } from '../lib/confrontationStrategy';
 import { resolveDirectTargetSelectionClick } from '../lib/directTargetSelection';
-import { getCardSkinUrl } from '../data/cardSkins';
+import { previewFaceProps } from './duelArt';
 import { useCardSkinSettings } from '../hooks/useCardSkinSettings';
-import { BattleAnimationLayer, battleAnimationGroupDuration, getBattleAnimationPlaybackGroup } from './BattleAnimationLayer';
+import { BattleAnimationLayer, getBattleAnimationPlaybackGroup } from './BattleAnimationLayer';
+import { Volume2, VolumeX } from 'lucide-react';
+import { DuelCinemaLayer, preloadCinemaCards, preloadPortraits } from './DuelCinemaLayer';
+import { markCinemaArrival, useDuelCinema } from '../hooks/useDuelCinema';
+import { getActiveTimerPlayerUid } from '../lib/duelClock';
+import { useDuelAudio } from '../hooks/useDuelAudio';
 import { useBattleAnimationPreference, useBattleAnimations } from '../hooks/useBattleAnimations';
 import { CardHoverPreviewPortal } from './CardHoverPreviewPortal';
 
@@ -37,7 +42,7 @@ const EFFECT_TYPE_LABELS: Record<string, string> = {
 };
 
 const EROSION_NO_CARD_ID = '__NO_EROSION_CARD__';
-const DIRECT_TARGET_ZONES = new Set(['UNIT', 'ITEM', 'EROSION_FRONT', 'EROSION_BACK', 'GRAVE', 'EXILE']);
+const DIRECT_TARGET_ZONES = new Set(['UNIT', 'ITEM', 'EROSION_FRONT', 'EROSION_BACK', 'GRAVE', 'EXILE', 'PLAY']);
 
 const isDirectTargetZoneOption = (option?: { source?: TriggerLocation; card?: Card }) => {
   const zone = String(option?.source || option?.card?.cardlocation || '').toUpperCase();
@@ -292,6 +297,20 @@ export const BattleField: React.FC = () => {
   ), [location.search, location.state?.seat]);
 
   const [game, setGame] = useState<GameState | null>(null);
+  const fitArena = useCallback((node: HTMLDivElement | null) => {
+    if (!node) return;
+    // Preserve the existing field geometry and keep the deck and both
+    // hands inside the viewport when the log consumes part of the width.
+    const fit = () => {
+      const desktop = window.innerWidth >= 768;
+      const scale = desktop ? Math.min(1, node.clientWidth / 1280, node.clientHeight / 1080) : 1;
+      node.style.setProperty('--duel-scale', String(scale));
+    };
+    fit();
+    const observer = new ResizeObserver(fit);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
   const [isRulebookOpen, setIsRulebookOpen] = useState(false);
   const [previewCard, setPreviewCard] = useState<Card | null>(null);
   const [selectedMulligan, setSelectedMulligan] = useState<string[]>([]);
@@ -355,7 +374,7 @@ export const BattleField: React.FC = () => {
   const preAnimatingCardTimeoutsRef = useRef<Record<string, ReturnType<typeof window.setTimeout>>>({});
   const lastJoinEmitRef = useRef<number>(0);
   const [pregameNow, setPregameNow] = useState(Date.now());
-  const { isCardSkinEnabled, showOpponentCardSkins, handEffectsEnabled } = useCardSkinSettings();
+  const { handEffectsEnabled } = useCardSkinSettings();
   const [debugTarget, setDebugTarget] = useState<DebugTarget | null>(null);
   const [debugSelectedCard, setDebugSelectedCard] = useState<Card | null>(null);
   const [debugMoveTargetZone, setDebugMoveTargetZone] = useState<TriggerLocation>('HAND');
@@ -366,36 +385,6 @@ export const BattleField: React.FC = () => {
     return CARD_BACKS.find(b => b.id === favoriteBackId)?.url || DEFAULT_CARD_BACK_URL;
   }, [favoriteBackId]);
 
-  const isOpponentOwnedCard = (card?: Card | null) => {
-    if (!card || !opponent) return false;
-    const zones = [
-      ...opponent.hand,
-      ...opponent.deck,
-      ...opponent.grave,
-      ...opponent.exile,
-      ...opponent.unitZone,
-      ...opponent.itemZone,
-      ...opponent.erosionFront,
-      ...opponent.erosionBack,
-      ...opponent.playZone
-    ];
-    return zones.some(candidate => candidate?.gamecardId === card.gamecardId);
-  };
-
-  const shouldIgnoreSkinForCard = (card?: Card | null, options?: { ownerUid?: string | null; isOpponent?: boolean }) => {
-    if (showOpponentCardSkins) return false;
-    if (options?.isOpponent) return true;
-    if (options?.ownerUid && myUid && options.ownerUid.toString() !== myUid.toString()) return true;
-    return isOpponentOwnedCard(card);
-  };
-
-  const getPreviewFullImage = (card: Card, options?: { ownerUid?: string | null; isOpponent?: boolean }) => {
-    const shouldUseSkin = !shouldIgnoreSkinForCard(card, options) && (card.skinEnabled === true || (card.skinEnabled === undefined && isCardSkinEnabled(card)));
-    return (shouldUseSkin && getCardSkinUrl(card)) ||
-      card.fullImageUrl ||
-      card.imageUrl ||
-      getCardImageUrl(card.id, card.rarity, false, card.availableRarities);
-  };
   const isSpectator = seat === 'spectator' || (!!game && !!myUid && !game.players[myUid.toString()] && (game.spectatorIds || []).map(String).includes(myUid.toString()));
   const spectatorAnchorUid = useMemo(() => game?.playerIds?.[0]?.toString(), [game?.playerIds]);
   const effectiveMyUid = isSpectator ? spectatorAnchorUid : myUid;
@@ -409,7 +398,11 @@ export const BattleField: React.FC = () => {
     !!myUid && !!me && !!opponent && !isSpectator;
   const [battleAnimationsEnabled] = useBattleAnimationPreference();
   const [visualGame, setVisualGame] = useState<GameState | null>(null);
-  const animationSourceGame = visualGame || game;
+  const cinema = useDuelCinema(game);
+  const audio = useDuelAudio(cinema.clock, cinema.active);
+  // Older offline/sandbox views can still use the local diff renderer.
+  // Never combine inferred animations with authoritative event playback.
+  const animationSourceGame = game?.cinema ? null : visualGame || game;
   const battleAnimations = useBattleAnimations(animationSourceGame, effectiveMyUid, isSpectator, cardBackUrl);
   const battleAnimationsRef = useRef(battleAnimations);
   useEffect(() => {
@@ -424,7 +417,6 @@ export const BattleField: React.FC = () => {
     };
   }, []);
 
-  const lastEmittedAnimationTimeRef = useRef<string | null>(null);
   const stateBufferRef = useRef<any[]>([]);
   const [stateBufferVersion, setStateBufferVersion] = useState(0);
   const serverAnimationHoldUntilRef = useRef(0);
@@ -516,7 +508,7 @@ export const BattleField: React.FC = () => {
     return getBattleAnimationPlaybackGroup(battleAnimations.events);
   }, [battleAnimations.events, battleAnimationsEnabled]);
   const serverAnimationHoldingUi = battleAnimationsEnabled && serverAnimationHoldUntil > Date.now();
-  const isBattleAnimationBlockingUi = activeBlockingAnimationEvents.length > 0;
+  const isBattleAnimationBlockingUi = cinema.locked || activeBlockingAnimationEvents.length > 0;
   const confrontationPromptWaiting = false;
 
   useEffect(() => {
@@ -562,18 +554,6 @@ export const BattleField: React.FC = () => {
     }, remaining + 40);
     return () => window.clearTimeout(timer);
   }, [activeBlockingAnimationEvents.length, serverAnimationHoldUntil, serverAnimationHoldingUi, stateBufferVersion]);
-
-  useEffect(() => {
-    if (!battleAnimationsEnabled || !activeBlockingAnimationEvents.length || !socket || !gameId) return;
-
-    // Generate a unique key for this parallel group to avoid duplicate emissions
-    const groupKey = activeBlockingAnimationEvents.map(e => e.id).join(',');
-    if (lastEmittedAnimationTimeRef.current === groupKey) return;
-    lastEmittedAnimationTimeRef.current = groupKey;
-
-    const duration = battleAnimationGroupDuration(activeBlockingAnimationEvents);
-    socket.emit('gameAction', { gameId, action: 'ADD_ANIMATION_TIME', payload: { duration } });
-  }, [activeBlockingAnimationEvents, battleAnimationsEnabled, socket, gameId]);
 
   useEffect(() => {
     if (battleAnimationsEnabled) return;
@@ -844,12 +824,22 @@ export const BattleField: React.FC = () => {
 
   useEffect(() => {
     if (!previewCard) return;
+    setCardMenu(null);
+    setHoverPreviewCard(null);
+    // A query or a stack can still reference an older snapshot. Only the
+    // live erosion zone may keep a sleeved card's detail open.
+    if (previewCard.cardlocation === 'EROSION_BACK') {
+      const live = Object.values(game?.players || {}).flatMap((p: PlayerState) => p.erosionBack)
+        .find(card => card?.gamecardId === previewCard.gamecardId && card?.id);
+      if (live !== previewCard) setPreviewCard(live || null);
+      return;
+    }
 
     const latestCard = findCardInGame(previewCard.gamecardId);
     if (latestCard && latestCard !== previewCard) {
       setPreviewCard(latestCard);
     }
-  }, [findCardInGame, previewCard]);
+  }, [findCardInGame, previewCard, game]);
 
   // Error Toast timeout
   useEffect(() => {
@@ -910,35 +900,34 @@ export const BattleField: React.FC = () => {
       const game = gameRef.current;
       if (!game) return;
 
-      const now = Date.now();
-      const elapsed = now - (game.phaseTimerStart || now);
+      const now = game.cinema ? cinema.clock.now() : Date.now();
+      const elapsed = Math.max(0, now - Math.max(game.phaseTimerStart || now, game.cinema ? cinema.clock.until : 0));
 
       const me = game.players[myUid];
       const isAnimationPlaying = battleAnimationsEnabled && getBattleAnimationPlaybackGroup(battleAnimationsRef.current?.events || []).length > 0;
-      const isWaiting = game.isResolvingStack ||
+      const isWaiting = game.cinema ? now < cinema.clock.until : game.isResolvingStack ||
         game.currentProcessingItem ||
         game.pendingQuery ||
         (game.battleState && game.battleState.askConfront) ||
         isAnimationPlaying;
 
-      const activeTimerUid = game.priorityPlayerId ||
-        (game.phase === 'DEFENSE_DECLARATION'
-          ? game.playerIds.find(uid => uid !== game.playerIds[game.currentTurnPlayer])
-          : game.playerIds[game.currentTurnPlayer]);
+      const activeTimerUid = game.phase === 'MULLIGAN' && !me?.mulliganDone
+        ? myUid : getActiveTimerPlayerUid(game);
       const remaining = me ? Math.max(0, (me.timeRemaining || 0) - ((!isWaiting && me.uid === activeTimerUid) ? elapsed : 0)) : 0;
 
       const newTimerValue = Math.ceil(remaining / 1000);
       setTimer(prev => prev !== newTimerValue ? newTimerValue : prev);
     };
 
-    const interval = setInterval(updateTimer, 500);
+    updateTimer();
+    const interval = setInterval(updateTimer, 200);
     return () => clearInterval(interval);
-  }, [gameId, myUid, isSpectator]);
+  }, [gameId, myUid, isSpectator, cinema.locked, cinema.clock]);
 
   useEffect(() => {
     if (!strategyReady || !game || !gameId) return;
     const isCounteringPriority = game.phase === 'COUNTERING' && game.priorityPlayerId === myUid;
-    if (isBattleAnimationBlockingUi && !isCounteringPriority) return;
+    if (isBattleAnimationBlockingUi) return;
     if (game.pendingQuery || game.isResolvingStack || game.currentProcessingItem) return;
     
     // Empty-field defense is resolved by the server, including during bot turns.
@@ -983,7 +972,7 @@ export const BattleField: React.FC = () => {
 
       hydrateGameState(newState);
       setGame(prev => {
-        if (!prev) return newState;
+        if (!prev || newState.cinema) return newState;
         const isSameTimerWindow =
           prev.phase === newState.phase &&
           prev.currentTurnPlayer === newState.currentTurnPlayer &&
@@ -1021,6 +1010,7 @@ export const BattleField: React.FC = () => {
     
     applyGameStateRef.current = applyGameState;
 
+    preloadPortraits();
     loadCardLibrary().then(() => {
       if (!active) return;
       cardLibraryReady = true;
@@ -1040,6 +1030,8 @@ export const BattleField: React.FC = () => {
 
     const onGameStateUpdate = (newState: any) => {
       if (newState.gameId !== gameId) return;
+      markCinemaArrival(newState.cinema);
+      preloadCinemaCards(newState.cinema?.events);
       if (!cardLibraryReady) {
         pendingStates.push(newState);
         if (newState.animationHint) {
@@ -1049,6 +1041,11 @@ export const BattleField: React.FC = () => {
             queued: pendingStates.length
           });
         }
+        return;
+      }
+      if (newState.cinema) {
+        applyGameState(newState);
+        lastAppliedGameRef.current = newState;
         return;
       }
       const isConfrontationChainHint = newState.animationHint?.type === 'CONFRONTATION_CHAIN';
@@ -1130,7 +1127,7 @@ export const BattleField: React.FC = () => {
         if (!prev) return prev;
         const next = {
           ...prev,
-          phaseTimerStart: patch.phaseTimerStart ? Date.now() : prev.phaseTimerStart,
+          phaseTimerStart: patch.phaseTimerStart ? (prev.cinema ? patch.phaseTimerStart : Date.now()) : prev.phaseTimerStart,
           players: { ...prev.players }
         } as GameState;
         if (patch.players) {
@@ -1177,39 +1174,41 @@ export const BattleField: React.FC = () => {
   useEffect(() => {
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible' && gameId && myUid) {
+        cinema.requestSync();
         console.log('[BattleField] App visible, re-joining game...');
         socket.emit('joinGame', { gameId, uid: myUid, seat });
       }
     };
     document.addEventListener('visibilitychange', handleVisibilityChange);
-    return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
-  }, [gameId, myUid, seat]);
+    socket.on('disconnect', cinema.requestSync);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      socket.off('disconnect', cinema.requestSync);
+    };
+  }, [gameId, myUid, seat, cinema.requestSync]);
 
   // Join game effect
   useEffect(() => {
     if (!gameId || gameId === 'undefined') return;
-    if (seat === 'player' && !deckId && !gameId.startsWith('friend_') && !gameId.startsWith('bugcup_') && !gameId.startsWith('sandbox_')) return;
 
+    // A seat initialized on another device has no local deck selection.
+    // The server checks membership and keeps the original deck for that seat.
+    let joinedSocket: string | undefined;
     const performJoin = () => {
+      if (!socket.id || joinedSocket === socket.id) return;
+      joinedSocket = socket.id;
       console.log('[BattleField] Emitting joinGame:', gameId);
       lastJoinEmitRef.current = Date.now();
       socket.emit('joinGame', { gameId, deckId, seat });
     };
 
-    const token = localStorage.getItem('token');
-    const authAndJoin = () => {
-      if (isSocketAuthenticated()) {
-        performJoin();
-      } else if (token) {
-        if (!socket.connected) socket.connect();
-        socket.once('authenticated', performJoin);
-        socket.emit('authenticate', token);
-      }
-    };
-
-    authAndJoin();
+    socket.on('authenticated', performJoin);
+    if (isSocketAuthenticated()) performJoin();
+    else if (!socket.connected) socket.connect();
 
     return () => {
+      socket.off('authenticated', performJoin);
+      if (!socket.connected || joinedSocket !== socket.id) return;
       console.log('[BattleField] Emitting leaveGame:', gameId);
       if (!gameId.startsWith('friend_') && !gameId.startsWith('sandbox_')) {
         socket.emit('leaveGame', gameId);
@@ -1223,7 +1222,6 @@ export const BattleField: React.FC = () => {
     if (!gameId || (!gameId.startsWith('friend_') && !gameId.startsWith('sandbox_'))) return;
     if (!myUid || seat !== 'player') return;
     if (me && opponent) return;
-    if (seat === 'player' && !deckId && !gameId.startsWith('friend_') && !gameId.startsWith('bugcup_') && !gameId.startsWith('sandbox_')) return;
 
     const timeout = window.setTimeout(() => {
       if (Date.now() - lastJoinEmitRef.current < 1200) return;
@@ -1718,7 +1716,7 @@ export const BattleField: React.FC = () => {
     : undefined;
   const pendingTriggerSourceCardMeta = pendingTriggerSourceCard
     ? {
-        ignoreSkin: shouldIgnoreSkinForCard(pendingTriggerSourceCard, { ownerUid: displayedPendingQuery?.playerUid })
+      isFaceDown: pendingTriggerSourceCard.cardlocation === 'EROSION_BACK',
       }
     : undefined;
   const isEffectPaymentQuery =
@@ -2069,6 +2067,9 @@ export const BattleField: React.FC = () => {
       if (option.disabled || !option.card) return false;
       if (!isDirectTargetZoneOption(option)) return false;
       const optionId = getPendingOptionId(option);
+      if (card.gamecardId && option.card.gamecardId) {
+        return option.card.gamecardId === card.gamecardId;
+      }
       return optionId === card.gamecardId ||
         optionId === card.id ||
         option.card.id === card.id ||
@@ -2080,6 +2081,9 @@ export const BattleField: React.FC = () => {
     return selectablePendingQueryOptions.find(option => {
       if (option.disabled || !option.card) return false;
       const optionId = getPendingOptionId(option);
+      if (card.gamecardId && option.card.gamecardId) {
+        return option.card.gamecardId === card.gamecardId;
+      }
       return optionId === card.gamecardId ||
         optionId === card.id ||
         option.card.gamecardId === card.gamecardId ||
@@ -2124,6 +2128,7 @@ export const BattleField: React.FC = () => {
     if (e) e.stopPropagation();
 
     if (zone === 'play') {
+      if (!isSpectator && !isDebugEnabled && selectDirectTargetCard(card, zone)) return;
       setPreviewCard(card);
       return;
     }
@@ -2866,7 +2871,7 @@ export const BattleField: React.FC = () => {
             >
               <div className="flex max-h-[90vh] w-full max-w-4xl flex-col gap-5 overflow-y-auto rounded-3xl border border-white/10 bg-zinc-950 p-4 shadow-2xl md:grid md:grid-cols-[320px_1fr] md:p-6" onClick={e => e.stopPropagation()}>
                 <img
-                  src={getPreviewFullImage(previewCard)}
+                  {...previewFaceProps(previewCard)}
                   alt={displayedPreviewCard.fullName}
                   className="aspect-[3/4] w-full rounded-2xl bg-black/40 object-contain"
                   draggable={false}
@@ -2947,7 +2952,7 @@ export const BattleField: React.FC = () => {
             >
               <div className="flex max-h-[90vh] w-full max-w-4xl flex-col gap-5 overflow-y-auto rounded-3xl border border-white/10 bg-zinc-950 p-4 shadow-2xl md:grid md:grid-cols-[320px_1fr] md:p-6" onClick={e => e.stopPropagation()}>
                 <img
-                  src={getPreviewFullImage(previewCard)}
+                  {...previewFaceProps(previewCard)}
                   alt={displayedPreviewCard.fullName}
                   className="aspect-[3/4] w-full rounded-2xl bg-black/40 object-contain"
                   draggable={false}
@@ -2997,10 +3002,17 @@ export const BattleField: React.FC = () => {
 
   return (
     <div
+      inert={cinema.locked}
+      data-cinema-locked={cinema.locked || undefined}
       className="battle-field h-screen pt-0 md:pt-16 bg-[#050505] flex flex-col overflow-hidden select-none font-sans relative safe-area-inset pb-[calc(env(safe-area-inset-bottom)+8px)] md:pb-0"
       onClick={() => setCardMenu(null)}
     >
-      <div className="fixed right-3 top-3 z-[2200] flex max-w-[calc(100vw-1.5rem)] flex-wrap items-center justify-end gap-1.5 rounded-2xl border border-white/10 bg-black/55 p-1 shadow-2xl backdrop-blur-xl md:right-5 md:top-5 md:max-w-[calc(100vw-2.5rem)] md:flex-nowrap md:gap-2 md:rounded-full">
+      <div className="duel-utilities fixed right-3 top-3 z-[2200] flex max-w-[calc(100vw-1.5rem)] flex-wrap items-center justify-end gap-1.5 rounded-2xl border border-white/10 bg-black/55 p-1 shadow-2xl backdrop-blur-xl md:right-5 md:top-5 md:max-w-[calc(100vw-2.5rem)] md:flex-nowrap md:gap-2 md:rounded-full">
+        <button type="button" title={audio.muted ? '开启对局音效' : '静音对局音效'}
+          aria-pressed={audio.muted} onClick={audio.toggleMute}
+          className="flex h-8 w-8 items-center justify-center rounded-full border border-white/10 bg-white/5 text-white/70 hover:border-[#f27d26] md:h-9 md:w-9">
+          {audio.muted ? <VolumeX size={17}/> : <Volume2 size={17}/>}
+        </button>
         <button
           type="button"
           onClick={event => {
@@ -3416,8 +3428,8 @@ export const BattleField: React.FC = () => {
         {/* Top Bar: Phase & Turn */}
         <div className="flex-1 flex flex-col min-h-0 min-w-0 relative">
           {/* Playground Area */}
-          <div className="flex-1 flex items-center justify-center p-0 md:p-4 bg-[radial-gradient(circle_at_center,_rgba(242,125,38,0.03)_0%,_transparent_70%)] overflow-auto">
-            <div className="w-full lg:w-[1920px] h-full md:h-auto md:aspect-video lg:shrink-0 md:shadow-[0_0_80px_rgba(0,0,0,0.9)] md:rounded-2xl overflow-hidden md:border-2 border-white/10 relative bg-black">
+          <div ref={fitArena} className="flex-1 min-h-0 flex items-center justify-center bg-[radial-gradient(circle_at_center,_rgba(242,125,38,0.03)_0%,_transparent_70%)] overflow-hidden">
+            <div className="duel-table w-full h-full md:w-[1280px] md:h-[1080px] shrink-0 md:shadow-[0_0_80px_rgba(0,0,0,0.9)] md:rounded-2xl overflow-hidden md:border-2 border-white/10 relative bg-black">
               {opponent && (
                 <PlayField
                   player={me}
@@ -3441,7 +3453,8 @@ export const BattleField: React.FC = () => {
                   highlightedCardIds={highlightedCardIds}
                   selectedTargetIds={visibleSelectedTargetIds}
                   selectedTargetCardIds={visibleSelectedTargetCardIds}
-                  animatingCardIds={animatingCardIds}
+                  animatingCardIds={game.cinema ? cinema.masked : animatingCardIds}
+                  cinemaLocked={cinema.locked}
                   onSurrender={() => {
                     if (isSpectator) {
                       handleSpectatorExit();
@@ -3509,7 +3522,6 @@ export const BattleField: React.FC = () => {
                   isPopupHidden={isInteractionHidden}
                   onHidePopup={() => setIsPopupHidden(true)}
                   onExpand={() => setIsPopupHidden(false)}
-                  ignoreOpponentCardSkins={!showOpponentCardSkins}
                   handEffectsEnabled={handEffectsEnabled}
                   sandboxEditMode={isDebugEnabled}
                   onSandboxZoneClick={openDebugTarget}
@@ -3536,11 +3548,12 @@ export const BattleField: React.FC = () => {
                   }
                 />
               )}
-              <BattleAnimationLayer
+              {game.cinema ? <DuelCinemaLayer game={game} clock={cinema.clock} locked={cinema.locked}
+                active={cinema.active} cardBackUrl={cardBackUrl} reduced={!battleAnimationsEnabled} /> : <BattleAnimationLayer
                 events={battleAnimations.events}
                 enabled={battleAnimationsEnabled}
                 onEventComplete={battleAnimations.dismiss}
-              />
+              />}
               <CardHoverPreviewPortal card={hoverPreviewCard} />
             </div>
           </div>
@@ -4190,7 +4203,7 @@ export const BattleField: React.FC = () => {
             initial={{ opacity: 0, y: 18 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: 18 }}
-            className="pointer-events-none fixed inset-x-0 bottom-24 z-[720] flex justify-center px-4"
+            className="duel-target-tools pointer-events-none fixed inset-x-0 bottom-24 z-[720] flex justify-center px-4"
           >
             <div className="pointer-events-auto flex w-full max-w-2xl flex-col gap-2 rounded-xl border border-[#f27d26]/35 bg-zinc-950/95 px-4 py-3 shadow-[0_18px_48px_rgba(0,0,0,0.55)] backdrop-blur-xl md:flex-row md:items-center md:justify-between">
               <div className="min-w-0">
@@ -4270,7 +4283,6 @@ export const BattleField: React.FC = () => {
                   zoneLabel,
                   isMine: o.isMine,
                   isFaceDown: isHiddenExile || isHiddenErosionBack,
-                  ignoreSkin: shouldIgnoreSkinForCard(card, { isOpponent: o.isMine === false })
                 }
               ];
             })
@@ -4280,6 +4292,7 @@ export const BattleField: React.FC = () => {
         maxSelections={displayedPendingQuery?.maxSelections}
         featuredCard={pendingTriggerSourceCard}
         featuredCardMeta={pendingTriggerSourceCardMeta}
+        onCardPreview={setPreviewCard}
         onCardClick={(card) => {
           const optionId = card.gamecardId || card.id;
           const option = pendingQueryOptions.find(o =>
@@ -4288,6 +4301,7 @@ export const BattleField: React.FC = () => {
             o.card?.id === optionId
           );
           if (option?.disabled) return;
+          if (option?.card?.cardlocation === 'EROSION_BACK' && selectDirectTargetCard(option.card, 'erosion_back')) return;
           const selectedOptionId = option ? getPendingOptionId(option) : optionId;
 
           setSelectedQueryIds(prev => {
@@ -4512,7 +4526,7 @@ export const BattleField: React.FC = () => {
 
       {/* Game Over Modal */}
       <AnimatePresence>
-        {game?.gameStatus === 2 && isSpectator && (
+        {!cinema.locked && game?.gameStatus === 2 && isSpectator && (
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
@@ -4537,7 +4551,7 @@ export const BattleField: React.FC = () => {
       </AnimatePresence>
 
       <AnimatePresence>
-        {game?.gameStatus === 2 && !isSpectator && (
+        {!cinema.locked && game?.gameStatus === 2 && !isSpectator && (
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
@@ -4690,7 +4704,7 @@ export const BattleField: React.FC = () => {
                 </h2>
                 <div className="relative aspect-[3/4] w-full max-w-[240px] md:max-w-none rounded-2xl overflow-hidden shadow-2xl ring-2 ring-[#f27d26]/30 bg-black/40">
                   <img
-                    src={getPreviewFullImage(displayedPreviewCard)}
+                    {...previewFaceProps(displayedPreviewCard)}
                     alt={displayedPreviewCard.fullName}
                     className="w-full h-full object-contain"
                     referrerPolicy="no-referrer"

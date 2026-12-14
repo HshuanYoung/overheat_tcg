@@ -37,6 +37,92 @@
   box-shadow: 0 0 20px rgba(234, 179, 8, 0.4);
 }
 
+.duel-table { zoom: var(--duel-scale, 1); }
+/* The web table scales down as one unit. Keep both status targets readable
+   in landscape and reserve room for each neighboring card stack. */
+.duel-status-column { container-type: size; }
+.duel-status-column > :not([data-player-status]) {
+  width: min(100%, calc((100cqh - 48px) * 0.375));
+}
+.duel-status-column [data-player-status] > button {
+  height: clamp(36px, calc(30px / var(--duel-scale, 1)), 82px);
+  font-size: clamp(14px, calc(12px / var(--duel-scale, 1)), 36px);
+}
+.duel-status-column [data-player-status] > button > span { font-size: inherit; }
+.duel-status-column [data-player-status] > button > svg { width: 1em; height: 1em; }
+@media (min-width: 768px) and (max-height: 707px) {
+  .duel-status-column [data-player-status] { grid-template-columns: 1fr; }
+}
+/* Give the collapsed chooser its own row instead of covering selectable cards.
+   At the desktop breakpoint the table already reserves a 64px toolbar. */
+@media (max-width: 767px), (max-height: 760px) {
+  .duel-target-tools {
+    position: relative;
+    inset: auto;
+    flex: none;
+    padding: 4px;
+  }
+  .duel-target-tools > div {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+    padding: 5px 8px;
+  }
+  .duel-target-tools button { padding-inline: clamp(5px, 1.5vw, 12px); }
+}
+@media (min-width: 768px) and (max-height: 760px) {
+  .duel-target-tools {
+    position: absolute;
+    inset: 4px 19rem auto max(4px, env(safe-area-inset-left));
+    justify-content: flex-start;
+  }
+}
+@media (min-width: 560px) and (max-width: 767px) and (max-height: 460px) {
+  .duel-target-tools { padding-right: 16rem; }
+  .battle-field:has(.duel-target-tools) .duel-utilities {
+    top: auto;
+    bottom: calc(1rem + env(safe-area-inset-bottom));
+  }
+}
+@media (orientation: landscape) and (max-height: 600px) {
+  .duel-target-picker { max-height: 62dvh; }
+  .duel-target-picker > .relative { padding-block: 4px; gap: 2px; }
+  .duel-target-picker .duel-target-cards { min-height: 0; overflow-y: auto; }
+  .duel-target-picker .duel-target-option { width: clamp(54px, calc((62dvh - 134px) * 0.75), 128px); }
+}
+.battle-field [data-arriving] {
+  visibility: hidden;
+  pointer-events: none;
+}
+.duel-combat-badge {
+  position: absolute;
+  z-index: 30;
+  pointer-events: none;
+  user-select: none;
+  width: 38%;
+  left: 31%;
+  top: 12%;
+  filter: drop-shadow(0 1px 3px #080a13) drop-shadow(0 0 6px #ff382a);
+}
+.duel-combat-badge[data-combat="defend"] {
+  filter: drop-shadow(0 1px 3px #080a13) drop-shadow(0 0 6px #1996ff);
+}
+.duel-cinema {
+  position: fixed;
+  inset: 0;
+  height: 100%;
+  width: 100%;
+  pointer-events: none;
+  z-index: 97;
+}
+.duel-cinema[data-locked] {
+  z-index: 2147483646;
+  pointer-events: auto;
+  user-select: none;
+  touch-action: none;
+}
+
 /* Rarity Styles (Halos) */
 .rarity-border-cu {
   border-color: #e5e7eb !important;

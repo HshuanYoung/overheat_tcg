@@ -1,4 +1,5 @@
 import { Card, CardEffect } from '../types/game';
+import { noteTurnRule } from '../lib/playerOngoingEffects';
 import { AtomicEffectExecutor } from '../services/AtomicEffectExecutor';
 import { canActivateDefaultTiming, canPutUnitOntoBattlefield, createSelectCardQuery, moveCard, moveCardAsCost, ownUnits } from './BaseUtil';
 
@@ -123,6 +124,7 @@ const effect_101140344_ten_prevent_damage: CardEffect = {
   },
   execute: async (instance, gameState, playerState) => {
     (playerState as any).preventAllDamageTurn = gameState.turnCount;
+    noteTurnRule(playerState, gameState.turnCount, 'preventAllDamage', instance, true);
     (playerState as any).preventAllDamageSourceName = instance.fullName;
     gameState.logs.push(`[${instance.fullName}] 本回合防止 ${playerState.displayName} 将要受到的所有伤害。`);
   }

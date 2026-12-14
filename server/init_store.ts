@@ -1,6 +1,6 @@
 import { pool, dbInit } from './db';
 import { initServerCardLibrary } from './card_loader';
-import { getLiveCardInventoryVariations } from './card_inventory';
+import { getStarterCardInventoryVariations } from './card_inventory';
 
 
 async function initStore() {
@@ -54,7 +54,7 @@ async function initStore() {
 
         // 4. Give all existing users the initial card collection (4 copies of each base card)
         const users = await conn.query('SELECT id FROM users');
-        const cardVariations = getLiveCardInventoryVariations();
+        const cardVariations = getStarterCardInventoryVariations();
 
         for (const user of users) {
             for (const card of cardVariations) {

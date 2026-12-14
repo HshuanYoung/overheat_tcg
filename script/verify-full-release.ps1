@@ -7,14 +7,14 @@ $dir = "$root/reports/P3-full"
 $coverage = Get-Content "$dir/effect-coverage.json" -Raw -Encoding UTF8 | ConvertFrom-Json
 $mobile = Get-Content "$dir/android-parity.json" -Raw -Encoding UTF8 | ConvertFrom-Json
 $summary = $coverage.summary
-if ($coverage.mode -ne 'web-lua' -or $coverage.rows.Count -ne 956 -or
-    $coverage.groups.all.resolved -ne 895 -or $coverage.groups.all.marker -ne 41 -or
+if ($coverage.mode -ne 'web-lua' -or $coverage.rows.Count -ne 965 -or
+    $coverage.groups.all.resolved -ne 904 -or $coverage.groups.all.marker -ne 41 -or
     $coverage.groups.all.replacement -ne 1 -or $coverage.groups.all.plain -ne 19) {
     throw 'Check each resolved effect, native marker and movement replacement'
 }
-if ($summary.matched -ne 956 -or $summary.cases -ne 956 -or $summary.webErrors -or
-    $summary.printings -ne 650 -or $summary.ids -ne 644 -or $summary.effectInstances -ne 937 -or
-    $summary.uniqueEffects -ne 926 -or $mobile.matched -ne 956 -or $mobile.differences.Count) {
+if ($summary.matched -ne 965 -or $summary.cases -ne 965 -or $summary.webErrors -or
+    $summary.printings -ne 654 -or $summary.ids -ne 644 -or $summary.effectInstances -ne 946 -or
+    $summary.uniqueEffects -ne 926 -or $mobile.matched -ne 965 -or $mobile.differences.Count) {
     throw 'Incomplete or inconsistent all-card parity reports'
 }
 $expected = Get-Content "$root/build/p1-native/full/pack.inc" -Tail 1
@@ -42,7 +42,7 @@ $packages = foreach ($file in $files.Keys) {
 }
 $report = [ordered]@{schema=1; version='0.3.2'; pack=$version; packages=$packages
     coverage=$summary; cases=$coverage.groups.all; androidCases=$mobile.matched
-    cardImages=649; androidTestDevice='Android x86_64 emulator'; build='offline test'}
+    cardImages=652; androidTestDevice='Android x86_64 emulator'; build='offline test'}
 $json = $report | ConvertTo-Json -Depth 8
 $sums = ($packages | ForEach-Object { $_.sha256 + '  ' + $_.file }) -join [Environment]::NewLine
 $rows = foreach ($group in ($coverage.rows | Group-Object ref)) {
@@ -64,7 +64,7 @@ $rows = foreach ($group in ($coverage.rows | Group-Object ref)) {
         '已核对平台' = 'Web / Windows / Android x86_64'
     }
 }
-if ($rows.Count -ne 650) { throw 'Unexpected number of verified printings' }
+if ($rows.Count -ne 654) { throw 'Unexpected number of verified printings' }
 $csv = ($rows | ConvertTo-Csv) -join [Environment]::NewLine
 $csvPath = Join-Path $dir 'cards.csv'
 if ($Check) {

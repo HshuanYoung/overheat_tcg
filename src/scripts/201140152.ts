@@ -1,4 +1,5 @@
 import { Card, CardEffect } from '../types/game';
+import { noteTurnRule } from '../lib/playerOngoingEffects';
 import { AtomicEffectExecutor } from '../services/AtomicEffectExecutor';
 import { createChoiceQuery, discardHandCost, moveCard, story } from './BaseUtil';
 
@@ -29,6 +30,7 @@ const modeOptions = (playerState: any) => {
 
 const applyProtection = (gameState: any, playerState: any, instance: Card) => {
   (playerState as any).uncounterableActionsTurn = gameState.turnCount;
+  noteTurnRule(playerState, gameState.turnCount, 'uncounterableActions', instance, true);
   (playerState as any).cardEffectsCannotBeNegatedTurn = gameState.turnCount;
   (playerState as any).quickMysterySourceName = instance.fullName;
   const currentItem = gameState.currentProcessingItem as any;

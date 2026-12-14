@@ -30,5 +30,17 @@ void fragment() {
 	float sparkle = .66 + .34 * sin(stars * 60. + clock * 1.1);
 	tint += vec3(.74,.77,.58)*step(.78,stars)*stroke(length(fract(uv * 3.)-.5), .011)*sparkle;
 	tint += vec3(.22,.115,.04) * lobby * smoothstep(1., 10., uv.x - uv.y);
+	if (lobby < 0.5) {
+		vec2 xy = (SCREEN_UV - vec2(0.5, 0.463)) * vec2(1.77778, 1.0);
+		float d = length(xy);
+		float line = stroke(d - 0.693, .008) + stroke(d - .677, .001);
+		float ticks = stroke(sin(atan(xy.y,xy.x)*108.),.09)*stroke(d-.654,.009);
+		float seams = stroke(fract((xy.y+.09)*3.5)-.5,.001)
+			+ stroke(fract((xy.x+xy.y)*2.)-.5,.001);
+		vec3 base = mix(vec3(.065,.153,.245),vec3(.215,.093,.113),step(xy.y,0.0));
+		base *= 1.42 - smoothstep(.21,1.03,d)*.94;
+		base += vec3(.32,.27,.17) * line * .28 + ticks * .15 + .038 * seams;
+		tint = base + vec3(.075,.068,.064) * stroke(d-.15,.003);
+	}
 	ALBEDO = tint;
 }

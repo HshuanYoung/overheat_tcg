@@ -15,6 +15,11 @@ static var body: Font
 static var bold: Font
 static var crest: SystemFont
 static var cache: Dictionary = {}
+const OHR_ART := ["101100096","102050090","105110115"]
+
+static func is_ohr(card: Dictionary) -> bool:
+	var ref := str(card.get("uniqueId", ""))
+	return ref.get_slice(":",0) in OHR_ART and ref.get_slice(":",1) == "OHR" and card.get("rarity","OHR") == "OHR"
 
 static func _face(source: Font, weight: int, use_bundled: bool) -> Font:
 	# Noto Sans SC's variable face defaults to weight 100. Select the weight
@@ -47,7 +52,9 @@ static func art(ref: String) -> Texture2D:
 	var base := ref.left(9)
 	if not base.is_valid_int() or base.length() != 9:
 		return null
-	if ref.get_slice(":", 1) == "PR":
+	if ref.get_slice(":", 1) == "OHR" and base in OHR_ART:
+		base = "OHR/" + base
+	elif ref.get_slice(":", 1) == "PR":
 		if ResourceLoader.exists("res://art/PR/" + base + ".jpg") or ResourceLoader.exists("res://art/PR/" + base + ".png"):
 			base = "PR/" + base
 	if not cache.has(base):
@@ -64,6 +71,12 @@ static func art(ref: String) -> Texture2D:
 
 static func face(card: Dictionary) -> Texture2D:
 	return art(card.get("uniqueId", card.get("ref", "")))
+
+# A back-erosion sleeve may carry a public printing. Hidden zones and
+# placeholders from older servers must never open a detail panel.
+static func can_inspect(card: Dictionary) -> bool:
+	return not card.get("faceDown", false) or (card.get("sourceZone", card.get("zone", "")) == "back" \
+		and card.get("type", "CHOICE") != "CHOICE" and not str(card.get("ref", "")).is_empty())
 
 static func clear(parent: Node) -> void:
 	for child in parent.get_children():

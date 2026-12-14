@@ -1,5 +1,6 @@
 import { Card, GameState, PlayerState, CardEffect, GameEvent, TriggerLocation } from '../types/game';
 import { EventEngine } from '../services/EventEngine';
+import { recordMovement } from '../lib/duelCinema';
 import { AtomicEffectExecutor } from '../services/AtomicEffectExecutor';
 
 const getErosionCount = (player: PlayerState) => {
@@ -16,7 +17,7 @@ const findCardInUnitZone = (gameState: GameState, gamecardId: string): Card | un
   return undefined;
 };
 
-const moveAndShiftToErosionBack = (player: PlayerState, targetCard: Card) => {
+const moveAndShiftToErosionBack = (gameState: GameState, player: PlayerState, targetCard: Card) => {
   // 1. Remove from Front
   const frontIdx = player.erosionFront.findIndex(c => c?.gamecardId === targetCard.gamecardId);
   if (frontIdx !== -1) player.erosionFront[frontIdx] = null;
@@ -31,6 +32,7 @@ const moveAndShiftToErosionBack = (player: PlayerState, targetCard: Card) => {
     player.erosionBack[i] = player.erosionBack[i - 1];
   }
   player.erosionBack[0] = targetCard;
+  recordMovement(gameState, targetCard, player.uid, 'EROSION_FRONT', frontIdx, player.uid);
 };
 
 const universalEquipEffect: CardEffect = {
@@ -146,7 +148,7 @@ const goddessTriggerEffect: CardEffect = {
 
     if (frontalCards.length === 1) {
       const targetCard = frontalCards[0];
-      moveAndShiftToErosionBack(opponent, targetCard);
+      moveAndShiftToErosionBack(gameState, opponent, targetCard);
       gameState.logs.push(`[效果] ${opponent.displayName} 的侵蚀卡 [${targetCard.fullName}] 已由于 ${card.fullName} 的效果移动到侵蚀区背面。`);
     } else {
       gameState.pendingQuery = {
@@ -174,7 +176,7 @@ const goddessTriggerEffect: CardEffect = {
     selections.forEach(sid => {
       const c = opponent.erosionFront.find(card => card?.gamecardId === sid);
       if (c) {
-        moveAndShiftToErosionBack(opponent, c);
+        moveAndShiftToErosionBack(gameState, opponent, c);
         gameState.logs.push(`[系统] ${opponent.displayName} 的卡片 [${c.fullName}] 移动到侵蚀区背面 (雅典娜效果)`);
       }
     });

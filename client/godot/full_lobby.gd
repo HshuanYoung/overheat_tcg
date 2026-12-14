@@ -67,10 +67,12 @@ func prepare(default_code: String) -> bool:
 		for card in result.get("cards",[]):
 			card.zone = "library"
 			cards[card.uniqueId] = card
-		if cards.size() != 650:
+		if cards.size() != 654:
 			cards.clear()
 			problem.emit("卡库数据不完整，请检查安装内容。")
 			return false
+		if default_code.is_empty():
+			return true
 		starter = Array(engine.decode_code(default_code))
 		if starter.size() != 50:
 			cards.clear()

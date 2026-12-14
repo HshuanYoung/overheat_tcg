@@ -1,4 +1,5 @@
 import { Card, CardEffect } from '../types/game';
+import { noteTurnRule } from '../lib/playerOngoingEffects';
 import { AtomicEffectExecutor, createSelectCardQuery, discardHandCost, ensureData, getOpponentUid, isBattleFreeContext, wealthCount } from './BaseUtil';
 
 const MODE_BATTLE_SHELTER = 'BATTLE_SHELTER';
@@ -104,6 +105,7 @@ const cardEffects: CardEffect[] = [{
         data.preventBattleDestroyForBattleSourceName = instance.fullName;
       });
       (playerState as any).preventAllDamageTurn = gameState.turnCount;
+      noteTurnRule(playerState, gameState.turnCount, 'preventAllDamage', instance, true);
       (playerState as any).preventAllDamageSourceName = instance.fullName;
       return;
     }

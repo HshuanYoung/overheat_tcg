@@ -1,15 +1,16 @@
 import React, { createContext, useContext, useMemo, useRef, useState } from 'react';
-import { motion, AnimatePresence } from 'motion/react';
-import { Card, PlayerOngoingEffect, PlayerState, StackItem, GameState, SandboxEditableZone, SandboxPlayerKey } from '../types/game';
+import { motion } from 'motion/react';
+import { Card, PlayerState, StackItem, GameState, SandboxEditableZone, SandboxPlayerKey } from '../types/game';
 import { CardComponent } from './Card';
 import { StandardPopup } from './StandardPopup';
+import { useErosionInspection } from '../hooks/useErosionInspection';
 import { KeywordBadges } from './KeywordBadges';
 import { CardHoverPreviewPortal } from './CardHoverPreviewPortal';
 import { GameService } from '../services/gameService';
-import { ArrowDown, Shield, Sword, Zap, Flag, Play, X, LogOut, Coins, Sparkles, Hourglass } from 'lucide-react';
+import { ArrowDown, Shield, Sword, Zap, Flag, Play, LogOut, Hourglass } from 'lucide-react';
 import { cn } from '../lib/utils';
-import { getPlayerWealthCount } from '../lib/wealth';
-import { getPlayerOngoingEffects } from '../lib/playerOngoingEffects';
+import { getPlayerStatus } from '../lib/playerOngoingEffects';
+import { PlayerStatusControls } from './PlayerStatusControls';
 import { getPlayZoneProjection } from '../lib/playZoneProjection';
 
 export const AnimatingCardsContext = createContext<Set<string> | undefined>(undefined);
@@ -82,6 +83,7 @@ interface PlayFieldProps {
   sandboxCenterControls?: React.ReactNode;
   onHoverPreview?: (card: Card | null) => void;
   animatingCardIds?: Set<string>;
+  cinemaLocked?: boolean;
 }
 
 type HandDragState = {
@@ -116,10 +118,10 @@ const CardSlot: React.FC<{
   isHighlighted?: boolean;
   isSelectedForQuery?: boolean;
   querySelectionOrder?: number;
-  allowFaceDownHover?: boolean;
   ignoreSkin?: boolean;
   animationAnchor?: string;
-}> = ({ card, label, onClick, onPreview, onHover, className, isFaceUp = true, isExhausted, isSelectedForPayment, isDeck, count = 0, showCount = true, isAttacking, isDefending, isOpponent, isAllianceInitiator, displayMode, slotLabel, cardBackUrl, isHighlighted, isSelectedForQuery, querySelectionOrder, allowFaceDownHover = false, ignoreSkin = false, animationAnchor }) => {
+}> = ({ card, label, onClick, onPreview, onHover, className, isFaceUp = true, isExhausted, isSelectedForPayment, isDeck, count = 0, showCount = true, isAttacking, isDefending, isOpponent, isAllianceInitiator, displayMode, slotLabel, cardBackUrl, isHighlighted, isSelectedForQuery, querySelectionOrder, ignoreSkin = false, animationAnchor }) => {
+  const inspectErosion = useErosionInspection(onPreview);
   const animatingCardIds = useContext(AnimatingCardsContext);
   const stackOrders = useContext(StackOrderContext);
   const isAnimating = !!(card && animatingCardIds?.has(card.gamecardId));
@@ -156,15 +158,13 @@ const CardSlot: React.FC<{
           isAnimating && "!transition-none invisible pointer-events-none",
           className
         )}
-        onClick={(e) => {
-          if (onClick) onClick(e);
-          if (!isFaceUp && card && onPreview && !isOpponent) onPreview(card);
-        }}
-        onMouseEnter={() => card && (isFaceUp || allowFaceDownHover) && onHover?.(card)}
+        {...inspectErosion(isFaceUp ? null : card)}
+        onClick={onClick}
+        onMouseEnter={() => card && isFaceUp && onHover?.(card)}
         onMouseLeave={() => onHover?.(null)}
         onContextMenu={(e) => {
           e.preventDefault();
-          if (card && onPreview && (isFaceUp || !isOpponent)) onPreview(card);
+          if (card && onPreview && isFaceUp) onPreview(card);
         }}
       >
         {isDeck ? (
@@ -195,7 +195,13 @@ const CardSlot: React.FC<{
           </div>
         )}
 
-        {(isAttacking || isDefending || isDeclaredEffectTarget || isSelectedForQuery) && (
+        {(isAttacking || isDefending) && !isAnimating && (
+          <img src={isAttacking ? '/sfx/sword.png' : '/sfx/shield.png'}
+            alt={isAttacking ? '攻击' : '防御'} draggable={false}
+            className={cn('duel-combat-badge', isOpponent && 'rotate-180')}
+            data-combat={isAttacking ? 'attack' : 'defend'} />
+        )}
+        {(isDeclaredEffectTarget || isSelectedForQuery) && (
           <div
             className={cn(
               "pointer-events-none absolute inset-0 z-30 flex items-center justify-center",
@@ -206,23 +212,6 @@ const CardSlot: React.FC<{
               {isSelectedForQuery && (
                 <div className="relative flex h-9 w-9 items-center justify-center rounded-full border border-orange-100/80 bg-gradient-to-br from-[#d7b45a] via-[#f27d26] to-zinc-950 text-xs font-black text-black shadow-[0_12px_24px_rgba(242,125,38,0.65),inset_0_2px_6px_rgba(255,255,255,0.35)] md:h-11 md:w-11 md:text-sm">
                   {querySelectionOrder || '选'}
-                </div>
-              )}
-              {(isAttacking || isDefending) && (
-                <div
-                  className={cn(
-                    "relative flex h-9 w-9 items-center justify-center rounded-full border shadow-2xl md:h-11 md:w-11",
-                    isAttacking
-                      ? "border-red-200/80 bg-gradient-to-br from-red-500 via-rose-600 to-zinc-950 shadow-[0_12px_24px_rgba(239,68,68,0.55),inset_0_2px_6px_rgba(255,255,255,0.35)]"
-                      : "border-blue-100/80 bg-gradient-to-br from-sky-300 via-blue-600 to-zinc-950 shadow-[0_12px_24px_rgba(59,130,246,0.55),inset_0_2px_6px_rgba(255,255,255,0.35)]"
-                  )}
-                >
-                  <div className="absolute inset-1 rounded-full bg-white/10 blur-[1px]" />
-                  {isAttacking ? (
-                    <Sword className="relative h-5 w-5 -rotate-45 text-white drop-shadow-[0_3px_2px_rgba(0,0,0,0.75)] md:h-6 md:w-6" />
-                  ) : (
-                    <Shield className="relative h-5 w-5 text-white drop-shadow-[0_3px_2px_rgba(0,0,0,0.75)] md:h-6 md:w-6" />
-                  )}
                 </div>
               )}
               {isDeclaredEffectTarget && (
@@ -294,93 +283,6 @@ const HandZoneSlot: React.FC<{
   </button>
 );
 
-const OngoingEffectButton: React.FC<{
-  value: number;
-  effectCount: number;
-  isOpponent?: boolean;
-  onClick?: () => void;
-}> = ({ value, effectCount, isOpponent, onClick }) => {
-  const isActive = value > 0 || effectCount > 0;
-
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={cn(
-        "flex min-w-[64px] items-center justify-center gap-1 rounded-full border px-2 py-1 shadow-inner transition-all md:min-w-[76px] md:px-3",
-        isActive
-          ? "border-amber-300/45 bg-amber-400/15 text-amber-100 shadow-amber-500/10 hover:border-amber-200/70 hover:bg-amber-400/25"
-          : "border-white/5 bg-white/5 text-white/35 hover:border-white/15 hover:text-white/55",
-        isOpponent && "md:flex-row-reverse"
-      )}
-      title={isOpponent ? '查看对方持续效果' : '查看我方持续效果'}
-    >
-      <Coins className={cn("h-3.5 w-3.5 md:h-4 md:w-4", value > 0 ? "text-amber-300" : "text-white/35")} />
-      <span className="text-sm font-black italic tabular-nums md:text-base">{value}</span>
-      <span className="h-4 w-px bg-white/15" />
-      <Sparkles className={cn("h-3.5 w-3.5 md:h-4 md:w-4", effectCount > 0 ? "text-sky-300" : "text-white/35")} />
-      <span className="text-sm font-black italic tabular-nums md:text-base">{effectCount}</span>
-    </button>
-  );
-};
-
-const EFFECT_CATEGORY_LABELS: Record<PlayerOngoingEffect['category'], string> = {
-  CONTINUOUS: '永续效果',
-  TEMPORARY: '临时持续影响',
-  WEALTH: '财富来源'
-};
-
-const EFFECT_CATEGORY_STYLES: Record<PlayerOngoingEffect['category'], string> = {
-  CONTINUOUS: 'border-sky-300/30 bg-sky-400/10 text-sky-100',
-  TEMPORARY: 'border-rose-300/30 bg-rose-400/10 text-rose-100',
-  WEALTH: 'border-amber-300/30 bg-amber-400/10 text-amber-100'
-};
-
-const OngoingEffectsPanel: React.FC<{
-  effects: PlayerOngoingEffect[];
-}> = ({ effects }) => {
-  const grouped = (['CONTINUOUS', 'TEMPORARY', 'WEALTH'] as const).map(category => ({
-    category,
-    effects: effects.filter(effect => effect.category === category)
-  }));
-
-  if (effects.length === 0) {
-    return (
-      <div className="flex min-h-[180px] items-center justify-center rounded-2xl border border-white/10 bg-black/25 px-6 text-center text-sm font-bold text-white/45">
-        当前没有对该玩家生效的全局永续、临时持续影响或财富来源。
-      </div>
-    );
-  }
-
-  return (
-    <div className="grid gap-4 md:gap-5">
-      {grouped.map(group => group.effects.length > 0 && (
-        <section key={group.category} className="rounded-2xl border border-white/10 bg-black/25 p-4 md:p-5">
-          <div className="mb-3 flex items-center justify-between gap-3">
-            <h3 className="text-sm font-black tracking-widest text-white/80">{EFFECT_CATEGORY_LABELS[group.category]}</h3>
-            <span className="rounded-full border border-white/10 bg-white/5 px-2.5 py-1 text-xs font-black tabular-nums text-white/55">
-              {group.effects.length}
-            </span>
-          </div>
-          <div className="grid gap-2.5">
-            {group.effects.map(effect => (
-              <div
-                key={effect.id}
-                className={cn(
-                  "rounded-xl border px-3 py-2.5 shadow-inner",
-                  EFFECT_CATEGORY_STYLES[effect.category]
-                )}
-              >
-                <div className="text-xs font-black text-white/90">{effect.sourceCardName}</div>
-                <div className="mt-1 text-xs font-bold leading-relaxed text-white/70">{effect.description}</div>
-              </div>
-            ))}
-          </div>
-        </section>
-      ))}
-    </div>
-  );
-};
 
 const withEffectiveCostInfluence = (gameState: GameState | undefined, player: PlayerState | undefined, card: Card) => {
   if (!player) return { effectiveAcValue: card.acValue ?? 0, card };
@@ -453,6 +355,19 @@ const withEffectiveCostInfluence = (gameState: GameState | undefined, player: Pl
 
 const animationZoneAnchor = (uid: string, zone: string) => `player:${uid}:${zone}`;
 const animationUnitAnchor = (uid: string, index: number) => `player:${uid}:unit:${index}`;
+
+// An unanswered unit/item is still in PLAY. Projecting it onto the field
+// would make it appear twice and make a countered summon look successful.
+const fieldProjection = (player: PlayerState, game?: GameState) => {
+  if (!game?.cinema) return getPlayZoneProjection(player);
+  const projection = getPlayZoneProjection({ ...player, playZone: [] });
+  const waiting = game.cinema.waiting;
+  projection.storyCards = (player.playZone || []).filter((card, index) => {
+    projection.playZoneIndexByCardId.set(card.gamecardId, index);
+    return !waiting || waiting.index !== index || game.playerIds[waiting.owner] !== player.uid;
+  });
+  return projection;
+};
 const MIRRORED_UNIT_ROW_OFFSET_CLASS = {
   opponent: "translate-y-0",
   player: "translate-y-0"
@@ -476,8 +391,8 @@ const MIRRORED_DECK_EDGE_CLASS = {
   player: "border-white/20 scale-[0.8] md:scale-100 translate-y-1 md:translate-y-2"
 } as const;
 const MIRRORED_AUX_SIDEBAR_CLASS = {
-  opponent: "flex flex-col gap-1 md:gap-4 h-full justify-end",
-  player: "flex flex-col gap-1 md:gap-4 h-full justify-start"
+  opponent: "duel-status-column flex min-h-0 flex-col items-center gap-1 md:gap-4 h-full justify-end",
+  player: "duel-status-column flex min-h-0 flex-col items-center gap-1 md:gap-4 h-full justify-start"
 } as const;
 
 const CentralStoryPlayPile: React.FC<{
@@ -584,9 +499,6 @@ const CentralStoryPlayZone: React.FC<{
 const PlayerHalf: React.FC<{
   player: PlayerState;
   isOpponent?: boolean;
-  wealthValue?: number;
-  ongoingEffects?: PlayerOngoingEffect[];
-  onOpenOngoingEffects?: (player: PlayerState, isOpponent?: boolean) => void;
   onCardClick?: (card: Card, zone: string, index?: number, e?: React.MouseEvent) => void;
   onPreviewCard?: (card: Card) => void;
   onHoverCard?: (card: Card | null) => void;
@@ -595,7 +507,7 @@ const PlayerHalf: React.FC<{
   pendingPlayCard?: Card | null;
   selectedAttackers?: string[];
   selectedDefender?: string;
-  game?: GameState;
+  game: GameState;
   allianceInitiator?: string;
   cardBackUrl?: string;
   viewingZone?: { title: string, type: string, isOpponentZone?: boolean } | null;
@@ -608,11 +520,12 @@ const PlayerHalf: React.FC<{
   onSandboxZoneClick?: (target: { playerKey: SandboxPlayerKey; zone: SandboxEditableZone; index?: number; card?: Card | null }) => void;
   ignoreCardSkins?: boolean;
   handEffectsEnabled?: boolean;
-}> = ({ player, isOpponent, wealthValue = 0, ongoingEffects = [], onOpenOngoingEffects, onCardClick, onPreviewCard, onHoverCard, onPlayCard, paymentSelection, pendingPlayCard, selectedAttackers, selectedDefender, game, allianceInitiator, cardBackUrl, viewingZone, setViewingZone, highlightedCardIds, selectedTargetIds, selectedTargetCardIds, isSpectator, sandboxEditMode, onSandboxZoneClick, ignoreCardSkins = false, handEffectsEnabled = true }) => {
+}> = ({ player, isOpponent, onCardClick, onPreviewCard, onHoverCard, onPlayCard, paymentSelection, pendingPlayCard, selectedAttackers, selectedDefender, game, allianceInitiator, cardBackUrl, viewingZone, setViewingZone, highlightedCardIds, selectedTargetIds, selectedTargetCardIds, isSpectator, sandboxEditMode, onSandboxZoneClick, ignoreCardSkins = false, handEffectsEnabled = true }) => {
   const [hoveredHandCardId, setHoveredHandCardId] = useState<string | null>(null);
   const [draggingHandCard, setDraggingHandCard] = useState<HandDragState | null>(null);
   const suppressHandClickUntilRef = useRef(0);
   const stackOrders = useContext(HandStackOrderContext);
+  const arriving = useContext(AnimatingCardsContext);
 
   if (!player) return null;
   const sandboxPlayerKey: SandboxPlayerKey = isOpponent ? 'opponent' : 'player';
@@ -622,7 +535,13 @@ const PlayerHalf: React.FC<{
     return true;
   };
   const getCardCostDisplay = (card: Card) => withEffectiveCostInfluence(game, player, card);
-  const ongoingEffectCount = ongoingEffects.filter(effect => effect.category !== 'WEALTH').length;
+  const statusControls = (
+    <PlayerStatusControls
+      status={player.playerStatus || getPlayerStatus(game, player.uid)}
+      side={isSpectator ? (isOpponent ? '玩家2' : '玩家1') : isOpponent ? '对方' : '我方'}
+      other={isSpectator ? (isOpponent ? '玩家1' : '玩家2') : isOpponent ? '我方' : '对方'}
+    />
+  );
   const mirroredUnitRowOffsetClass = isOpponent
     ? MIRRORED_UNIT_ROW_OFFSET_CLASS.opponent
     : MIRRORED_UNIT_ROW_OFFSET_CLASS.player;
@@ -641,7 +560,7 @@ const PlayerHalf: React.FC<{
   const getStackOrder = (card?: Card | null) => card ? stackOrders?.get(card.gamecardId) : undefined;
   const hasHighlightedCardInZone = (cards?: (Card | null)[]) =>
     !!highlightedCardIds && !!cards?.some(card => !!card && highlightedCardIds.has(card.gamecardId));
-  const playProjection = getPlayZoneProjection(player);
+  const playProjection = fieldProjection(player, game);
   const displayedItemCards = playProjection.itemZone;
   const topDisplayedItem = displayedItemCards[displayedItemCards.length - 1] || null;
   const topDisplayedItemIsProjected = !!topDisplayedItem && playProjection.projectedItemIds.has(topDisplayedItem.gamecardId);
@@ -709,7 +628,7 @@ const PlayerHalf: React.FC<{
 
   return (
     <div className={cn(
-      "flex-1 md:grid md:grid-cols-[100px_1fr_100px] grid grid-cols-5 gap-0.5 md:gap-2 p-0.5 md:p-2 relative h-full min-h-0 items-stretch overflow-hidden",
+      "flex-1 md:grid md:grid-cols-[100px_1fr_100px] grid grid-cols-5 grid-rows-[minmax(0,1fr)] gap-0.5 md:gap-2 p-0.5 md:p-2 relative h-full min-h-0 items-stretch overflow-hidden",
       isOpponent ? "bg-red-500/5" : "bg-blue-500/5",
       player.isGoddessMode && (isOpponent
         ? "shadow-[inset_0_0_44px_rgba(242,125,38,0.24)]"
@@ -791,13 +710,7 @@ const PlayerHalf: React.FC<{
               displayMode="erosion_item"
               animationAnchor={animationZoneAnchor(player.uid, 'item')}
             />
-            <div className="flex justify-center">
-              <OngoingEffectButton
-                value={wealthValue}
-                effectCount={ongoingEffectCount}
-                onClick={() => onOpenOngoingEffects?.(player, isOpponent)}
-              />
-            </div>
+            {statusControls}
             <CardSlot
               card={player.erosionFront?.filter(Boolean).slice(-1)[0] || player.erosionBack?.filter(Boolean).slice(-1)[0] || null}
               label="侵蚀区"
@@ -853,6 +766,7 @@ const PlayerHalf: React.FC<{
                         key={card.gamecardId || i}
                         data-animation-anchor={`card:${card.gamecardId}`}
                         data-animation-card-id={card.gamecardId}
+                        data-arriving={arriving?.has(card.gamecardId) || undefined}
                         className="relative w-10 shrink-0 cursor-pointer shadow-lg drop-shadow-md transition-all hover:-translate-y-1 md:w-[76.8px]"
                         onClick={(e) => clickSandboxZone('hand', i, costDisplay.card) || onCardClick?.(costDisplay.card, 'hand', i, e)}
                         onMouseEnter={() => onHoverCard?.(costDisplay.card)}
@@ -869,6 +783,7 @@ const PlayerHalf: React.FC<{
                       key={i}
                       data-animation-anchor={`card:${card.gamecardId}`}
                       data-animation-card-id={card.gamecardId}
+                      data-arriving={arriving?.has(card.gamecardId) || undefined}
                       className={cn(
                         "w-10 md:w-[76.8px] aspect-[3/4] -ml-4 md:-ml-[38.4px] first:ml-0 shadow-lg drop-shadow-md transition-all shrink-0",
                         isOpponent && "rotate-180"
@@ -902,13 +817,12 @@ const PlayerHalf: React.FC<{
                         <div data-animation-anchor={i === 0 ? animationZoneAnchor(player.uid, 'erosion') : `player:${player.uid}:erosion:${i}`} className="relative aspect-[3/4] w-full">
                           {displayCard ? (
                             <CardSlot
-                              card={displayCard} isFaceUp={displayCard.isFaceUp} onPreview={displayCard.isFaceUp ? onPreviewCard : undefined}
+                              card={displayCard} isFaceUp={displayCard.isFaceUp} onPreview={onPreviewCard}
                               onHover={onHoverCard}
-                              allowFaceDownHover={!displayCard.isFaceUp}
                               onClick={(e) => clickSandboxZone(displayCard.isFaceUp ? 'erosionFront' : 'erosionBack', i, displayCard) || onCardClick?.(displayCard, displayCard.isFaceUp ? 'erosion_front' : 'erosion_back', i, e)}
                               isSelectedForPayment={displayCard.isFaceUp && paymentSelection?.erosionFrontIds?.includes(displayCard.gamecardId)}
                               className={displayCard.isFaceUp ? "border-red-600" : "border-red-900/50"}
-                              isHighlighted={displayCard.isFaceUp && highlightedCardIds?.has(displayCard.gamecardId)}
+                              isHighlighted={highlightedCardIds?.has(displayCard.gamecardId)}
                               isSelectedForQuery={isSelectedTargetCard(displayCard)}
                               querySelectionOrder={getTargetSelectionOrder(displayCard)}
                               showCount={false} isOpponent={isOpponent} displayMode="erosion_item" slotLabel={num} cardBackUrl={cardBackUrl} ignoreSkin={ignoreCardSkins}
@@ -945,7 +859,7 @@ const PlayerHalf: React.FC<{
                       isExhausted={!isProjectedUnit && unit ? unit.isExhausted : false}
                       isSelectedForPayment={!isProjectedUnit && unit ? paymentSelection?.exhaustIds.includes(unit.gamecardId) : false}
                       isAttacking={!isProjectedUnit && unit ? (selectedAttackers?.includes(unit.gamecardId) || game?.battleState?.attackers.includes(unit.gamecardId)) : false}
-                      isDefending={!isProjectedUnit && unit ? (selectedDefender === unit.gamecardId || game?.battleState?.defender === unit.gamecardId || game?.battleState?.unitTargetId === unit.gamecardId) : false}
+                      isDefending={!isProjectedUnit && unit ? (selectedDefender === unit.gamecardId || game?.battleState?.defender === unit.gamecardId) : false}
                       isHighlighted={!isProjectedUnit && unit ? highlightedCardIds?.has(unit.gamecardId) : false}
                       isSelectedForQuery={!isProjectedUnit && isSelectedTargetCard(unit)}
                       querySelectionOrder={!isProjectedUnit ? getTargetSelectionOrder(unit) : undefined}
@@ -980,7 +894,7 @@ const PlayerHalf: React.FC<{
                       isExhausted={!isProjectedUnit && unit ? unit.isExhausted : false}
                       isSelectedForPayment={!isProjectedUnit && unit ? paymentSelection?.exhaustIds.includes(unit.gamecardId) : false}
                       isAttacking={!isProjectedUnit && unit ? (selectedAttackers?.includes(unit.gamecardId) || game?.battleState?.attackers.includes(unit.gamecardId)) : false}
-                      isDefending={!isProjectedUnit && unit ? (selectedDefender === unit.gamecardId || game?.battleState?.defender === unit.gamecardId || game?.battleState?.unitTargetId === unit.gamecardId) : false}
+                      isDefending={!isProjectedUnit && unit ? (selectedDefender === unit.gamecardId || game?.battleState?.defender === unit.gamecardId) : false}
                       isAllianceInitiator={!isProjectedUnit && unit && allianceInitiator === unit.gamecardId}
                       isHighlighted={!isProjectedUnit && unit ? highlightedCardIds?.has(unit.gamecardId) : false}
                       isSelectedForQuery={!isProjectedUnit && isSelectedTargetCard(unit)}
@@ -1013,11 +927,10 @@ const PlayerHalf: React.FC<{
                               isFaceUp={displayCard.isFaceUp}
                               onPreview={onPreviewCard}
                               onHover={onHoverCard}
-                              allowFaceDownHover={!displayCard.isFaceUp}
                               onClick={(e) => clickSandboxZone(displayCard.isFaceUp ? 'erosionFront' : 'erosionBack', i, displayCard) || onCardClick?.(displayCard, displayCard.isFaceUp ? 'erosion_front' : 'erosion_back', i, e)}
                               isSelectedForPayment={displayCard.isFaceUp && paymentSelection?.erosionFrontIds?.includes(displayCard.gamecardId)}
                               className={displayCard.isFaceUp ? "border-red-600" : "border-red-900/50"}
-                              isHighlighted={displayCard.isFaceUp && highlightedCardIds?.has(displayCard.gamecardId)}
+                              isHighlighted={highlightedCardIds?.has(displayCard.gamecardId)}
                               isSelectedForQuery={isSelectedTargetCard(displayCard)}
                               querySelectionOrder={getTargetSelectionOrder(displayCard)}
                               showCount={false}
@@ -1089,19 +1002,15 @@ const PlayerHalf: React.FC<{
                   const handleHandPointerUp = handEffectsActive
                     ? (e: React.PointerEvent<HTMLDivElement>) => {
                         if (!handDragState) return;
-                        const cardHeight = e.currentTarget.getBoundingClientRect().height || 140;
                         const finalDx = e.clientX - handDragState.startX;
                         const finalDy = e.clientY - handDragState.startY;
                         const moved = handDragState.moved || Math.abs(finalDx) > 3 || Math.abs(finalDy) > 3;
-                        const shouldPlay = moved && finalDy < -(cardHeight * 0.3);
                         setDraggingHandCard(null);
                         if (moved) {
                           suppressHandClickUntilRef.current = Date.now() + 180;
                           e.preventDefault();
                           e.stopPropagation();
                         }
-                        if (!shouldPlay) return;
-                        onPlayCard?.(costDisplay.card);
                       }
                     : undefined;
                   const handleHandPointerCancel = handEffectsActive
@@ -1115,6 +1024,7 @@ const PlayerHalf: React.FC<{
                       key={cardKey}
                       data-animation-anchor={`card:${card.gamecardId}`}
                       data-animation-card-id={card.gamecardId}
+                      data-arriving={arriving?.has(card.gamecardId) || undefined}
                       className={cn(
                         "absolute transition-all duration-300 cursor-pointer",
                         handEffectsActive ? "cursor-grab active:cursor-grabbing" : "w-[38.4px] md:w-[115.2px]"
@@ -1192,14 +1102,7 @@ const PlayerHalf: React.FC<{
               querySelectionOrder={getTargetSelectionOrder(player.erosionFront?.filter(Boolean).slice(-1)[0] || player.erosionBack?.filter(Boolean).slice(-1)[0] || null)}
               animationAnchor={animationZoneAnchor(player.uid, 'erosion')}
             />
-            <div className={cn("flex justify-center", isOpponent && "rotate-180")}>
-              <OngoingEffectButton
-                value={wealthValue}
-                effectCount={ongoingEffectCount}
-                isOpponent={isOpponent}
-                onClick={() => onOpenOngoingEffects?.(player, isOpponent)}
-              />
-            </div>
+            {statusControls}
             <CardSlot
               card={topDisplayedItem}
               label="道具区" count={displayedItemCards.length}
@@ -1274,23 +1177,25 @@ export const PlayField: React.FC<PlayFieldProps> = ({
   canConfront, isConfrontPromptActive, isCounteringPromptActive, isDefensePromptActive, isCounteringPromptWaiting, onStartConfront, onDeclineConfront, onDeclineDefense,
   showPhaseMenu, isAnyPopupOpen, isPopupHidden, onHidePopup, onExpand, isSpectator,
   ignoreOpponentCardSkins = false, handEffectsEnabled = true, sandboxEditMode, onSandboxZoneClick, sandboxCenterControls,
-  onHoverPreview, animatingCardIds
+  onHoverPreview, animatingCardIds, cinemaLocked
 }) => {
-  const [ongoingEffectsPopup, setOngoingEffectsPopup] = useState<{
-    title: string;
-    effects: PlayerOngoingEffect[];
-  } | null>(null);
   const [hoveredCard, setHoveredCard] = useState<Card | null>(null);
+  React.useLayoutEffect(() => {
+    // A waiting card can disappear under a stationary pointer when another
+    // player acts. Browsers do not dispatch mouseleave for a removed node.
+    if (cinemaLocked) {
+      setHoveredCard(null);
+      onHoverPreview?.(null);
+    }
+  }, [cinemaLocked, onHoverPreview]);
 
   if (!player || !opponent || !game) return null;
   const isCurrentPlayer = !isSpectator && game.playerIds[game.currentTurnPlayer] === myUid;
-  const wealthContext = { turnCount: game.turnCount };
-  const playerWealth = getPlayerWealthCount(player, wealthContext);
-  const opponentWealth = getPlayerWealthCount(opponent, wealthContext);
-  const playerOngoingEffects = getPlayerOngoingEffects(game, player.uid);
-  const opponentOngoingEffects = getPlayerOngoingEffects(game, opponent.uid);
-  const playerPlayProjection = getPlayZoneProjection(player);
-  const opponentPlayProjection = getPlayZoneProjection(opponent);
+  const playerPlayProjection = fieldProjection(player, game);
+  const opponentPlayProjection = fieldProjection(opponent, game);
+  const waiting = game.cinema?.waiting;
+  const waitingCard = waiting?.zone === 'waiting'
+    ? game.players[game.playerIds[waiting.owner]]?.playZone[waiting.index] : null;
   const isCounteringChainPromptWaiting = !!isCounteringPromptActive && !!isCounteringPromptWaiting;
   const stackItemsForOrdering = useMemo(() => {
     const activeChainId = stack[stack.length - 1]?.confrontationChainId;
@@ -1304,7 +1209,7 @@ export const PlayField: React.FC<PlayFieldProps> = ({
     stackItemsForOrdering.forEach(item => {
       if (item.card?.gamecardId) {
         order += 1;
-        orders.set(item.card.gamecardId, order);
+        orders.set(item.card.gamecardId, item.linkNumber || order);
       }
     });
     return orders;
@@ -1337,14 +1242,6 @@ export const PlayField: React.FC<PlayFieldProps> = ({
     });
     return requests;
   }, [stack]);
-  const openOngoingEffects = (targetPlayer: PlayerState, isOpponentTarget?: boolean) => {
-    setOngoingEffectsPopup({
-      title: isSpectator
-        ? `${isOpponentTarget ? '玩家2' : '玩家1'}持续效果`
-        : isOpponentTarget ? '对方持续效果' : '我方持续效果',
-      effects: targetPlayer.uid === opponent.uid ? opponentOngoingEffects : playerOngoingEffects
-    });
-  };
   const displayedPhase = game.phase === 'COUNTERING' ? (game.previousPhase || 'MAIN') : game.phase;
   const phaseLabel =
     displayedPhase === 'MAIN' ? '主要阶段' :
@@ -1456,6 +1353,7 @@ export const PlayField: React.FC<PlayFieldProps> = ({
         }}
         title={viewingZone?.title || ''}
         mode="card_display"
+        onCardPreview={onPreviewCard}
         cards={viewingZoneDisplayCards}
         cardMeta={Object.fromEntries(
           viewingZoneDisplayCards.map(card => {
@@ -1496,56 +1394,26 @@ export const PlayField: React.FC<PlayFieldProps> = ({
         selectedIds={selectedTargetCardIds || Array.from(selectedTargetIds || [])}
         highlightedIds={Array.from(highlightedCardIds || [])}
       />
-      <AnimatePresence>
-        {ongoingEffectsPopup && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="fixed inset-0 z-[1000] flex items-center justify-center bg-black/80 p-4 backdrop-blur-xl md:p-8"
-            onClick={() => setOngoingEffectsPopup(null)}
-          >
-            <motion.div
-              initial={{ scale: 0.94, opacity: 0, y: 18 }}
-              animate={{ scale: 1, opacity: 1, y: 0 }}
-              exit={{ scale: 0.94, opacity: 0, y: 18 }}
-              className="relative flex max-h-[90vh] w-full max-w-[28rem] flex-col overflow-hidden rounded-3xl border border-white/10 bg-zinc-900/95 shadow-2xl"
-              onClick={event => event.stopPropagation()}
-            >
-              <div className="border-b border-white/5 px-6 py-5 text-center">
-                <button
-                  type="button"
-                  onClick={() => setOngoingEffectsPopup(null)}
-                  className="absolute right-4 top-4 rounded-full p-2 text-white/50 transition-all hover:bg-white/10 hover:text-white"
-                  title="关闭"
-                >
-                  <X className="h-5 w-5" />
-                </button>
-                <div className="flex items-center justify-center gap-2">
-                  <Sparkles className="h-5 w-5 text-[#f27d26]" />
-                  <h2 className="text-xl font-black italic tracking-tight text-white">{ongoingEffectsPopup.title}</h2>
-                </div>
-                <p className="mt-2 text-xs font-bold leading-relaxed tracking-widest text-white/45">
-                  当前对该玩家生效的玩家级持续效果与财富来源
-                </p>
-              </div>
-              <div className="flex-1 overflow-y-auto p-5 custom-scrollbar">
-                <OngoingEffectsPanel effects={ongoingEffectsPopup.effects} />
-              </div>
-              <div className="border-t border-white/5 bg-black/20 p-4 text-center">
-                <button
-                  type="button"
-                  onClick={() => setOngoingEffectsPopup(null)}
-                  className="rounded-xl border border-white/10 bg-zinc-800 px-8 py-3 text-sm font-black italic tracking-widest text-white transition-all hover:bg-zinc-700"
-                >
-                  关闭
-                </button>
-              </div>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
       <CardHoverPreviewPortal card={hoveredCard} />
+      {/* Keep the anchor mounted after the link leaves PLAY. Its final
+          flight uses the same starting rectangle, even after a reconnect. */}
+      <div className="pointer-events-none absolute right-1 top-1/2 z-[110] w-12 -translate-y-1/2 md:right-3 md:w-[62px]">
+        <div data-cinema-anchor="waiting" className="relative aspect-[3/4]">
+          {waitingCard && !animatingCardIds?.has(waitingCard.gamecardId) && (
+            <div data-waiting-card={waitingCard.gamecardId}
+              className="pointer-events-auto absolute inset-0 rounded-md bg-zinc-950 ring-1 ring-amber-300/70 shadow-[0_0_18px_#ffb34736]">
+              <span className="pointer-events-none absolute bottom-full right-0 mb-1 w-full rounded bg-black/95 py-0.5 text-center text-[10px] font-bold tracking-wide text-amber-100">对抗链</span>
+              <CardSlot card={waitingCard} showCount={false} displayMode="none"
+                onClick={e => onCardClick ? onCardClick(waitingCard, 'play', waiting.index, e) : onPreviewCard?.(waitingCard)}
+                onPreview={onPreviewCard} onHover={handleHoverPreview} cardBackUrl={cardBackUrl}
+                isHighlighted={highlightedCardIds?.has(waitingCard.gamecardId)}
+                isSelectedForQuery={selectedTargetIds?.has(waitingCard.gamecardId)}
+                querySelectionOrder={(selectedTargetCardIds?.indexOf(waitingCard.gamecardId) ?? -1) + 1}
+                ignoreSkin={game.playerIds[waiting.owner] === opponent.uid && ignoreOpponentCardSkins} />
+            </div>
+          )}
+        </div>
+      </div>
       <CentralStoryPlayZone
         player={player}
         opponent={opponent}
@@ -1562,9 +1430,6 @@ export const PlayField: React.FC<PlayFieldProps> = ({
         <PlayerHalf
           player={opponent}
           isOpponent
-          wealthValue={opponentWealth}
-          ongoingEffects={opponentOngoingEffects}
-          onOpenOngoingEffects={openOngoingEffects}
           onCardClick={onCardClick}
           onPreviewCard={onPreviewCard}
           onHoverCard={handleHoverPreview}
@@ -1626,7 +1491,7 @@ export const PlayField: React.FC<PlayFieldProps> = ({
                     "text-lg font-black italic tabular-nums md:text-xl",
                     (timer || 0) < 30 ? "text-red-500 animate-pulse" : "text-white"
                   )}>
-                    {timer}s
+                    {cinemaLocked && <span aria-label="演出暂停计时" className="mr-1 text-amber-300">Ⅱ</span>}{timer}s
                   </span>
                 </div>
               )}
@@ -1720,9 +1585,6 @@ export const PlayField: React.FC<PlayFieldProps> = ({
       <div className="flex-1 min-h-0">
         <PlayerHalf
           player={player}
-          wealthValue={playerWealth}
-          ongoingEffects={playerOngoingEffects}
-          onOpenOngoingEffects={openOngoingEffects}
           onCardClick={onCardClick}
           onPreviewCard={onPreviewCard}
           onHoverCard={handleHoverPreview}

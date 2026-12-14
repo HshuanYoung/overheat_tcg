@@ -1,7 +1,9 @@
 import { GameState, PlayerState, Card, Deck, TriggerLocation, CardEffect, StackItem, GamePhase, GAME_TIMEOUTS, GameEvent, DeclaredEffectTarget, EffectTargetCandidate, AiDecisionLog, EffectQuery } from '../src/types/game';
 import { EventEngine } from '../src/services/EventEngine';
+import { deckToHandDiscardSource } from '../src/lib/playerOngoingEffects';
 import { AtomicEffectExecutor } from '../src/services/AtomicEffectExecutor';
 import { clearBattlefieldState, shouldClearBattlefieldStateOnMove } from '../src/lib/cardState';
+import { beginUnopposedPlay, emptyCinema, presentLink, recordDeclaration, recordMovement } from '../src/lib/duelCinema';
 import { getCardAdjustmentGroupId, getCardAdjustmentVersionKey } from '../src/lib/cardAdjustments';
 import { getEntryRestrictionReason, satisfiesHighAlchemyEntryRestriction } from '../src/lib/highAlchemy';
 import { getCardIdentity } from '../src/lib/utils';
@@ -1320,6 +1322,7 @@ export const ServerGameService = {
 
   hydrateGameState(gameState: GameState) {
     if (!gameState || !gameState.players) return;
+    if (!gameState.cinema) gameState.cinema = emptyCinema();
     Object.values(gameState.players).forEach(player => {
       player.hand.forEach(card => {
         if (card) {
@@ -1843,6 +1846,8 @@ export const ServerGameService = {
     targetZone: TriggerLocation,
     cardId: string,
     options?: {
+      presentation?: 'play' | 'pay' | 'destroy';
+      destructionCause?: 'battle' | 'effect';
       targetIndex?: number;
       faceDown?: boolean;
       insertAtBottom?: boolean;
@@ -1952,6 +1957,13 @@ export const ServerGameService = {
         return false;
       }
       previousSourceCardIdForMove = card.gamecardId;
+      if (sourceZone === 'HAND') {
+        for (const item of gameState.counterStack) {
+          if (item.handSourceId === card.gamecardId) delete item.handSourceId;
+        }
+        if (gameState.currentProcessingItem?.handSourceId === card.gamecardId) delete gameState.currentProcessingItem.handSourceId;
+        if (gameState.pendingStackResolution?.item.handSourceId === card.gamecardId) delete gameState.pendingStackResolution.item.handSourceId;
+      }
       if (sourceZone === 'UNIT' || sourceZone === 'ITEM' || sourceZone === 'EROSION_FRONT' || sourceZone === 'EROSION_BACK') {
         sourceArray[index] = null;
       } else {
@@ -2012,15 +2024,9 @@ export const ServerGameService = {
     }
 
     if (options?.isEffect && sourceZone === 'DECK' && targetZone === 'HAND') {
-      const replacement = Object.values(gameState.players)
-        .flatMap(owner => [...owner.unitZone, ...owner.itemZone].filter((source): source is Card => !!source))
-        .flatMap(source => (source.effects || [])
-          .filter(effect => effect.type === 'CONTINUOUS' && effect.replaceDeckToHandWithDiscard)
-          .map(effect => ({ source, effect }))
-        )
-        .find(({ effect, source }) => !effect.condition || effect.condition(gameState, targetPlayer, source));
+      const replacement = deckToHandDiscardSource(gameState);
       if (replacement) {
-        gameState.logs.push(`[${replacement.source.fullName}] 将从卡组加入手牌的 [${card.fullName}] 改为舍弃。`);
+        gameState.logs.push(`[${replacement.fullName}] 将从卡组加入手牌的 [${card.fullName}] 改为舍弃。`);
         targetZone = 'GRAVE';
       }
     }
@@ -2193,6 +2199,8 @@ export const ServerGameService = {
       }
     }
 
+    recordMovement(gameState, card, sourcePlayerId, sourceZone, index, targetPlayerId,
+      options?.presentation, options?.destructionCause);
     EventEngine.handleCardEnteredZone(gameState, targetPlayerId, card, targetZone, options?.isEffect, {
       sourceZone,
       targetZone,
@@ -2804,6 +2812,7 @@ export const ServerGameService = {
         if (topCard) {
           erosionCostCards.push({ id: topCard.gamecardId, name: topCard.fullName });
           ServerGameService.moveCard(gameState, playerId, 'DECK', playerId, 'EROSION_FRONT', topCard.gamecardId, {
+            presentation: 'pay',
             faceDown: false,
             suppressLog: true
           });
@@ -2888,13 +2897,19 @@ export const ServerGameService = {
     gameState.isCountering = 1;
     gameState.counterStack.forEach(item => item.isInterrupted = true);
     gameState.counterStack.push(stackItem);
+    presentLink(gameState, stackItem);
 
     // Combo Link Numbering is local to the active confrontation chain and only counts real cards.
     const linkNumber = gameState.counterStack.filter(item =>
       item.confrontationChainId === chainId && item.card?.gamecardId
     ).length;
     if (linkNumber > 0) {
+      if (stackItem.card) stackItem.linkNumber = linkNumber;
       ServerGameService.assignDeclaredTargetLink(gameState, stackItem.declaredTargets, linkNumber);
+    }
+    if (stackItem.type === 'EFFECT' && stackItem.card?.cardlocation === 'HAND' &&
+        gameState.players[stackItem.ownerUid]?.hand.some(c => c.gamecardId === stackItem.card!.gamecardId)) {
+      stackItem.handSourceId = stackItem.card.gamecardId;
     }
     gameState.priorityPlayerId = isUncounterable ? sourcePlayerId : opponentId;
 
@@ -3142,7 +3157,7 @@ export const ServerGameService = {
       delete (card as any).data.spiritCostTarget103080185;
     }
 
-    ServerGameService.moveCard(gameState, playerId, sourceZone, playerId, 'PLAY', cardId);
+    ServerGameService.moveCard(gameState, playerId, sourceZone, playerId, 'PLAY', cardId, { presentation: 'play' });
     if (usesHolyKingdomUnitDiscount) {
       (player as any).holyKingdomUnitDiscountUsedTurn = gameState.turnCount;
     }
@@ -3378,7 +3393,7 @@ export const ServerGameService = {
     });
   },
 
-  async passConfrontation(gameState: GameState, playerId: string, onUpdate?: (state: GameState) => Promise<void>) {
+  async passConfrontation(gameState: GameState, playerId: string, onUpdate?: (state: GameState) => Promise<void>, automatic = false) {
     if (gameState.phase !== 'COUNTERING') return;
     ServerGameService.assertConfrontationAnimationComplete(gameState);
     if (gameState.pendingQuery) {
@@ -3409,14 +3424,23 @@ export const ServerGameService = {
     }
 
     // RULE 4 & Note 1: Once either side no longer confronts, settlement begins.
-    await ServerGameService.resolveCounterStack(gameState, onUpdate);
+    await ServerGameService.resolveCounterStack(gameState, onUpdate, automatic);
 
     return gameState;
   },
 
-  async resolveCounterStack(gameState: GameState, onUpdate?: (state: GameState) => Promise<void>) {
-    if (gameState.counterStack.length === 0) return;
+  publishStackResolution(gameState: GameState) {
+    if (!gameState.pendingStackResolution || gameState.pendingQuery) return;
+    if (!gameState.stackResolutions) gameState.stackResolutions = [];
+    gameState.stackResolutions.push(gameState.pendingStackResolution.outcome);
+    if (gameState.stackResolutions.length > 32) gameState.stackResolutions.shift();
+    delete gameState.pendingStackResolution;
+  },
+
+  async resolveCounterStack(gameState: GameState, onUpdate?: (state: GameState) => Promise<void>, automatic = true) {
     if (gameState.pendingQuery) return gameState;
+    ServerGameService.publishStackResolution(gameState);
+    if (gameState.counterStack.length === 0) return;
 
     const emitVisualUpdate = async () => {
       if (!onUpdate) return;
@@ -3428,6 +3452,7 @@ export const ServerGameService = {
       }
     };
 
+    const unopposed = beginUnopposedPlay(gameState, automatic);
     gameState.isResolvingStack = true;
     (gameState as any).deferTriggeredEffectsUntilCounterStackEnds = true;
     gameState.priorityPlayerId = undefined;
@@ -3468,13 +3493,15 @@ export const ServerGameService = {
       const topItem = gameState.counterStack[gameState.counterStack.length - 1];
 
       gameState.currentProcessingItem = topItem;
-      ServerGameService.markConfrontationChainAnimation(gameState, 1500, 'resolve');
-      await emitVisualUpdate();
-
-      await ServerGameService.waitForVisualDelay(gameState, 1500);
+      // The first callback must still settle the response clock. A single
+      // unanswered play has its own flight, without a second chain pause.
+      if (!unopposed) {
+        ServerGameService.markConfrontationChainAnimation(gameState, 1500, 'resolve');
+        await emitVisualUpdate();
+        await ServerGameService.waitForVisualDelay(gameState, 1500);
+      }
 
       const stackItem = gameState.counterStack.pop();
-      if (!stackItem) continue;
       if (!stackItem) continue;
 
       // If we encounter a PHASE_END in a multi-item stack, it means the phase end was interrupted.
@@ -3485,8 +3512,31 @@ export const ServerGameService = {
 
       const card = stackItem.card;
       const owner = gameState.players[stackItem.ownerUid];
+      // Several pops can happen between two network updates or in one local
+      // command. Remember their actual outcomes, in order. A source may be a
+      // stale copy of a card that has since moved into a private zone.
+      const visible = card && gameState.playerIds.some(uid => {
+        const player = gameState.players[uid];
+        return [player.playZone, player.unitZone, player.itemZone, player.grave, player.erosionFront, player.exile]
+          .some(zone => zone.some(c => c && c.gamecardId === card.gamecardId &&
+            (c.cardlocation !== 'EXILE' || c.displayState !== 'FRONT_FACEDOWN')));
+      });
+      const printing = visible ? (card!.uniqueId || card!.id) : undefined;
+      const recordResult = (result: 'resolved' | 'negated' | 'fizzled') => {
+        if (stackItem.type !== 'PLAY' && stackItem.type !== 'EFFECT') return;
+        if (!gameState.stackResolutions) gameState.stackResolutions = [];
+        const history = gameState.stackResolutions;
+        const id = history.length ? history[history.length - 1].id + 1 : 1;
+        const order = stackItem.linkNumber || 1 + gameState.counterStack.filter(other =>
+          other.card && other.confrontationChainId === stackItem.confrontationChainId).length;
+        gameState.pendingStackResolution = {
+          item: stackItem, outcome: { id, order, ownerUid: stackItem.ownerUid, printing, result }
+        };
+        ServerGameService.publishStackResolution(gameState);
+      };
 
       if (stackItem.isNegated && !ServerGameService.isStackItemProtectedFromCounterOrNegate(gameState, stackItem)) {
+        recordResult('negated');
         ServerGameService.clearDeclaredTargetMarkers(gameState, stackItem.declaredTargets);
         // We still need to cleanup the card if it was played to the field/play zone
         if (stackItem.type === 'PLAY' && card) {
@@ -3516,15 +3566,18 @@ export const ServerGameService = {
         continue;
       }
 
+      let resolved = !!card;
       switch (stackItem.type) {
         case 'PLAY':
           if (!card) break;
           if (card.type === 'UNIT') {
             const playZoneCard = owner.playZone.find(c => c && c.gamecardId === card.gamecardId);
+            resolved = !!playZoneCard;
             if (playZoneCard) playZoneCard.playedTurn = gameState.turnCount;
             ServerGameService.moveCard(gameState, stackItem.ownerUid, 'PLAY', stackItem.ownerUid, 'UNIT', card.gamecardId);
           } else if (card.type === 'ITEM' || card.isEquip) {
             const playZoneCard = owner.playZone.find(c => c && c.gamecardId === card.gamecardId);
+            resolved = !!playZoneCard;
             if (playZoneCard) playZoneCard.playedTurn = gameState.turnCount;
             ServerGameService.moveCard(gameState, stackItem.ownerUid, 'PLAY', stackItem.ownerUid, 'ITEM', card.gamecardId);
           } else {
@@ -3536,6 +3589,7 @@ export const ServerGameService = {
               // erosion/condition gates here.
               ServerGameService.recordEffectUsage(gameState, stackItem.ownerUid, card, effect);
               const executed = await ServerGameService.executeWithDeclaredTargets(gameState, stackItem.ownerUid, card, effect, owner, stackItem.declaredTargets);
+              resolved = executed;
               if (executed) {
                 EventEngine.dispatchEvent(gameState, {
                   type: 'EFFECT_ACTIVATED',
@@ -3583,9 +3637,11 @@ export const ServerGameService = {
           } else {
             const effectIndex = stackItem.effectIndex ?? 0;
             const effect = liveEffectCard.effects?.[effectIndex];
+            resolved = !!effect;
             if (effect) {
               const executed = await ServerGameService.executeWithDeclaredTargets(gameState, stackItem.ownerUid, liveEffectCard, effect, owner, stackItem.declaredTargets);
               if (!executed) {
+                resolved = false;
                 ServerGameService.clearDeclaredTargetMarkers(gameState, stackItem.declaredTargets);
                 break;
               }
@@ -3635,6 +3691,7 @@ export const ServerGameService = {
           break;
       }
 
+      recordResult(resolved ? 'resolved' : 'fizzled');
       // 2. Clear Highlight: Item has been processed and removed from stack
       gameState.currentProcessingItem = null;
       await emitVisualUpdate();
@@ -3660,7 +3717,16 @@ export const ServerGameService = {
     return gameState;
   },
 
+  async resolveAutomaticBattle(gameState: GameState) {
+    if (gameState.pendingQuery || gameState.phase !== 'DAMAGE_CALCULATION' || !gameState.battleState?.autoResolveDamage) return;
+    // Consume before resolution: a destruction or battle-end trigger can
+    // suspend the battle again and must never cause a second damage pass.
+    delete gameState.battleState.autoResolveDamage;
+    await ServerGameService.resolveDamage(gameState);
+  },
+
   async finishCounteringStack(gameState: GameState, onUpdate?: (state: GameState) => Promise<void>) {
+    ServerGameService.publishStackResolution(gameState);
     if (gameState.isResolvingStack || gameState.isCountering > 0) {
       // console.log(`[连锁结算] 所有项目结算完成，正在恢复游戏流程...`);
     }
@@ -3681,6 +3747,9 @@ export const ServerGameService = {
       gameState.previousPhase = undefined;
     }
 
+    // 纠纷 can finish with predeclared targets and no EFFECT_RESOLVE query.
+    await ServerGameService.resolveAutomaticBattle(gameState);
+    if (gameState.pendingQuery) return;
     await ServerGameService.checkTriggeredEffects(gameState, onUpdate);
 
     const interruptedBattlePhases: GamePhase[] = ['DEFENSE_DECLARATION', 'BATTLE_FREE'];
@@ -4657,13 +4726,8 @@ export const ServerGameService = {
           return gameState;
         }
 
-        if (gameState.phase === 'DAMAGE_CALCULATION' && gameState.battleState?.autoResolveDamage) {
-          delete gameState.battleState.autoResolveDamage;
-          await ServerGameService.resolveDamage(gameState);
-          if (gameState.pendingQuery) {
-            return gameState;
-          }
-        }
+        await ServerGameService.resolveAutomaticBattle(gameState);
+        if (gameState.pendingQuery) return gameState;
 
         // RESUME RESOLUTION: If this choice was part of a sequential settlement, resume it.
         if (gameState.isResolvingStack) {
@@ -4888,7 +4952,9 @@ export const ServerGameService = {
         return gameState;
       }
 
-      if (query.context?.pendingAction === 'TRIGGER_EFFECT' && effect) {
+      // Paid triggers defer completion of the original trigger window until
+      // the cost answer. Resume the suspended phase without replaying damage.
+      if ((query.context?.pendingAction === 'TRIGGER_EFFECT' && effect) || query.context?.isTrigger) {
         await ServerGameService.executeTriggeredEffect(gameState, activationPlayerUid, {
           card: sourceCard,
           effect,
@@ -4898,20 +4964,8 @@ export const ServerGameService = {
           declaredTargets: query.context?.declaredTargets,
           declaredModeId: query.context?.declaredModeId
         }, onUpdate);
-        return gameState;
-      }
-
-      // If it was a trigger cost, execute immediately, otherwise enter countering
-      if (query.context?.isTrigger) {
-        await ServerGameService.executeTriggeredEffect(gameState, activationPlayerUid, {
-          card: sourceCard,
-          effect,
-          effectIndex,
-          event: query.context.event,
-          skipCost: true,
-          declaredTargets: query.context?.declaredTargets,
-          declaredModeId: query.context?.declaredModeId
-        }, onUpdate);
+        await ServerGameService.finalizeBattleAfterPendingQuery(gameState, onUpdate);
+        await ServerGameService.resumeDrawPhaseAfterPendingQuery(gameState);
       } else if (effect) {
         ServerGameService.finalizeEffectActivation(gameState, activationPlayerUid, sourceCard, effect, effectIndex, query.context?.declaredTargets, query.context?.declaredModeId);
       }
@@ -5474,6 +5528,7 @@ export const ServerGameService = {
       defensePowerRestriction: 0,
       battleId: `battle_${gameState.turnCount}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
     };
+    for (const unit of attackers) recordDeclaration(gameState, playerId, unit, 'attack', gameState.battleState.unitTargetId);
     EventEngine.recalculateContinuousEffects(gameState);
 
     let effectiveSkipDefense = !!skipDefense;
@@ -5593,6 +5648,7 @@ export const ServerGameService = {
         unit.temporaryBuffSources = { ...(unit.temporaryBuffSources || {}), damage: (player as any).snowstormSourceName || '暴风雪', power: (player as any).snowstormSourceName || '暴风雪' };
       }
       gameState.battleState.defender = defenderId;
+      recordDeclaration(gameState, playerId, unit, 'defend', gameState.battleState.attackers[0]);
       await ServerGameService.dispatchEventAndDrainTriggers(gameState, {
         type: 'CARD_DEFENSE_DECLARED',
         sourceCard: unit,
@@ -6187,6 +6243,8 @@ export const ServerGameService = {
         player.exile.push(card);
       }
 
+      recordMovement(gameState, card, playerId, 'DECK', 0, playerId, 'damage',
+        source === 'BATTLE' ? 'battle' : 'effect', i === 0);
       // Check for goddess mode transformation
       const totalErosion = player.erosionFront.filter(c => c !== null).length + player.erosionBack.filter(c => c !== null).length;
       if (totalErosion >= 10 && !player.isGoddessMode) {
@@ -6204,6 +6262,7 @@ export const ServerGameService = {
           excessCard.cardlocation = 'GRAVE';
           player.grave.push(excessCard);
           player.erosionFront[lastIdx] = null;
+          recordMovement(gameState, excessCard, playerId, 'EROSION_FRONT', lastIdx, playerId);
         }
       }
     }
@@ -6537,6 +6596,8 @@ export const ServerGameService = {
       );
       if (bat) {
         ServerGameService.moveCard(gameState, playerId, 'UNIT', playerId, 'GRAVE', bat.gamecardId, {
+          presentation: 'destroy',
+          destructionCause: 'effect',
           isEffect: true,
           effectSourcePlayerUid: playerId,
           effectSourceCardId: unit.gamecardId
@@ -6638,6 +6699,8 @@ export const ServerGameService = {
 
     // Default destruction using standard moveCard
     ServerGameService.moveCard(gameState, playerId, fromZone, playerId, 'GRAVE', gamecardId, {
+      presentation: 'destroy',
+      destructionCause: isEffect ? 'effect' : 'battle',
       isEffect,
       effectSourcePlayerUid: sourcePlayerId
     });
@@ -6684,6 +6747,7 @@ export const ServerGameService = {
     const card = player.hand.splice(cardIdx, 1)[0];
     card.cardlocation = 'GRAVE';
     player.grave.push(card);
+    recordMovement(gameState, card, playerId, 'HAND', cardIdx, playerId);
     gameState.logs.push(`${player.displayName} 弃置了一张卡牌`);
 
     EventEngine.dispatchEvent(gameState, {
@@ -6720,6 +6784,8 @@ export const ServerGameService = {
       delete data.destroyAtEndSourcePlayerUid;
 
       const moved = ServerGameService.moveCard(gameState, player.uid, 'UNIT', player.uid, 'GRAVE', card.gamecardId, {
+        presentation: 'destroy',
+        destructionCause: 'effect',
         isEffect: true,
         effectSourcePlayerUid: sourcePlayerUid,
         effectSourceCardId: sourceCardId
@@ -7824,6 +7890,7 @@ export const ServerGameService = {
 
     card.cardlocation = 'HAND';
     player.hand.push(card);
+    recordMovement(gameState, card, player.uid, 'DECK', 0, player.uid, 'draw');
     gameState.logs.push(`${player.displayName} 抽了一张卡`);
     EventEngine.dispatchEvent(gameState, {
       type: 'CARD_DRAWN',
@@ -7910,7 +7977,7 @@ export const ServerGameService = {
       return; // Stop processing further phases
     }
 
-    if (!onUpdate || ServerGameService.shouldSkipVisualDelay(gameState)) {
+    if (gameState.cinema || !onUpdate || ServerGameService.shouldSkipVisualDelay(gameState)) {
       gameState.drawAnimationResume = {
         playerUid: player.uid,
         cardId: drawnCard.gamecardId,
@@ -8080,8 +8147,9 @@ export const ServerGameService = {
         } else {
           player.erosionBack.push(topCard);
         }
+        recordMovement(gameState, topCard, playerId, 'DECK', 0, playerId);
       }
-      const backText = backCardName ? `并将 [${backCardName}] 从卡组顶放入侵蚀区背面。` : '但卡组没有卡可放入侵蚀区背面。';
+      const backText = backCardName ? '并将卡组顶的卡放入侵蚀区背面。' : '但卡组没有卡可放入侵蚀区背面。';
       gameState.logs.push(`${player.displayName} 将正面侵蚀卡 [${addedCardName || selectedCardId}] 加入手牌，其余移至墓地，${backText}`);
     }
   },
@@ -8186,6 +8254,7 @@ export const ServerGameService = {
 
     const gameState: GameState = {
       gameId: "temp", phase: 'INIT',
+      cinema: emptyCinema(),
       currentTurnPlayer: 0,
       turnCount: 0,
       isCountering: 0,
@@ -8292,6 +8361,7 @@ export const ServerGameService = {
 
     const gameState: GameState = {
       gameId: "temp", phase: 'MULLIGAN',
+      cinema: emptyCinema(),
       currentTurnPlayer: firstIdx,
       turnCount: 0,
       isCountering: 0,
@@ -8444,6 +8514,9 @@ export const ServerGameService = {
   },
 
   chooseHardAiDrawCard(gameState: GameState, playerUid: string, context: { source: 'DRAW_PHASE' | 'ATOMIC_DRAW'; drawIndex: number; drawCount: number }) {
+    // Both ordinary and effect-driven draws use this hook. A bound match,
+    // including its fair fallback, always draws in the original deck order.
+    if (gameState.aiModelId) return undefined;
     const player = gameState.players[playerUid];
     if (!player || player.deck.length === 0) return undefined;
     const isBotPlayer = playerUid === 'BOT_PLAYER' || !!(player as PlayerState & { botDifficulty?: BotDifficulty }).botDifficulty;
@@ -9887,6 +9960,7 @@ export const ServerGameService = {
   },
 
   async botMoveForPlayer(gameState: GameState, playerUid: string, onUpdate?: (state: GameState) => Promise<void>) {
+    if (gameState.aiModelId) throw new Error('已绑定模型的对局须通过公平决策入口行动');
     const bot = gameState.players[playerUid];
     if (!bot) return;
     if (gameState.pendingQuery && gameState.pendingQuery.playerUid !== playerUid) return;
@@ -11740,8 +11814,10 @@ export const ServerGameService = {
     turnTimerLimit?: number,
     botDifficulty: BotDifficulty = 'simple',
     botDeckProfileId?: string,
-    botDeck?: Card[]
+    botDeck?: Card[],
+    publishedVersion?: string | null
   ): Promise<GameState> {
+    const aiModelId = botDifficulty === 'hard' ? publishedVersion || undefined : undefined;
     const playerUidStr = playerUid.toString();
     const initializedDeck = deck.map(card => ({
       ...card,
@@ -11822,23 +11898,24 @@ export const ServerGameService = {
       playZone: [],
       isTurn: false,
       isFirst: false,
-      mulliganDone: true,
+      mulliganDone: !aiModelId,
       hasExhaustedThisTurn: [],
       isHandPublic: 0,
       timeRemaining: turnTimerLimit ? turnTimerLimit * 1000 : GAME_TIMEOUTS.MAIN_PHASE_TOTAL,
-      confrontationStrategy: 'AUTO',
+      confrontationStrategy: aiModelId ? 'ON' : 'AUTO',
       botDifficulty,
       botDeckProfileId,
     };
 
     ServerGameService.drawInitialHand(myState, 4);
-    if (botDifficulty !== 'hard' || !ServerGameService.prepareHardAiOpeningHand(botState, botDeckProfileId, 4)) {
+    if (aiModelId || botDifficulty !== 'hard' || !ServerGameService.prepareHardAiOpeningHand(botState, botDeckProfileId, 4)) {
       ServerGameService.drawInitialHand(botState, 4);
     }
 
     const gameState: GameState = {
       gameId: "temp",
       phase: 'FIRST_PLAYER_CHOICE',
+      cinema: emptyCinema(),
       currentTurnPlayer: 0,
       turnCount: 0,
       isCountering: 0,
@@ -11853,6 +11930,7 @@ export const ServerGameService = {
       },
       mode: 'practice',
       botDifficulty,
+      aiModelId,
       botDeckProfiles: botDeckProfileId ? { BOT_PLAYER: botDeckProfileId } : undefined,
       phaseTimerStart: 0,
       firstPlayerChoice: {
@@ -11896,6 +11974,7 @@ export const ServerGameService = {
 
     const gameState: GameState = {
       gameId: "match", phase: 'RPS', currentTurnPlayer: 0, turnCount: 0, isCountering: 0, counterStack: [],
+      cinema: emptyCinema(),
       passCount: 0,
       playerIds: [uid1, uid2], gameStatus: 1, logs: ['匹配成功。开始猜拳决定先后攻选择权。'],
       players: { [uid1]: p1, [uid2]: p2 },

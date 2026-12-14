@@ -16,10 +16,10 @@ const line = [steel, disguise, plan, breakItem, '303090011', '303090012', yellow
 const deck = [...line.flatMap(id => Array<Card>(4).fill(cards[id])), cards[zero], cards[valkyrie]];
 assert.ok(web.validateDeck(deck).valid);
 
-async function setup() {
+async function setup(initial = deck) {
   // In particular, exercise the raw matchmaking constructor, not just practice:
   // the latter already fills in any base values omitted in a master printing.
-  const g = await web.createMatchGameState('A', deck, 'B', deck);
+  const g = await web.createMatchGameState('A', initial, 'B', initial);
   Object.assign(g, { turnCount: 3, phase: 'MAIN', skipResolutionDelay: true });
   const a = g.players.A, b = g.players.B;
   for (const p of [a, b]) {
@@ -267,4 +267,75 @@ console.log('PASS Valkyrie 0–6 items, repeated recalculation, color gate, actu
   assert.ok(a.deck.some(c => c.id === valkyrie));
   assert.equal(ids(a.unitZone).length, 2);
   console.log('PASS Valkyrie target leaving the deck during payment');
+}
+{
+  // A BATTLE_ENDED trigger that asks for payment must resume after the
+  // second answer, without resolving combat or applying damage twice.
+  const initial = [cards['101100096'], ...deck.slice(1)];
+  assert.ok(web.validateDeck(initial).valid);
+  const { g, a, b } = await setup(initial);
+  const attacker = take(a, '101100096'), partner = take(a, white), payer = take(a, blue);
+  g.phase = 'DAMAGE_CALCULATION';
+  g.battleState = { attackers: ids([attacker, partner]), isAlliance: true };
+  recalc(g);
+  await web.resolveDamage(g);
+  const trigger = query(g, 'TRIGGER_CHOICE');
+  const damage = count(b);
+  assert.ok(damage > 0);
+  await web.handleQueryChoice(g, 'A', trigger.id, ['YES']);
+  const cost = query(g, 'ACTIVATE_COST_RESOLVE');
+  assert.equal(cost.paymentCost, 1);
+  await web.handleQueryChoice(g, 'A', cost.id, [JSON.stringify({ exhaustUnitIds: ids([payer]) })]);
+  assert.equal(g.phase, 'MAIN');
+  assert.ok(!g.pendingQuery && !g.battleState && !(g as any).pendingBattleEndAfterQuery);
+  assert.equal(count(b), damage);
+  assert.ok(!attacker.isExhausted && !partner.isExhausted && payer.isExhausted);
+  console.log('PASS paid alliance trigger resumes battle exactly once');
+}
+{
+  // 纠纷 preselects both units *before* payment. The stack must resolve
+  // its forced damage even though it has no remaining EFFECT_RESOLVE prompt.
+  const initial = [cards['203090028'], ...deck.slice(1)];
+  assert.ok(web.validateDeck(initial).valid);
+  const { g, a, b } = await setup(initial);
+  const spell = take(a, '203090028', 'HAND');
+  const attacker = take(a, blue), defender = take(b, yellow);
+  take(a, '103090253');
+  recalc(g);
+  await web.playCard(g, 'A', spell.gamecardId, {});
+  await target(g, attacker);
+  await target(g, defender);
+  await pay(g, 2);
+  assert.equal(count(a), 2);
+  await pass(g);
+  assert.equal(g.phase, 'MAIN');
+  assert.ok(!g.battleState && !g.isResolvingStack);
+  assert.ok(a.unitZone.includes(attacker) && !attacker.isExhausted);
+  assert.ok(!b.unitZone.includes(defender) && b.grave.includes(defender));
+  assert.equal(b.grave.length, 1);
+  assert.equal(count(b), 0);
+  console.log('PASS 纠纷 preselected forced battle resolves once and returns to main');
+}
+{
+  const initial = [cards['103090078'], ...deck.slice(1)];
+  const { g, a, b } = await setup(initial);
+  const cannon = take(a, '103090078');
+  const targetCard = take(b, blue);
+  targetCard.godMark = false;
+  targetCard.power = 500;
+  // At nine erosion the cannon cannot also pay the activation fee.
+  a.erosionFront = a.deck.splice(0, 9);
+  const activate = cannon.effects.find(e => e.type === 'ACTIVATE')!;
+  assert.equal(activate.condition!(g, a, cannon), false);
+  assert.equal(await activate.cost!(g, a, cannon), false);
+  assert.ok(!cannon.isExhausted && !g.pendingQuery);
+  const payer = a.deck.shift()!;
+  payer.cardlocation = 'UNIT';
+  payer.isExhausted = false;
+  a.unitZone[1] = payer;
+  assert.equal(activate.condition!(g, a, cannon), true);
+  assert.equal(await activate.cost!(g, a, cannon), true);
+  assert.ok(cannon.isExhausted && !payer.isExhausted);
+  assert.equal(query(g, 'ACTIVATE_COST_RESOLVE').paymentCost, 1);
+  console.log('PASS 移动风车炮 reserves its own tap before checking the activation fee');
 }

@@ -1,4 +1,7 @@
 import type { Card, EffectQuery, GameState, PlayerState } from '../src/types/game';
+import { stackSource, unresolvedStack } from './stackSource';
+import { getPlayerStatus } from '../src/lib/playerOngoingEffects';
+import { projectCinema } from '../src/lib/duelCinema';
 
 function hasSeat(ids: string[] | undefined, uid: string) {
   return !!uid && !!ids?.some(id => id?.toString() === uid);
@@ -43,19 +46,37 @@ function faceDown(card: Card): Card {
   } as Card;
 }
 
+// The printing is public in back erosion. Do not copy arbitrary runtime data,
+// engine callbacks or private attachments into the other seat's detail view.
+function erosionFace(card: Card): Card {
+  return {
+    gamecardId: card.gamecardId, cardlocation: 'EROSION_BACK', displayState: 'BACK_UPRIGHT',
+    id: card.id, uniqueId: card.uniqueId, fullName: card.fullName, specialName: card.specialName,
+    type: card.type, rarity: card.rarity, faction: card.faction, color: card.color, colorReq: card.colorReq,
+    acValue: card.acValue, power: card.power, damage: card.damage, godMark: card.godMark,
+    feijingMark: card.feijingMark, isrush: card.isrush, isHeroic: card.isHeroic, isShenyi: card.isShenyi,
+    isAnnihilation: card.isAnnihilation, cardPackage: card.cardPackage, adjustmentVersion: card.adjustmentVersion,
+    adjustmentDescription: card.adjustmentDescription, adjustmentLabel: card.adjustmentLabel,
+    imageUrl: card.imageUrl, fullImageUrl: card.fullImageUrl, skinEnabled: card.skinEnabled,
+    effects: (card.effects || []).map(({ type, description }) => ({ type, description })),
+    influencingEffects: card.influencingEffects
+  };
+}
+
 // Local activation checks need the owner's deck composition, never its draw order.
 // A search or an explicit reveal gets its ordered cards from the server separately.
 function unorderedDeck(player: PlayerState) {
   return [...player.deck].sort((a, b) => a.gamecardId.localeCompare(b.gamecardId));
 }
 
-function opponentView(player: PlayerState, showHand: boolean): PlayerState {
+function opponentView(player: PlayerState, showHand: boolean, activeHand: Set<string>): PlayerState {
   return {
     ...player,
-    hand: showHand || player.isHandPublic ? player.hand : player.hand.map(faceDown),
+    hand: showHand || player.isHandPublic ? player.hand :
+      player.hand.map(c => activeHand.has(c.gamecardId) ? c : faceDown(c)),
     deck: unorderedDeck(player).map(faceDown),
     exile: player.exile.map(card => card.displayState === 'FRONT_FACEDOWN' ? faceDown(card) : card),
-    erosionBack: player.erosionBack.map(card => card && faceDown(card)),
+    erosionBack: player.erosionBack.map(card => card && erosionFace(card)),
     mulliganReveal: undefined
   };
 }
@@ -65,12 +86,35 @@ export function gameViewForViewer(state: GameState, uid: string): GameState | un
   if (!canReceiveGameState(state, uid)) return;
   const spectator = isRegisteredSpectator(state, uid);
   const controlsDebug = state.debugMode?.enabled && state.debugMode.controllerUid === uid;
-  const view = { ...state, players: { ...state.players } };
+  const view: GameState = { ...state, players: { ...state.players },
+    cinema: projectCinema(state, state.playerIds.indexOf(uid), false, Date.now()) };
+  delete view.pendingStackResolution;
+  const activeHand = new Set<string>();
+  if (!controlsDebug) {
+    for (const item of unresolvedStack(state)) {
+      const source = stackSource(state, item);
+      if (source?.zone === 'hand') activeHand.add(source.card.gamecardId);
+    }
+    view.counterStack = (state.counterStack || []).map(item => {
+      const { handSourceId, ...publicItem } = item;
+      if (item.ownerUid !== uid) publicItem.card = stackSource(state, item)?.card;
+      return publicItem;
+    });
+    if (state.currentProcessingItem) {
+      const { handSourceId, ...current } = state.currentProcessingItem;
+      const source = stackSource(state, current);
+      if (current.ownerUid !== uid) current.card = source?.zone === 'hand' &&
+        !activeHand.has(source.card.gamecardId) ? undefined : source?.card;
+      view.currentProcessingItem = current;
+    }
+  }
   for (const [owner, player] of Object.entries(view.players)) {
-    if (controlsDebug) continue;
-    view.players[owner] = owner === uid
+    const projected = controlsDebug ? { ...player } : owner === uid
       ? { ...player, deck: unorderedDeck(player) }
-      : opponentView(player, spectator);
+      : opponentView(player, spectator, activeHand);
+    // Conditions are functions and will not survive socket serialization.
+    projected.playerStatus = getPlayerStatus(state, owner);
+    view.players[owner] = projected;
   }
 
   const query = state.pendingQuery;
@@ -83,6 +127,12 @@ export function gameViewForViewer(state: GameState, uid: string): GameState | un
     view.pendingQuery = { ...query, options: query.options.map(option => {
       const card = option.card;
       if (card && hiddenChoice(option)) {
+        if ((option.source || card.cardlocation) === 'EROSION_BACK') {
+          for (const player of Object.values(state.players)) {
+            const live = player.erosionBack.find(c => c && c.gamecardId === card.gamecardId);
+            if (live) return { ...option, card: erosionFace(live), label: option.slotLabel, detail: undefined };
+          }
+        }
         const masked = faceDown(card);
         const alias = (value?: string) => value === card.gamecardId ? masked.gamecardId : value;
         return {
@@ -107,6 +157,7 @@ export function gameViewForViewer(state: GameState, uid: string): GameState | un
   }
   delete view.drawAnimationResume;
   delete view.aiDecisionLogs;
+  delete view.aiUsedSkills;
   delete (view as GameState & { activeContinuousEffectLogKeys?: unknown }).activeContinuousEffectLogKeys;
   view.pendingResolutions = [];
   view.triggeredEffectsQueue = [];

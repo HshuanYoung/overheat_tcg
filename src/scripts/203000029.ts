@@ -1,8 +1,10 @@
 import { Card, CardEffect } from '../types/game';
+import { noteTurnRule } from '../lib/playerOngoingEffects';
 import { story } from './BaseUtil';
 
 const cardEffects: CardEffect[] = [story('203000029_wind_production', '本回合中，你下一次支付ACCESS值时，可以使自己的侵蚀区中的卡刚好达到10张。', async (instance, gameState, playerState) => {
     (playerState as any).windProductionTurn = gameState.turnCount;
+    noteTurnRule(playerState, gameState.turnCount, 'windProduction', instance, true);
     (playerState as any).windProductionSourceName = instance.fullName;
     gameState.logs.push(`[${instance.fullName}] 本回合下一次支付ACCESS值可以刚好达到10张侵蚀。`);
   }, { erosionBackLimit: [3, 10] })];

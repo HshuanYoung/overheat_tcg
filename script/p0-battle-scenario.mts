@@ -52,7 +52,7 @@ function contains(cards: (Card | null)[], id: string) {
 /** Build once per room. Use the acting seat's latest private view for payload.
  * Check both fresh views after each action. A non-actor sees only "waiting"
  * and cannot distinguish consecutive private choices by the same player. */
-export function createSteps(hostView: GameState, guestView: GameState): BattleStep[] {
+export function createSteps(hostView: GameState, guestView: GameState, exileTarget = false): BattleStep[] {
   const [host, guest] = hostView.playerIds;
   if (hostView.gameId !== guestView.gameId || hostView.status !== 'ACTIVE' || guestView.status !== 'ACTIVE' ||
       guestView.playerIds[0] !== host || guestView.playerIds[1] !== guest || guest === 'SANDBOX_GUEST') {
@@ -117,7 +117,7 @@ export function createSteps(hostView: GameState, guestView: GameState): BattleSt
       if (!id) throw new Error('Missing opponent grave mode');
       return [id];
     }, prompt(1, 'DECLARE_EFFECT_TARGETS')),
-    choose(1, 'exile-twin-and-eagle', 'DECLARE_EFFECT_TARGETS', () => [cost, eagle], prompt(1, 'PLAY_CARD_PAYMENT')),
+    choose(1, 'exile-twin-and-eagle', 'DECLARE_EFFECT_TARGETS', () => [exileTarget ? target : cost, eagle], prompt(1, 'PLAY_CARD_PAYMENT')),
     choose(1, 'pay-breath', 'PLAY_CARD_PAYMENT', pay, counter(0)),
     {
       name: 'pass-and-resolve', actor: 0, action: 'PASS_CONFRONTATION', payload: () => ({}),
@@ -125,8 +125,9 @@ export function createSteps(hostView: GameState, guestView: GameState): BattleSt
         const a = view.players[host], b = view.players[guest];
         return view.gameStatus === 1 && view.phase === 'MAIN' && !view.pendingQuery && !view.isResolvingStack &&
           !view.currentProcessingItem && !view.counterStack.length && !a.playZone.length && !b.playZone.length &&
-          paid(view, true) && contains(a.unitZone, target) && contains(b.unitZone, defender) &&
-          contains(a.exile, cost) && contains(a.exile, eagle) && contains(a.grave, ambush) && contains(b.grave, response);
+          paid(view, true) && contains(b.unitZone, defender) &&
+          (exileTarget ? contains(a.grave, cost) && !a.unitZone.some(Boolean) : contains(a.unitZone, target)) &&
+          contains(a.exile, exileTarget ? target : cost) && contains(a.exile, eagle) && contains(a.grave, ambush) && contains(b.grave, response);
       }
     }
   ];

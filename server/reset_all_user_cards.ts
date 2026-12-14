@@ -1,6 +1,6 @@
 import { dbInit, pool } from './db';
 import { initServerCardLibrary } from './card_loader';
-import { getLiveCardInventoryVariations } from './card_inventory';
+import { getStarterCardInventoryVariations } from './card_inventory';
 
 async function resetAllUserCards() {
     let conn;
@@ -9,14 +9,14 @@ async function resetAllUserCards() {
         await initServerCardLibrary();
         await dbInit();
 
-        const cardVariations = getLiveCardInventoryVariations();
+        const cardVariations = getStarterCardInventoryVariations();
         conn = await pool.getConnection();
 
         const users = await conn.query('SELECT id FROM users');
         const userIds = users.map((user: { id: string }) => user.id);
 
         await conn.beginTransaction();
-        await conn.query('DELETE FROM user_cards');
+        await conn.query("DELETE FROM user_cards WHERE rarity <> 'OHR'");
         await conn.query('DELETE FROM pack_history');
 
         for (const userId of userIds) {

@@ -2,14 +2,17 @@ extends RefCounted
 
 # Compare the same seat's public projections. Command IDs, pending payments,
 # query candidates and face-down placeholders aren't physical card locations.
-const ZONES := {"units":"unit", "items":"item", "hand":"hand", "front":"erosion", "grave":"grave", "exile":"exile"}
+const ZONES := {"units":"unit", "items":"item", "hand":"hand", "front":"erosion", "grave":"grave", "exile":"exile", "play":"play"}
 const FIELD := ["unit", "item"]
 
 static func _record(cards: Dictionary, card: Dictionary, zone: String, side: int, index: int) -> void:
 	var id := int(card.get("id", 0))
-	if id <= 0 or int(card.get("cardId", id)) != id or card.get("type") == "CHOICE" or cards.has(id):
+	if id <= 0 or int(card.get("cardId", id)) != id or card.get("type") == "CHOICE" or cards.has(id) or card.get("faceDown",false):
 		return
-	cards[id] = {"card":card, "slot":{"zone":zone, "owner":side, "index":index}}
+	# Compact arrays omit vacant slots. A card keeps its real field position
+	# when an earlier slot is cleared; chains use stack depth instead.
+	var slot := int(card.get("slot",-1)) if zone != "stack" else -1
+	cards[id] = {"card":card, "slot":{"zone":zone, "owner":side, "index":slot if slot >= 0 else index}}
 
 static func _locations(view: Dictionary) -> Dictionary:
 	var cards := {}
@@ -68,8 +71,8 @@ static func plan(previous: Dictionary, current: Dictionary, played_id := 0) -> A
 			continue
 		if target.zone in FIELD:
 			events.append(_event("enter", card, source, target))
-		elif card.get("type") == "STORY" and source.zone != "stack":
+		elif card.get("type") == "STORY" and source.zone not in ["stack","play"]:
 			var resolved: bool = id == played_id and source.zone in ["hand", "erosion"] and target.zone in ["grave", "exile"]
-			if target.zone == "stack" or resolved:
+			if target.zone in ["stack","play"] or resolved:
 				events.append(_event("cast", card, source, target))
 	return events

@@ -1,10 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import XLSX from 'xlsx';
+import { OHR_RELEASES } from '../src/lib/ohr';
 
 type ScriptCardType = 'UNIT' | 'STORY' | 'ITEM';
 type ScriptCardColor = 'RED' | 'WHITE' | 'YELLOW' | 'BLUE' | 'GREEN' | 'NONE';
-type SupportedRarity = 'C' | 'U' | 'R' | 'SR' | 'UR' | 'SER' | 'PR';
+type SupportedRarity = 'C' | 'U' | 'R' | 'SR' | 'UR' | 'SER' | 'PR' | 'OHR';
 type FallbackMode = 'none' | 'card-id';
 
 type WorkbookRow = Record<string, unknown>;
@@ -494,6 +495,13 @@ function buildCardFile(row: MergedCardRow, resolved: ResolvedCardId, importPath:
   const color = parseCardColor(row.CardColor);
   const colorReq = parseColorRequirement(row.CardColorRequire);
   const rarities = parseRarities(row.CardRare);
+  // OHR printings share the workbook's existing rule entry. Keep the ordinary
+  // printing first so legacy bare IDs continue to resolve to the same card.
+  const release = OHR_RELEASES.find(r => r.cardId === resolved.id);
+  if (release) {
+    if (!rarities.includes(release.baseRarity)) throw new Error('OHR base rarity mismatch for ' + resolved.id);
+    rarities.push('OHR');
+  }
   const rarity = rarities[0];
   const specialName = inferSpecialName(row.CardName, type);
   const godMark = inferGodMark(row, type);

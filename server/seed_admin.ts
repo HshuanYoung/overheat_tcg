@@ -1,6 +1,6 @@
 import { dbInit, pool } from './db.js';
 import { initServerCardLibrary } from './card_loader.js';
-import { getLiveCardInventoryVariations } from './card_inventory.js';
+import { getStarterCardInventoryVariations } from './card_inventory.js';
 
 async function seedAdmin() {
     let conn;
@@ -43,7 +43,7 @@ async function seedAdmin() {
         }
         // console.log("✅ Admin and test account balances set to 100k/100k");
 
-        const cardVariations = getLiveCardInventoryVariations();
+        const cardVariations = getStarterCardInventoryVariations();
         
         for (const uid of targetUserIds) {
 

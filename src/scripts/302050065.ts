@@ -26,7 +26,7 @@ const cardEffects: CardEffect[] = [{
       const data = ensureData(card);
       data.preventFirstOpponentEffectLeaveEachTurnSourceName = instance.fullName;
       data.preventFirstOpponentEffectLeaveEachTurnSourceCardId = instance.gamecardId;
-      addInfluence(card, instance, 'First opponent effect leave each turn is prevented');
+      addInfluence(card, instance, '每回合第一次因对手效果离场时防止该次离场。');
     });
   }
 }, {

@@ -1,4 +1,5 @@
 import { Card, CardEffect } from '../types/game';
+import { noteTurnRule } from '../lib/playerOngoingEffects';
 import { AtomicEffectExecutor } from '../services/AtomicEffectExecutor';
 import { EventEngine } from '../services/EventEngine';
 import { canPutCardOntoBattlefieldByEffect, createSelectCardQuery, exhaustCost, isAlchemyCard, moveCardsToBottom } from './BaseUtil';
@@ -102,6 +103,7 @@ const effect_105120167_last_resort: CardEffect = {
     const graveCards = [...playerState.grave];
     moveCardsToBottom(gameState, playerState.uid, graveCards, instance);
     (playerState as any).loseAtEndOfTurn = gameState.turnCount;
+    noteTurnRule(playerState, gameState.turnCount, 'loseAtEndOf', instance, true);
     (playerState as any).loseAtEndOfTurnSourceName = instance.fullName;
     (playerState as any).loseAtEndOfTurnSourceCardId = instance.gamecardId;
     (playerState as any).loseAtEndOfTurnSourceCardSnapshot = { ...instance };

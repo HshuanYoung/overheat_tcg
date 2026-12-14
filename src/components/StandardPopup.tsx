@@ -24,6 +24,7 @@ import {
 import { cn } from '../lib/utils';
 import { Card } from '../types/game';
 import { CardComponent } from './Card';
+import { useErosionInspection } from '../hooks/useErosionInspection';
 
 type PopupOption = {
   id?: string;
@@ -155,6 +156,7 @@ interface StandardPopupProps {
   maxSelections?: number;
   onCardClick?: (card: Card, e?: React.MouseEvent) => void;
   onCardHover?: (card: Card | null) => void;
+  onCardPreview?: (card: Card) => void;
   onSelectionComplete?: () => void;
   cardBackUrl?: string;
   
@@ -420,6 +422,7 @@ export const StandardPopup: React.FC<StandardPopupProps> = ({
   maxSelections = 0,
   onCardClick,
   onCardHover,
+  onCardPreview,
   onSelectionComplete,
   cardBackUrl,
   paymentCost,
@@ -435,6 +438,7 @@ export const StandardPopup: React.FC<StandardPopupProps> = ({
   hidePaymentCancel = false,
   compactOverlay = false
 }) => {
+  const inspectErosion = useErosionInspection(onCardPreview);
   if (!isOpen) return null;
   const isDuelBottom = presentation === 'duel-bottom';
   const isRowLayout = optionLayout === 'row' || isDuelBottom;
@@ -456,7 +460,8 @@ export const StandardPopup: React.FC<StandardPopupProps> = ({
     if (option.disabled) return;
     if (option.card) {
       const optionId = getOptionId(option);
-      onCardClick?.({ ...option.card, gamecardId: optionId, id: optionId } as Card, e);
+      onCardClick?.(mode === 'card_display' && option.card.cardlocation === 'EROSION_BACK'
+        ? option.card : { ...option.card, gamecardId: optionId, id: optionId } as Card, e);
       return;
     }
     const optionId = getOptionId(option);
@@ -501,7 +506,7 @@ export const StandardPopup: React.FC<StandardPopupProps> = ({
             </div>
             {featuredCard && (
               <div className="flex justify-center border-b border-white/5 bg-black/20 px-3 py-3">
-                <div className="pointer-events-none w-24 overflow-hidden rounded-lg border border-white/10 shadow-lg md:w-28">
+                <div {...inspectErosion(featuredCard)} className="w-24 overflow-hidden rounded-lg border border-white/10 shadow-lg md:w-28">
                   <CardComponent
                     card={featuredCard}
                     isBack={!!featuredCardMeta.isFaceDown}
@@ -565,6 +570,7 @@ export const StandardPopup: React.FC<StandardPopupProps> = ({
           transition={{ type: "spring", damping: 25, stiffness: 350 }}
           className={cn(
             "relative w-full bg-zinc-900/90 shadow-2xl overflow-hidden flex flex-col",
+            isDuelBottom && mode === 'card_selection' && "duel-target-picker",
             isDuelBottom
               ? "mb-0 md:mb-2 w-full md:w-auto md:min-w-[40rem] max-w-[100vw] md:max-w-6xl max-h-[60vh] md:max-h-[42vh] rounded-t-2xl md:rounded-2xl border-t md:border border-white/20 bg-zinc-950/95 shadow-[0_-20px_80px_rgba(0,0,0,0.8),inset_0_1px_0_rgba(255,255,255,0.1)] backdrop-blur-2xl"
               : cn(
@@ -599,7 +605,7 @@ export const StandardPopup: React.FC<StandardPopupProps> = ({
                 onClick={onHide}
                 className={cn(
                   "absolute bg-white/5 hover:bg-white/10 text-white/50 hover:text-white transition-all flex items-center justify-center group border border-white/5",
-                  isDuelBottom ? "right-3 top-2 h-9 w-9 rounded-md md:right-5 md:top-3" : "left-6 top-6 rounded-xl p-2 px-3 gap-2"
+                  isDuelBottom ? "z-10 right-3 top-2 h-9 w-9 rounded-md md:right-5 md:top-3" : "left-6 top-6 rounded-xl p-2 px-3 gap-2"
                 )}
                 title="隐藏窗口以查看战场"
                 aria-label="隐藏窗口以查看战场"
@@ -682,13 +688,14 @@ export const StandardPopup: React.FC<StandardPopupProps> = ({
           {/* Content Body */}
           <div className={cn(
             "relative z-10 flex-1 custom-scrollbar",
+            isDuelBottom && mode === 'card_selection' && "duel-target-cards",
             isDuelBottom ? "overflow-hidden p-3 md:p-4" : "overflow-y-auto p-6 md:p-10"
           )}>
             {children}
             {mode === 'double_selection' ? (
               <div className={cn("flex flex-col items-center", isDuelBottom ? "gap-3" : "gap-6")}>
                 {featuredCard && (
-                  <div className="pointer-events-none w-28 overflow-hidden rounded-xl border border-white/10 shadow-xl md:w-32">
+                  <div {...inspectErosion(featuredCard)} className="w-28 overflow-hidden rounded-xl border border-white/10 shadow-xl md:w-32">
                     <CardComponent
                       card={featuredCard}
                       isBack={!!featuredCardMeta.isFaceDown}
@@ -763,6 +770,7 @@ export const StandardPopup: React.FC<StandardPopupProps> = ({
 
                   const locationText = [meta.ownerName, meta.slotLabel || meta.zoneLabel].filter(Boolean).join(' · ');
                   const isFaceDown =
+                    card.cardlocation === 'EROSION_BACK' ||
                     !!meta.isFaceDown ||
                     meta.zoneLabel === 'EROSION_BACK' ||
                     meta.zoneLabel === '侵蚀区背面';
@@ -770,21 +778,16 @@ export const StandardPopup: React.FC<StandardPopupProps> = ({
                   return (
                     <motion.div
                       key={`${card.gamecardId || card.id}-${i}`}
+                      {...inspectErosion(card)}
                       whileTap={option.disabled ? undefined : { scale: 0.95 }}
                       onClick={(e) => {
                         handleOptionClick(option, e);
                       }}
-                      onMouseEnter={() => onCardHover?.(
-                        isFaceDown &&
-                        !String(meta.zoneLabel || '').includes('EROSION_BACK') &&
-                        !String(meta.zoneLabel || '').includes('侵蚀区背面') &&
-                        !String(meta.zoneLabel || '').includes('渚佃殌鍖鸿儗')
-                          ? null
-                          : card
-                      )}
+                      onMouseEnter={() => onCardHover?.(isFaceDown ? null : card)}
                       onMouseLeave={() => onCardHover?.(null)}
                       className={cn(
                         "aspect-[3/4] rounded-xl md:rounded-2xl overflow-hidden border-2 transition-all relative shrink-0",
+                        isDuelBottom && mode === 'card_selection' && "duel-target-option",
                         isRowLayout ? "w-24 md:w-32 lg:w-36" : "w-full",
                         highlightedIds.includes(card.gamecardId) && "z-20 !border-yellow-400 ring-2 ring-yellow-400 shadow-[0_0_20px_rgba(250,204,21,0.95)]",
                         option.disabled && "opacity-40 grayscale cursor-not-allowed",

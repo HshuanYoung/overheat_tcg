@@ -101,13 +101,14 @@ async function migrateUserCardsTable(conn: mariadb.PoolConnection) {
     const defaults: string[] = [];
     if (missing.length) {
         const { loadServerCards } = await import('./card_loader');
+        const { legacyRarity } = await import('./card_inventory');
         const cards = await loadServerCards();
         for (const { card_id } of missing) {
-            const rarities = new Set(cards.filter(card => card.id === card_id).map(card => card.rarity));
-            if (rarities.size !== 1) {
+            const inferred = legacyRarity(cards, card_id);
+            if (!inferred) {
                 throw new Error('Cannot determine a unique rarity for a legacy card. Original user_cards preserved.');
             }
-            defaults.push(card_id, [...rarities][0]);
+            defaults.push(card_id, inferred);
         }
     }
     const fallback = missing.length ? `CASE card_id ${'WHEN ? THEN ? '.repeat(missing.length)}END` : 'NULL';
@@ -288,6 +289,25 @@ export const dbInit = async () => {
         `);
 
         await migrateUserCardsTable(conn);
+        await conn.query(`
+            CREATE TABLE IF NOT EXISTS ohr_grants (
+                user_id VARCHAR(50) NOT NULL,
+                card_id VARCHAR(50) NOT NULL,
+                granted_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (user_id, card_id)
+            ) ENGINE=InnoDB
+        `);
+        await conn.query(`
+            CREATE TABLE IF NOT EXISTS store_receipts (
+                user_id VARCHAR(50) NOT NULL,
+                request_id VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+                pack_type VARCHAR(10) NOT NULL,
+                pack_count INT NOT NULL,
+                response LONGTEXT NOT NULL,
+                purchased_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (user_id, request_id)
+            ) ENGINE=InnoDB
+        `);
 
         await conn.query(`
             CREATE TABLE IF NOT EXISTS pack_history (

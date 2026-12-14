@@ -1,5 +1,10 @@
 extends Node2D
 
+const UI := preload("res://duel_theme.gd")
+
+static func can_show_portrait(card: Dictionary) -> bool:
+	return card.get("type") == "UNIT" and card.get("godMark",false) and UI.is_ohr(card) and UI.face(card) != null
+
 # Printed IDs are stable across localization, alternate art and balance revisions.
 # Exact printing overrides can precede the base-number lookup in profile().
 enum Style { CROWN, BLOOM, CLOCK, MOON, WINGS, SONG }

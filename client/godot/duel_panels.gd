@@ -27,7 +27,7 @@ const WIN_REASONS := {
 	"BT08_B09_WEALTH_SPECIAL_WIN": "{winner}的财富达到 15 以上，触发「财富的马车」获胜",
 }
 const RULES := """初次对战
-可先用黄蓝绿预组。换牌后选择带亮框的手牌，确认出牌并支付费用。若没有合适的行动，可以结束回合。在菜单里查看本局牌表，或点「代打一步」让电脑执行当前选择。
+鼠标放在手牌上可看大图。点一下卡牌，在卡旁选「出牌」「发动」或「详情」。右键或 Esc 收起菜单，退回上一步时只会撤销尚未提交的选择。
 
 胜负
 背面侵蚀达到 10 张，或抽牌、承伤时牌库不足，即告败北。正面与背面侵蚀合计达到 10 张时女神化，受到的战斗伤害翻倍。
@@ -36,25 +36,19 @@ const RULES := """初次对战
 起手 4 张，可换任意张。先手的首回合不抽牌、不能攻击。侵蚀阶段可以将 1 张正面侵蚀收回手牌，其余正面侵蚀送墓，收回时还要将牌顶 1 张转为背面侵蚀。
 
 出牌与费用
-点亮框手牌后确认出牌。同色菲晶可弃置抵 3 费，竖置单位可横置抵 1 费，余下费用以牌顶正面侵蚀支付。负费用则需要将正面侵蚀送墓。
+点亮框手牌后选择出牌。同色菲晶可弃置抵 3 费，竖置单位可横置抵 1 费，余下费用以牌顶正面侵蚀支付。负费用则需要将正面侵蚀送墓。
 
 进攻与防守
 普通单位登场当回合不能攻击，速攻单位可以。选 1 名竖置单位或 2 名竖置单位组成联军进攻。防守时可横置 1 名竖置单位挡下攻击，或直接承受伤害。己方单位参战时，可以打出故事「逃脱」中止战斗。
 
-五色集结与银乐共鸣
-五色集结中部分单位有额外的场上颜色要求。银乐共鸣预组中，主要阶段点带「能力」标记的场上单位可发动能力。若需要墓地目标，从底部候选区选取。点双方的墓地与放逐按钮可查对应区域。
+效果与目标
+黄框代表可选的卡。单个目标点选即提交。需要恰好几个指定对象时，选满后自动提交。可以少选的效果请点确认。橙色角标表示顺序，再次点选可撤销未确认的目标。支付费用需另外确认。
 
-五彩应援与战斗能力
-应援单位可以弃 1 张手牌，获得额外颜色和本回合的力量、伤害加成。彩色圆点表示当前颜色。攻击阶段可点「单位能力」选单位，对抗时按提示选场上单位或手牌。弃牌费用只能从自己的手牌中选择。点右侧卡图查看原色、当前数值和增益。
-
-全卡对战
-从首页进入图鉴，搜索卡名、编号或效果。单卡试用固定把选中的卡放进起手，仍需满足费用、颜色和发动时机。也可在「导入牌组」粘贴网页分享码进行随机起手的对战。导入与单卡试用共用一个独立存档。
-
-效果与选择
-底部列出当前可以打出的牌、发动的能力或选择的对象。同一张卡的不同能力会分开显示，角标表示选择顺序。可翻页继续选择。点左侧「手牌」查看自己的全部手牌，有道具时点「道具」查看。对抗时可在顶部查看待结算的卡牌。
+对抗
+在响应窗口选择故事或可发动能力，或选择放行。右侧对抗链可查看待结算的卡牌和序号。最后加入的效果最先结算。结算中遇到需要你选择的步骤时，请按提示继续。
 
 查看与操作
-牌面下方数字依次是力量与伤害。点卡牌后，再点右侧预览可查看完整牌面。点已选卡牌可取消。点侵蚀或墓地可查看对应卡牌。代打一步会直接执行当前一步，动作无法撤回。"""
+红色数字为伤害，白色或绿色数字为力量。右键或长按卡牌可看详情。点墓地、放逐、道具和正面侵蚀可查看公开区域。候选超过一页时可翻页，已选顺序会保留。"""
 signal request(page: String)
 var on_back: Callable
 var watching := false
@@ -63,6 +57,7 @@ var faces: Dictionary
 var write_clipboard: Callable = _write_share
 
 func _ready() -> void:
+	z_index = 50
 	size = UI.SCREEN.size
 	mouse_filter = MOUSE_FILTER_STOP
 	hide()
@@ -90,27 +85,39 @@ func _open(box: Rect2, title: String, previous := Callable()) -> void:
 		UI.text(self, title, Rect2(box.position + Vector2(45,24), Vector2(box.size.x - 254,67)), 33, UI.GOLD, true)
 		UI.button(self, "返回" if previous.is_valid() else "关闭", Rect2(box.end.x-162,box.position.y+28,124,60), back)
 
-func menu(reduced: bool) -> void:
-	_open(Rect2(487,78,626,744), "对局菜单")
+func menu(reduced: bool, muted: Variant=null) -> void:
+	_open(Rect2(487,106,626,688), "对局菜单")
 	var animation := "开启动态效果" if reduced else "减少动态效果"
-	var labels := ["继续对局", "本局牌表", "战术演练", animation, "保存并返回首页", "认输"]
-	var handlers := [dismiss, request.emit.bind("catalog"), request.emit.bind("practice"), request.emit.bind("motion"), request.emit.bind("home"), request.emit.bind("surrender")]
+	var labels := ["继续对局", "本局牌表", animation, "退出练习", "认输"]
+	var handlers := [dismiss, request.emit.bind("catalog"), request.emit.bind("motion"), _exit_practice, request.emit.bind("surrender")]
+	if muted!=null:
+		labels.insert(3,"开启音效" if muted else "关闭音效")
+		handlers.insert(3,request.emit.bind("sound"))
+	var gap := 82 if muted!=null else 98
 	for i in range(labels.size()):
-		var tint := UI.GREEN if i == 0 else (UI.RED if i == 5 else Color.TRANSPARENT)
-		UI.button(self, labels[i], Rect2(540,208+98*i,520,76), handlers[i], tint, 26)
+		var tint := UI.GREEN if i == 0 else (UI.RED if i == labels.size()-1 else Color.TRANSPARENT)
+		UI.button(self, labels[i], Rect2(540,226+gap*i,520,gap-16), handlers[i], tint, 26)
 
-func online_menu(room: Dictionary, user: String, reduced := false) -> void:
+func _exit_practice() -> void:
+	_open(Rect2(470,280,660,340), "退出练习？", request.emit.bind("menu"))
+	UI.text(self,"退出后本局将结束，无法继续。",Rect2(511,403,578,59),26,UI.PALE,false,true)
+	UI.button(self,"继续对局",Rect2(518,500,267,75),dismiss,UI.GREEN,25)
+	UI.button(self,"退出练习",Rect2(815,500,267,75),request.emit.bind("home"),UI.RED,25)
+
+func online_menu(room: Dictionary, user: String, reduced := false, muted: Variant=null) -> void:
 	_open(Rect2(398,122,804,646),"联机对局    /    " + str(room.room))
 	var observer := int(room.seat)==2
 	var role := "观战" if observer else ("A 席" if int(room.seat)==0 else "B 席")
-	var host := "服务器裁决" if room.mode=="match" else "托管玩家   " + str(room.host)
+	var host := "服务器裁决" if room.mode=="match" or not room.get("host") else "托管玩家   " + str(room.host)
 	UI.text(self,user+"   ·   "+role+"     /     "+host,Rect2(442,228,714,87),22,UI.PALE,false,true)
 	UI.text(self,"A 席   %s      对阵      B 席   %s" % [room.players[0].user,room.players[1].user],Rect2(440,321,718,87),25,UI.ICE,true,true)
 	UI.button(self,"返回牌桌",Rect2(455,451,334,80),dismiss,UI.GREEN,28)
 	UI.button(self,"开启动态效果" if reduced else "减少动态效果",Rect2(811,451,334,80),request.emit.bind("motion"),Color.TRANSPARENT,25)
 	var label := "离开观战" if observer else "认输"
-	UI.button(self,label,Rect2(455,553,690,80),request.emit.bind("leave" if observer else "surrender"),UI.RED,27)
-	var tip := "公开匹配允许换机重连" if room.mode=="match" else "好友房断线后请在原设备重连"
+	UI.button(self,label,Rect2(455,553,334 if muted!=null else 690,80),request.emit.bind("leave" if observer else "surrender"),UI.RED,27)
+	if muted!=null:
+		UI.button(self,"开启音效" if muted else "关闭音效",Rect2(811,553,334,80),request.emit.bind("sound"),Color.TRANSPARENT,25)
+	var tip := "换端登录后可继续对局，断线期间仍会计时。" if not room.get("host") else "好友房断线后请在原设备重连"
 	UI.text(self,tip,Rect2(441,650,718,70),22,UI.PALE,false,true)
 
 func confirm() -> void:
@@ -154,7 +161,7 @@ func outcome(state: Dictionary) -> void:
 	UI.button(self, "行动记录", Rect2(482,619,301,74), history.bind(state.events, outcome.bind(state)), Color.TRANSPARENT, 25)
 	UI.button(self, "返回首页", Rect2(817,619,301,74), request.emit.bind("home"), Color.TRANSPARENT, 25)
 
-func _copy(words: String, rect: Rect2, points: int, paging := false, compact := false) -> void:
+func _copy(words: String, rect: Rect2, points: int, paging := false, compact := false) -> RichTextLabel:
 	var copy := RichTextLabel.new()
 	copy.text = words
 	copy.add_theme_font_override("normal_font", UI.body)
@@ -172,6 +179,7 @@ func _copy(words: String, rect: Rect2, points: int, paging := false, compact := 
 		UI.button(self, "上翻", Rect2(1220,383,118,77), _scroll.bind(copy, -1), Color.TRANSPARENT, 22)
 		UI.button(self, "下翻", Rect2(1220,483,118,77), _scroll.bind(copy, 1), Color.TRANSPARENT, 22)
 	UI.place(self, copy, rect)
+	return copy
 
 func _scroll(copy: RichTextLabel, direction: int) -> void:
 	var bar := copy.get_v_scroll_bar()
@@ -280,16 +288,20 @@ func _copy_share(code: String, status: Label) -> void:
 	status.add_theme_color_override("font_color", UI.GREEN if copied else UI.RED)
 
 func inspect(card: Dictionary, previous := Callable()) -> void:
+	if not UI.can_inspect(card):
+		return
 	var heading := ""
 	if card.get("zone") == "library":
 		heading = "全卡图鉴    /    " + str(card.uniqueId)
 	elif card.has("copies"):
-		heading = "预组牌面    /    收录 %d 张" % int(card.copies)
+		heading = "本局牌面    /    收录 %d 张" % int(card.copies)
 	else:
 		heading = "我方" if int(card.owner) == 0 else "对方"
 		if watching:
 			heading = "A 席" if int(card.owner) == 0 else "B 席"
 		heading += "    /    %s    #%d" % [Board.zone_name(card), int(card.get("cardId",card.id))]
+		if card.get("concealed",false):
+			heading += "    /    仅自己可见"
 		if card.zone == "exile" and card.get("exiled_by", 0):
 			heading += "    /    放逐来源 #%d" % int(card.exiled_by)
 	_open(Rect2(202,38,1196,824), heading, previous)
@@ -298,39 +310,65 @@ func inspect(card: Dictionary, previous := Callable()) -> void:
 		UI.picture(self, face, Rect2(242,149,479,674))
 	else:
 		UI.text(self, card.name, Rect2(258,160,453,629), 52, UI.GOLD, true, true)
-	UI.text(self, card.name, Rect2(779,164,555,116), 38, UI.ICE, true)
+	UI.text(self, card.name, Rect2(779,145,555,94), 34, UI.ICE, true)
 	var kind: String = Board.TYPES.get(card.type, "选项")
-	var multicolor: bool = card.get("zone") == "unit" and card.get("colors", []).size() > 1
+	var on_unit: bool = card.get("sourceZone",card.zone) == "unit"
+	var multicolor: bool = on_unit and card.get("colors", []).size() > 1
 	var info := "%s  /  %s%s色  /  费用 %d" % [kind, "原色 " if multicolor else "", Board.COLORS.get(card.color, "无"), int(card.cost)]
+	if card.get("baseCost",card.cost) != card.cost:
+		info += "（原 %d）"%int(card.baseCost)
 	if card.feijing:
 		info += "  /  菲晶"
 	if card.get("rush", false):
 		info += "  /  速攻"
-	UI.text(self, info, Rect2(780,282,550,55), 25, UI.GREEN)
-	var cursor := 342
+	UI.text(self, info, Rect2(780,242,550,52), 23, UI.GREEN)
+	var cursor := 297
 	if card.type == "UNIT":
-		var stats := "力量 %d     伤害 %d" % [int(card.power), int(card.damage)]
-		if card.get("zone") == "unit":
+		var stats := "伤害 %d     力量 %d" % [int(card.damage), int(card.power)]
+		if on_unit:
 			stats += "     横置" if card.exhausted else "     竖置"
 		UI.text(self, stats, Rect2(780,cursor,550,51), 25, UI.GOLD, true)
 		cursor += 54
 		if multicolor:
 			UI.text(self, "当前颜色    " + Board.color_names(card), Rect2(780,cursor,553,46), 23, UI.GREEN)
 			cursor += 46
-		var bonus := Piece.bonus(card, faces.get(card.get("uniqueId", card.ref), {}))
+		var printed: Dictionary = faces.get(card.get("uniqueId",card.ref),{})
+		if card.has("basePower"):
+			printed = {"power":card.basePower,"damage":card.baseDamage}
+		var bonus := Piece.bonus(card.merged({"zone":"unit"},true) if on_unit else card,printed)
 		if bonus:
 			UI.text(self, ("当前    " if card.has("uniqueId") else "本回合    ") + bonus, Rect2(780,cursor,553,46), 23, UI.GREEN, true)
 			cursor += 46
 		if card.get("blocked", false):
 			UI.text(self, "本回合不能防御", Rect2(780,cursor,553,46), 23, UI.RED, true)
 			cursor += 46
-	cursor += 26
+	var orders: Array = card.get("chainOrders",[])
+	if orders:
+		var numbers := PackedStringArray()
+		for number in orders:
+			numbers.append("#%d"%int(number))
+		UI.text(self,"对抗序号    "+"    ".join(numbers),Rect2(780,cursor,550,46),23,UI.GOLD,true)
+		cursor += 48
+	UI.panel(self,Rect2(780,cursor+6,554,2),UI.LINE)
+	cursor += 22
 	var desc := str(card.desc) if card.desc else "无额外效果"
 	var needs := Board.requirements(card)
 	if needs:
 		desc = needs + "\n" + desc
-	_copy(desc, Rect2(780,cursor,552,738-cursor), 24, false, desc.length()>90 or desc.count("\n")>=4)
+	var influences: Array = card.get("influences",[])
+	var content := _copy(desc,Rect2(780,cursor,552,735-cursor),22,false,desc.length()>90 or desc.count("\n")>=4 or influences.size()>1)
+	if influences:
+		content.push_color(UI.GOLD)
+		content.add_text("\n\nINFLUENCED BY    影响来源")
+		content.pop()
+		for effect in influences:
+			content.push_color(UI.GREEN)
+			content.add_text("\n"+str(effect.source))
+			content.pop()
+			content.add_text("\n"+str(effect.description))
 	var identity := str(card.get("uniqueId", card.ref))
+	if card.get("pack",""):
+		identity = str(card.pack) + "    /    " + identity
 	if card.get("faction", ""):
 		identity += "   /   " + str(card.faction)
 	UI.text(self, identity, Rect2(780,751,532,51), 19, UI.PALE)

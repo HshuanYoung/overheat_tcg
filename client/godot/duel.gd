@@ -47,7 +47,7 @@ func _ready() -> void:
 	board.command.connect(_submit)
 	board.page_requested.connect(_page)
 	board.inspect.connect(panels.inspect)
-	board.pile.connect(panels.pile)
+	panels.z_index = 50
 	panels.request.connect(_page)
 	full.battle.connect(_enter_full)
 	full.leave.connect(_close_full)

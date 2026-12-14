@@ -59,7 +59,7 @@ test('private draw, query and engine state stay with their owner across reconnec
   const bob = state.players.bob;
   card.gamecardId = '201000132_7_abcde';
   bob.deck = [{ ...card, cardlocation: 'DECK', gamecardId: 'facedown' }];
-  bob.erosionBack[2] = { ...card, cardlocation: 'EROSION_BACK', gamecardId: 'back' };
+  bob.erosionBack[2] = { ...SERVER_CARD_LIBRARY['104010308'], cardlocation: 'EROSION_BACK', gamecardId: 'back' };
   bob.exile = [{ ...card, cardlocation: 'EXILE', gamecardId: 'exiled', displayState: 'FRONT_FACEDOWN' }];
   bob.mulliganReveal = { id: 'new', replacedCount: 1, cards: [card], createdAt: 1, animationMs: 1, holdMs: 1 };
   state.phase = 'RPS';
@@ -81,6 +81,7 @@ test('private draw, query and engine state stay with their owner across reconnec
     assert.equal(aliceView.players.bob.hand[0].gamecardId, aliceView.animationHint?.cardId);
     assert.equal(aliceView.players.bob.deck.length, 1);
     assert.equal(aliceView.players.bob.erosionBack[2]?.displayState, 'BACK_UPRIGHT');
+    assert.equal(aliceView.players.bob.erosionBack[2]?.id, '104010308');
     assert.equal(aliceView.players.bob.exile[0].displayState, 'FRONT_FACEDOWN');
     assert.equal(aliceView.pendingQuery?.playerUid, 'bob');
     assert.deepEqual(aliceView.pendingQuery?.options, []);
@@ -90,6 +91,41 @@ test('private draw, query and engine state stay with their owner across reconnec
     assert.equal(bobView.rps?.choices.bob, 'ROCK');
     assert.equal(JSON.stringify(input), original);
   }
+});
+
+test('back erosion is inspectable by both players and registered observers, without stale or private details', async () => {
+  const { state, card } = await fixture();
+  state.mode = 'friend';
+  state.spectatorIds = ['observer'];
+  const back: Card = { ...card, gamecardId: 'sleeved', cardlocation: 'EROSION_BACK', displayState: 'BACK_UPRIGHT' };
+  const bob = state.players.bob;
+  bob.erosionBack[4] = Object.assign({}, back, { data: { secret: 'PRIVATE_ATTACHMENT' } });
+  state.players.alice.erosionBack[1] = { ...back, gamecardId: 'other' };
+  state.pendingQuery = { playerUid: 'alice', id: 'select', type: 'SELECT_CARD', title: '', description: '',
+    callbackKey: 'pick', minSelections: 1, maxSelections: 1,
+    options: [{ selectionId: 'choice', card: back, source: 'EROSION_BACK', isMine: false }] };
+  const original = JSON.stringify(state);
+  for (const input of [state, JSON.parse(original)]) {
+    for (const uid of ['alice', 'bob', 'observer']) {
+      const view = gameViewForViewer(input, uid)!;
+      assert.equal(view.players.alice.erosionBack[1]?.uniqueId, card.uniqueId);
+      assert.equal(view.players.bob.erosionBack[4]?.id, card.id);
+      assert.equal(view.players.bob.erosionBack[4]?.displayState, 'BACK_UPRIGHT');
+      if (uid !== 'bob') assert.doesNotMatch(JSON.stringify(view), /PRIVATE_ATTACHMENT/);
+      if (uid !== 'alice') assert.deepEqual(view.pendingQuery?.options, []);
+      else {
+        assert.equal(view.pendingQuery?.options[0].card?.gamecardId, back.gamecardId);
+        assert.equal(view.pendingQuery?.options[0].selectionId, 'choice');
+      }
+    }
+  }
+  assert.equal(JSON.stringify(state), original);
+  bob.erosionBack[4] = { ...SERVER_CARD_LIBRARY['104010308'], cardlocation: 'EROSION_BACK', gamecardId: 'next' };
+  bob.hand.push({ ...back, cardlocation: 'HAND' });
+  const later = gameViewForViewer(state, 'alice')!;
+  assert.equal(later.players.bob.erosionBack[4]?.id, '104010308');
+  assert.equal(later.pendingQuery?.options[0].card?.id, '');
+  assert(later.players.bob.hand.every(c => !c.id));
 });
 
 test('explicit public hand, reveal, authorized selection and spectator seats retain visibility', async () => {

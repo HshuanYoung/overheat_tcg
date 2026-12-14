@@ -1,4 +1,5 @@
 import { Card, CardEffect } from '../types/game';
+import { noteTurnRule } from '../lib/playerOngoingEffects';
 import {
   AtomicEffectExecutor,
   canPutUnitOntoBattlefield,
@@ -117,6 +118,7 @@ const cardEffects: CardEffect[] = [story('202000113_snow_fantasy', '选择1项�
       if (!opponentUid) return;
       const opponent = gameState.players[opponentUid] as any;
       opponent.replaceOwnGraveToDeckWithExileTurn = gameState.turnCount;
+      noteTurnRule(opponent, gameState.turnCount, 'replaceOwnGraveToDeckWithExile', instance, false);
       opponent.replaceOwnGraveToDeckWithExileSourceName = instance.fullName;
       opponent.replaceOwnGraveToDeckWithExileSourceCardId = instance.gamecardId;
       opponent.replaceOwnGraveToDeckWithExileControllerUid = playerState.uid;

@@ -1,5 +1,6 @@
 import { Card, GameState, PlayerState } from '../types/game';
 import { AtomicEffectExecutor } from '../services/AtomicEffectExecutor';
+import { recordMovement } from '../lib/duelCinema';
 
 
 
@@ -55,9 +56,11 @@ const card: Card = {
         const sourcePlayer = gameState.players[playerState.uid];
         const cardInHand = sourcePlayer.hand.find(c => c.gamecardId === cardId);
         if (cardInHand) {
+          const handIndex = sourcePlayer.hand.indexOf(cardInHand);
           sourcePlayer.hand = sourcePlayer.hand.filter(c => c.gamecardId !== cardId);
           cardInHand.cardlocation = 'GRAVE';
           sourcePlayer.grave.push(cardInHand);
+          recordMovement(gameState, cardInHand, sourcePlayer.uid, 'HAND', handIndex, sourcePlayer.uid);
           gameState.logs.push(`${playerState.displayName} 舍弃了 ${cardInHand.fullName}。`);
         }
       },

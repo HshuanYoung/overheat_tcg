@@ -16,9 +16,7 @@ import { readJsonResponse } from '../lib/http';
 import { SEARCHABLE_CARD_PACKAGES, matchesCardPackageFilter, matchesCardTypeFilter } from '../lib/cardCatalogFilters';
 import { validateDeckForBattle } from '../lib/deckValidation';
 import { decodeDeckShareCode, encodeDeckShareCode } from '../lib/deckShareCode';
-import { getCardSkinUrl } from '../data/cardSkins';
-import { useCardSkinSettings } from '../hooks/useCardSkinSettings';
-import { CardSkinToggle } from './CardSkinToggle';
+import { getCardFace as getDisplayCardImageUrl } from '../data/cardSkins';
 import { applyDeckEntrySkin, normalizeDeckCardEntries } from '../lib/deckEntries';
 import {
   buildAdjustedVariantLookup,
@@ -33,7 +31,6 @@ const INITIAL_VISIBLE_CARD_COUNT = 48;
 
 interface DeckSlot {
   card: CardType;
-  skinEnabled?: boolean;
 }
 
 export const DeckBuilder: React.FC = () => {
@@ -92,13 +89,6 @@ export const DeckBuilder: React.FC = () => {
     getCardByReference,
     loading: cardsLoading
   } = useCardCatalog({ includeEffects: false });
-  const { isCardSkinEnabled } = useCardSkinSettings();
-
-  const getDisplayCardImageUrl = (card: CardType) => {
-    const baseUrl = card.fullImageUrl || getCardImageUrl(card.id, card.rarity, false, card.availableRarities);
-    const shouldUseSkin = card.skinEnabled === true || (card.skinEnabled === undefined && isCardSkinEnabled(card));
-    return (shouldUseSkin && getCardSkinUrl(card)) || card.imageUrl || baseUrl;
-  };
 
   const CRYSTAL_VALUES: Record<string, { decompose: number, produce: number }> = {
     C: { decompose: 1, produce: 5 },
@@ -270,7 +260,7 @@ export const DeckBuilder: React.FC = () => {
     const slots = normalizeDeckCardEntries(savedDeck.cards)
       .map(entry => {
         const card = getCardByReference(entry.id);
-        return card ? ({ card, skinEnabled: entry.skinEnabled } as DeckSlot) : null;
+        return card ? ({ card } as DeckSlot) : null;
       })
       .filter((slot): slot is DeckSlot => !!slot);
 
@@ -518,13 +508,9 @@ export const DeckBuilder: React.FC = () => {
         return;
       }
 
-      const ownedQty = collection[getCardOwnershipKey(selectedCard)] || 0;
-      if (ownedQty <= count) {
-        showNotice('卡牌数量不足', '你拥有的该卡牌数量不足。', 'warning');
-        return;
-      }
-
-      setDeck([...deck, { card: selectedCard, skinEnabled: isCardSkinEnabled(selectedCard) }]);
+      // Free play and practice allow unowned printings. Only the server
+      // substitutes excess OHR when a fresh online game starts.
+      setDeck([...deck, { card: selectedCard }]);
       setAddSuccessToast({
         cardName: selectedCard.fullName,
         count: count + 1
@@ -540,16 +526,6 @@ export const DeckBuilder: React.FC = () => {
     const newDeck = [...deck];
     newDeck.splice(index, 1);
     setDeck(newDeck);
-  };
-
-  const setDeckSlotSkinEnabled = (index: number, enabled: boolean) => {
-    setDeck(current => current.map((slot, slotIndex) => (
-      slotIndex === index ? { ...slot, skinEnabled: enabled } : slot
-    )));
-    setZoomedCard(current => current?.deckIndex === index
-      ? { ...current, card: { ...current.card, skinEnabled: enabled } }
-      : current
-    );
   };
 
   const sortDeck = () => {
@@ -639,21 +615,21 @@ export const DeckBuilder: React.FC = () => {
     const targetCard = version === 'adjusted' ? entry?.adjusted : entry?.original;
     if (!targetCard) return;
 
-    setSelectedAdjustmentVersions(prev => ({ ...prev, [key]: version }));
+    // Apply an adjustment to the entire copy-limit group without changing
+    // the selected printing or combining original and adjusted effects.
+    const variants = cardLibrary.filter(c => getCardAdjustmentGroupId(c) === getCardAdjustmentGroupId(card) &&
+      getCardAdjustmentVersionKey(c) === version);
+    setSelectedAdjustmentVersions(prev => {
+      const next = { ...prev };
+      variants.forEach(c => { next[getCardVariantKey(c)] = version; });
+      return next;
+    });
     setDeck(current => current.map(slot => {
-      if (getCardVariantKey(slot.card) !== key) {
-        return slot;
-      }
-      return {
-        ...slot,
-        card: {
-          ...targetCard,
-          skinEnabled: slot.skinEnabled
-        }
-      };
+      const target = variants.find(c => getCardVariantKey(c) === getCardVariantKey(slot.card));
+      return target ? { ...slot, card: target } : slot;
     }));
     setZoomedCard(current => current && getCardVariantKey(current.card) === key
-      ? { ...current, card: { ...targetCard, skinEnabled: current.card.skinEnabled } }
+      ? { ...current, card: targetCard }
       : current
     );
   };
@@ -661,8 +637,7 @@ export const DeckBuilder: React.FC = () => {
   const deckCards = useMemo(() => deck.map(slot => slot.card), [deck]);
   const deckEntries = useMemo(
     () => deck.map(slot => ({
-      id: slot.card.uniqueId,
-      ...(slot.skinEnabled ? { skinEnabled: true } : {})
+      id: slot.card.uniqueId
     })),
     [deck]
   );
@@ -1319,7 +1294,7 @@ export const DeckBuilder: React.FC = () => {
                   </div>
                   {ownership?.missing && (
                     <div className="absolute inset-x-2 bottom-2 z-10 rounded-lg border border-red-500/40 bg-black/85 px-2 py-1 text-center text-[10px] font-black text-red-300 shadow-lg">
-                      数量不足 {ownership.ownedQty}/{ownership.copyNumber}
+                      {card.rarity === 'OHR' ? '联机自动换普通版' : '未持有'} {ownership.ownedQty}/{ownership.copyNumber}
                     </div>
                   )}
                   {isAdjustedCard(card) && (
@@ -1457,6 +1432,7 @@ export const DeckBuilder: React.FC = () => {
                 <option value="UR">UR</option>
                 <option value="SER">SER</option>
                 <option value="PR">PR</option>
+                <option value="OHR">OHR</option>
               </select>
             </div>
             <div className="flex flex-col gap-1">
@@ -1515,7 +1491,7 @@ export const DeckBuilder: React.FC = () => {
                       decoding="async"
                       onError={(event) => {
                         const fallback = getCardImageUrl(displayCard.id, displayCard.rarity, false, displayCard.availableRarities);
-                        if (event.currentTarget.src !== fallback) event.currentTarget.src = fallback;
+                        if (event.currentTarget.getAttribute('src') !== fallback) event.currentTarget.src = fallback;
                       }}
                     />
                   </div>
@@ -1548,14 +1524,13 @@ export const DeckBuilder: React.FC = () => {
                     <p className="text-[10px] text-zinc-500 mb-1">卡包：{card.cardPackage || '未知'}</p>
                   </div>
                 </div>
-                {isOwned && (
                   <button
+                    aria-label={`加入卡组 ${displayCard.fullName} ${displayCard.rarity}`}
                     onClick={() => addToDeck(displayCard)}
                     className="absolute top-2 right-2 p-1 bg-red-600 hover:bg-red-700 rounded-full text-white shadow-lg opacity-60 group-hover:opacity-100 transition-all z-10"
                   >
                     <Plus className="w-4 h-4" />
                   </button>
-                )}
               </div>
             );
           })}
@@ -1612,7 +1587,7 @@ export const DeckBuilder: React.FC = () => {
                     decoding="async"
                     onError={(event) => {
                       const fallback = getCardImageUrl(zoomedDisplayCard.id, zoomedDisplayCard.rarity, false, zoomedDisplayCard.availableRarities);
-                      if (event.currentTarget.src !== fallback) event.currentTarget.src = fallback;
+                      if (event.currentTarget.getAttribute('src') !== fallback) event.currentTarget.src = fallback;
                     }}
                   />
                   <div className="absolute bottom-4 -right-2 bg-red-600 px-3 py-1.5 rounded-xl border border-red-400 font-black italic shadow-2xl rotate-12 z-20">
@@ -1670,20 +1645,12 @@ export const DeckBuilder: React.FC = () => {
                   </div>
                 )}
 
-                <CardSkinToggle
-                  card={zoomedDisplayCard}
-                  checked={zoomedCard?.deckIndex !== undefined ? zoomedDisplayCard.skinEnabled === true : undefined}
-                  onChange={zoomedCard?.deckIndex !== undefined
-                    ? enabled => setDeckSlotSkinEnabled(zoomedCard.deckIndex!, enabled)
-                    : undefined}
-                  label={zoomedCard?.deckIndex !== undefined ? '本张卡组皮肤' : '默认卡牌皮肤'}
-                  className="mt-4"
-                />
-
                 <div className="flex-1 md:overflow-y-auto pr-0 md:pr-2 custom-scrollbar space-y-6">
 
                   {/* Synthesis Console Area */}
-                  <div className="space-y-4 pt-4">
+                  {zoomedDisplayCard.rarity === 'OHR' ? (
+                    <p className="pt-4 text-sm text-cyan-200">OHR 与普通版合计最多 4 张。练习不受持有量限制，联机时超出持有量的部分自动换成普通版。</p>
+                  ) : <div className="space-y-4 pt-4">
                     {/* <h3 className="text-[11px] font-black text-cyan-400 uppercase tracking-[0.4em] flex items-center gap-2">
                       <div className="w-1.5 h-1.5 rounded-full bg-cyan-400 shadow-[0_0_8px_rgba(34,211,238,0.8)]" />
                       Synthesis Console
@@ -1735,7 +1702,7 @@ export const DeckBuilder: React.FC = () => {
                         {actionLoading ? <Loader2 className="w-5 h-5 animate-spin" /> : '制作'}
                       </button>
                     </div>
-                  </div>
+                  </div>}
                 </div>
 
                 <div className="mt-6 md:mt-8 pt-6 md:pt-8 border-t border-white/5 flex items-center justify-between">

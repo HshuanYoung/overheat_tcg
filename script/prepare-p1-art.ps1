@@ -10,14 +10,16 @@ $printings = foreach ($line in Get-Content -LiteralPath (Join-Path $PSScriptRoot
         [PSCustomObject]@{ Id=$Matches[1]; Rarity=$Matches[2]; Adjusted=[bool]$Matches[3] }
     }
 }
-$ids = foreach ($group in $printings | Where-Object { !$_.Adjusted } | Group-Object Id) {
+# OHR illustrations are named after the characters in the archive. The P5
+# staging script handles these separately, including adjusted printings.
+$ids = foreach ($group in $printings | Where-Object { !$_.Adjusted -and $_.Rarity -ne 'OHR' } | Group-Object Id) {
     $group.Name
     if ($group.Count -gt 1) {
         if ($group.Count -ne 2 -or 'PR' -notin $group.Group.Rarity) { throw "Unexpected printings for $($group.Name)" }
         "PR/$($group.Name)"
     }
 }
-if ($printings.Count -ne 650 -or $ids.Count -ne 649) { throw 'Check the P3 printing list and image mapping' }
+if ($printings.Count -ne 654 -or $ids.Count -ne 649) { throw 'Check the P5 printing list and image mapping' }
 $destination = Join-Path $PSScriptRoot '../client/godot/art'
 $files = $ids | ForEach-Object { "pics/$_.jpg" }
 if ((Get-FileHash -LiteralPath $Archive -Algorithm SHA256).Hash -ne '392e451b6dfabe21babd5aaba63d733229c3002e22f75d9aea01c0cb127c498b') {
@@ -41,4 +43,4 @@ foreach ($id in $ids) {
         throw "Unexpected image format $id"
     }
 }
-Write-Output "Verified $($ids.Count) card faces for $($printings.Count) playable printings."
+Write-Output "Verified $($ids.Count) standard and PR faces. Stage OHR art with prepare-p5-art.py."

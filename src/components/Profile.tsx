@@ -8,8 +8,6 @@ import { useBattleAnimationPreference } from '../hooks/useBattleAnimations';
 export const Profile: React.FC = () => {
   const navigate = useNavigate();
   const {
-    showOpponentCardSkins,
-    setShowOpponentCardSkins,
     handEffectsEnabled,
     setHandEffectsEnabled
   } = useCardSkinSettings();
@@ -28,19 +26,13 @@ export const Profile: React.FC = () => {
         <PreferenceSettingsCard>
           <PreferenceToggleRow
             title="手牌特效"
-            description={handEffectsEnabled ? '己方手牌使用扇形排列、悬停放大，并可向上拖动打出卡牌' : '关闭后恢复原本手牌布局和点击行为'}
+            description={handEffectsEnabled ? '己方手牌使用扇形排列、悬停放大，点击卡牌选择操作' : '关闭后恢复原本手牌布局和点击行为'}
             checked={handEffectsEnabled}
             onChange={setHandEffectsEnabled}
           />
           <PreferenceToggleRow
-            title="显示对手卡牌皮肤"
-            description={showOpponentCardSkins ? '对局中显示对手使用的卡牌皮肤' : '对局中忽略对手卡牌皮肤，仅显示原卡图'}
-            checked={showOpponentCardSkins}
-            onChange={setShowOpponentCardSkins}
-          />
-          <PreferenceToggleRow
             title="战斗动画"
-            description={battleAnimationsEnabled ? '显示卡牌移动、伤害和宣言等战斗动画' : '关闭对局中的战斗动画展示'}
+            description={battleAnimationsEnabled ? '显示卡牌移动、伤害和宣言等战斗动画' : '减少闪光和动态效果，联机演出时长保持不变'}
             checked={battleAnimationsEnabled}
             onChange={setBattleAnimationsEnabled}
           />

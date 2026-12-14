@@ -156,8 +156,8 @@ try {
   checkToken(library.decks[0].revision);
   assert.deepEqual(library.decks[0], { index: 0, id: 'web-0', editable: true, revision: library.decks[0].revision,
     cards: deck.map((id, i) => i % 3 === 1 ? { id, skinEnabled: true } : { id }),
-    name: '测试牌组', count: 50, code: 'GihIjIjYAl8uKH2gEywlFmGYAA',
-    usable: true, reason: '', missingCount: 0 });
+    name: '测试牌组', count: 50, code: 'GjiSWQfUApm6zid64-TlhTxoAA',
+    usable: true, reason: '', missingCount: 0, ohrReplacementCount: 0 });
   for (const index of [1, 2, 3, 4, 5, 6, 9]) {
     const d = library.decks[index];
     assert.ok(!d.usable && d.reason && !d.code);
@@ -176,7 +176,7 @@ try {
   const original = webDecks[0].cards;
   webDecks[0].cards = [];
   assert.equal((await request('library', 200, { device }, first.session)).decks[0].usable, false);
-  assert.equal(library.decks[0].code, 'GihIjIjYAl8uKH2gEywlFmGYAA');
+  assert.equal(library.decks[0].code, 'GjiSWQfUApm6zid64-TlhTxoAA');
   webDecks[0].cards = original;
   checkTicket(first, device);
   await request('ticket', 401, { device }, first.token);

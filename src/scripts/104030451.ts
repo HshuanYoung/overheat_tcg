@@ -1,6 +1,7 @@
 import { Card, PlayerState, TriggerLocation } from '../types/game';
 import { AtomicEffectExecutor } from '../services/AtomicEffectExecutor';
 import { EventEngine } from '../services/EventEngine';
+import { recordMovement } from '../lib/duelCinema';
 import { exhaustCost, getCurrentEffectResolutionBatchKey } from './BaseUtil';
 
 const ADVENTURER_GUILD_FACTION = '冒险家公会';
@@ -216,6 +217,8 @@ const card: Card = {
 
             playerState.unitZone[fieldUnitIndex] = erosionUnit;
             playerState.erosionFront[erosionUnitIndex] = fieldUnit;
+            recordMovement(gameState, fieldUnit, playerState.uid, 'UNIT', fieldUnitIndex, playerState.uid);
+            recordMovement(gameState, erosionUnit, playerState.uid, 'EROSION_FRONT', erosionUnitIndex, playerState.uid);
 
             EventEngine.handleCardLeftZone(gameState, playerState.uid, fieldUnit, 'UNIT', true, 'EROSION_FRONT', {
               effectSourcePlayerUid: playerState.uid,

@@ -1,0 +1,577 @@
+extends Control
+
+# A nonmodal tray. The board owns the selection, indexed by command ID, so a
+# physical card with two different legal choices remains unambiguous.
+const UI := preload("res://duel_theme.gd")
+const EXPANDED := Rect2(236,658,1080,232)
+const COMPACT := Rect2(472,390,656,56)
+const PICK := Color("ffa044")
+const LEGAL := Color("f9c553")
+const ACCEPT := Color("75edc3")
+const FILL := Color("0d1a2bf9")
+const MUTED := Color("b7cfe4")
+const SIDES := ["我方","对方"]
+const ZONES := {"unit":"单位","hand":"手牌","item":"道具","back":"背面侵蚀","erosion":"正面侵蚀",
+	"grave":"墓地","exile":"放逐","deck":"牌库","play":"使用中","stack":"对抗中"}
+
+signal command(ids: Array)
+signal inspect(card: Dictionary)
+signal changed
+
+class Candidate extends Button:
+	signal preview
+	var held := false
+	var suppress := false
+	var elapsed := 0.0
+	var origin := Vector2.ZERO
+	var preview_at := -1000
+
+	func _gui_input(event: InputEvent) -> void:
+		if event is InputEventMouseButton:
+			if event.button_index==MOUSE_BUTTON_RIGHT and event.pressed:
+				suppress=true
+				held=false
+				preview.emit()
+				accept_event()
+			elif event.button_index==MOUSE_BUTTON_LEFT:
+				held=event.pressed
+				if held:
+					suppress=false
+					elapsed=0
+					origin=event.global_position
+				elif origin.distance_to(event.global_position)>14:
+					suppress=true
+		elif event is InputEventMouseMotion and held:
+			if origin.distance_to(event.global_position)>14:
+				suppress=true
+		elif event is InputEventKey:
+			suppress=false
+
+	func _process(delta: float) -> void:
+		if held and not suppress and is_visible_in_tree():
+			elapsed+=delta
+			if elapsed>=.48:
+				suppress=true
+				held=false
+				preview.emit()
+
+var state: Dictionary
+var selected: Array
+var primary: Button
+var toggle: Button
+var option_tiles: Array[Button] = []
+var collapsed := false
+var page := 0
+var progress: Label
+var _expanded: Rect2
+var _compact: Rect2
+var _options := {}
+var _payment := {}
+var _kind := ""
+var _minimum := 0
+var _maximum := 0
+var _owed := 0
+var _reading := false
+var _locked_until := 0
+var _secondary: Label
+var _remaining: Label
+var _tiles: Control
+var _badges := {}
+var _extra: Control
+var _extra_page := 0
+
+static func handles(view: Dictionary) -> bool:
+	return not view.get("done",false) and not view.get("watching",false) and view.get("step") in ["payment","query","erosion","effect"]
+
+func open(view: Dictionary, picked: Array, expanded_rect:=EXPANDED, compact_rect:=COMPACT) -> void:
+	state=view
+	selected=picked
+	_expanded=expanded_rect
+	_compact=compact_rect
+	_minimum=int(view.get("min",0))
+	_maximum=int(view.get("max",0))
+	_payment=view.get("payment",{})
+	_kind=str(_payment.get("kind",""))
+	_options.clear()
+	for option in view.get("options",[]):
+		_options[int(option.id)]=option
+	if view.step=="payment" and not _kind and _options:
+		_kind={"erosion-cost":"erosion","crystal":"crystal","tap":"tap"}.get(view.options[0].get("kind",""),"")
+	_owed=int(_payment.get("remaining",0))
+	page=0
+	_extra_page=0
+	_locked_until=0
+	collapsed=false
+	_reading=false
+	mouse_filter=MOUSE_FILTER_STOP
+	show()
+	_render()
+
+func contains_point(point: Vector2) -> bool:
+	return is_visible_in_tree() and get_global_rect().has_point(point)
+
+func inspect_at(point: Vector2) -> bool:
+	if not contains_point(point):
+		return false
+	for tile in option_tiles:
+		if tile.is_visible_in_tree() and tile.get_global_rect().has_point(point):
+			_preview(tile)
+			break
+	# A right click in the tray must never reach a card underneath it.
+	return true
+
+func _preview(tile: Candidate) -> void:
+	if not tile.is_visible_in_tree():
+		return
+	tile.suppress=true
+	tile.held=false
+	# On Android, both the board's touch timer and the emulated mouse can
+	# finish a hold in the same frame. Only open one detail view.
+	var now:=Time.get_ticks_msec()
+	if now-tile.preview_at<120: return
+	tile.preview_at=now
+	var card: Dictionary=_options[int(tile.get_meta("choice_id"))]
+	if card.get("type")!="CHOICE" and UI.can_inspect(card) and card.get("ref",""):
+		inspect.emit(card)
+
+func _is_target(card: Dictionary) -> bool:
+	return state.step=="query" and (card.get("type")!="CHOICE" or
+		(card.get("faceDown",false) and state.get("queryType")=="SELECT_CARD"))
+
+func _auto(card: Dictionary) -> bool:
+	if not _is_target(card):
+		return false
+	if _maximum==1:
+		return true
+	return _maximum>1 and _minimum==_maximum and state.get("callbackKey",state.get("query",""))=="DECLARE_EFFECT_TARGETS"
+
+func _locked() -> bool:
+	return not is_visible_in_tree() or is_queued_for_deletion() or Time.get_ticks_msec()<_locked_until
+
+func _submit(ids: Array) -> void:
+	if _locked():
+		return
+	# Parent routes network requests. Suppress a second tap while the first
+	# command is being dispatched, without trapping a rejected local choice.
+	_locked_until=Time.get_ticks_msec()+300
+	command.emit(ids.duplicate())
+
+func pick(id: int) -> void:
+	if _locked() or _reading or not _options.has(id):
+		return
+	var rank:=selected.find(id)
+	if rank>=0:
+		selected.remove_at(rank)
+	elif selected.size()<_maximum:
+		if _kind=="tap" and _payment and _value("paymentMin")+int(_options[id].get("paymentMin",1))>_owed:
+			return
+		selected.append(id)
+	elif _maximum==1:
+		selected[0]=id
+	else:
+		return
+	_update()
+	changed.emit()
+	if rank<0 and selected.size()==_maximum and _auto(_options[id]):
+		confirm()
+
+func _value(key: String) -> int:
+	var value:=0
+	for id in selected:
+		value+=int(_options[id].get(key,3 if _kind=="crystal" else 1))
+	return value
+
+func _valid() -> bool:
+	if not state.get("action","") or selected.size()<_minimum or selected.size()>_maximum:
+		return false
+	if _payment and _kind=="tap":
+		return _value("paymentMin")<=_owed and _value("paymentMax")+int(_payment.get("capacity",0))>=_owed
+	return true
+
+func confirm() -> void:
+	if not _reading and _valid():
+		_submit(selected)
+
+func back() -> bool:
+	if _reading:
+		_read(false)
+		return true
+	if selected:
+		selected.pop_back()
+		_update()
+		changed.emit()
+		return true
+	for op in state.get("buttons",[]):
+		if op.kind=="cancel":
+			_submit([int(op.id)])
+			return true
+	if not collapsed:
+		set_collapsed(true)
+		return true
+	return false
+
+func set_collapsed(value: bool) -> void:
+	if collapsed==value:
+		return
+	collapsed=value
+	_reading=false
+	_render()
+	changed.emit()
+
+func _read(value: bool) -> void:
+	_reading=value
+	_render()
+	changed.emit()
+
+func _pill(parent: Control, title: String, box: Rect2, callback: Callable, accent:=false, points:=20) -> Button:
+	var b:=UI.button(parent,title,box,callback,ACCEPT if accent else Color.TRANSPARENT,points)
+	var fill:=ACCEPT if accent else Color("233448")
+	var edge:=Color("99ffda") if accent else Color("496982")
+	for key in ["normal","hover","pressed","focus","disabled"]:
+		var bg:=fill
+		if key=="hover": bg=bg.lightened(.09)
+		if key=="pressed": bg=bg.darkened(.10)
+		if key=="disabled": bg=Color("1a2939")
+		if key=="focus": bg=Color.TRANSPARENT
+		b.add_theme_stylebox_override(key,UI.style(bg,edge if key!="disabled" else UI.LINE,26))
+	return b
+
+func _render() -> void:
+	UI.clear(self)
+	option_tiles.clear()
+	_badges.clear()
+	primary=null
+	_tiles=null
+	progress=null
+	_secondary=null
+	_remaining=null
+	_extra=null
+	var rect:=_compact if collapsed else _expanded
+	position=rect.position
+	size=rect.size
+	var base:=UI.panel(self,Rect2(Vector2.ZERO,size),FILL,Color("55748f"),28 if collapsed else 18)
+	var style:=base.get_theme_stylebox("panel") as StyleBoxFlat
+	style.shadow_size=8
+	style.shadow_color=Color("03081193")
+	style.shadow_offset=Vector2(0,3)
+	if _reading:
+		_prompt_panel()
+		return
+	if collapsed:
+		_compact_panel()
+	elif state.step=="payment":
+		_payment_panel()
+	else:
+		_target_panel()
+	_update()
+
+func _title() -> String:
+	if state.get("pending") is Dictionary and not state.pending.get("faceDown",false) and state.pending.get("name",""):
+		return str(state.pending.name)
+	if state.step=="payment": return "支付费用"
+	if state.step=="erosion": return "取回正面侵蚀"
+	if state.get("queryType")=="ASK_TRIGGER": return "诱发效果"
+	if state.get("queryType")=="SELECT_CHOICE": return "选择效果"
+	if state.step=="effect": return "处理效果"
+	return "选择目标"
+
+func _prompt() -> String:
+	return str(state.get("error","")) if state.get("error","") else str(state.get("prompt",""))
+
+func _prompt_panel() -> void:
+	_pill(self,"返回选择",Rect2(size.x-165,14,144,49),_read.bind(false))
+	UI.text(self,_title(),Rect2(23,10,size.x-210,58),23,UI.ICE,true)
+	var box:=ScrollContainer.new()
+	box.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
+	UI.place(self,box,Rect2(23,70,size.x-46,size.y-84))
+	var info:=Label.new()
+	info.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+	info.custom_minimum_size.x=box.size.x-20
+	info.text=_prompt()
+	info.add_theme_font_override("font",UI.body)
+	info.add_theme_font_size_override("font_size",21)
+	box.add_child(info)
+
+func _manual() -> bool:
+	if not state.get("action",""):
+		return false
+	return _minimum==0 or _options.is_empty() or not _options.values().all(_auto)
+
+func _compact_panel() -> void:
+	var w:=size.x
+	var h:=size.y
+	var x:=w-8
+	if _manual():
+		x-=153
+		primary=_pill(self,"",Rect2(x,5,153,h-10),confirm,true,19)
+		x-=10
+	x-=111
+	toggle=_pill(self,"展开",Rect2(x,5,111,h-10),set_collapsed.bind(false))
+	progress=UI.text(self,"",Rect2(12,1,x-20,h-2),21,LEGAL,true,true)
+
+func _payment_panel() -> void:
+	var w:=size.x
+	var h:=size.y
+	var extra: Array=state.get("buttons",[])
+	var right:=w-179
+	UI.text(self,_title(),Rect2(24,9,227,64),24,UI.ICE,true)
+	var cost:=int(_payment.get("cost",0))
+	var caption:="支付 %d 费"%cost if _payment else _prompt()
+	if _kind=="erosion": caption="支付 %d 张正面侵蚀"%_maximum
+	elif _kind=="tap" and _payment and _owed!=cost: caption="总费用 %d    剩余 %d 费"%[cost,_owed]
+	UI.text(self,caption,Rect2(24,72,217,38),19,MUTED)
+	UI.panel(self,Rect2(24,113,208,2),Color("304257"))
+	progress=UI.text(self,"",Rect2(24,120,225,44),22,LEGAL,true)
+	_remaining=UI.text(self,"",Rect2(24,165,223,53),19,MUTED)
+	var dy:=61 if extra else 68
+	var y:=(h-dy*(3 if extra else 2))*.5
+	toggle=_pill(self,"收起",Rect2(right,y,155,52),set_collapsed.bind(true))
+	if extra:
+		_extra_buttons(Rect2(right,y+dy,155,52))
+	primary=_pill(self,"",Rect2(right,y+dy*(2 if extra else 1),155,52),confirm,true)
+	_candidates(Rect2(250,16,right-268,h-32))
+
+func _target_panel() -> void:
+	var w:=size.x
+	var h:=size.y
+	toggle=_pill(self,"收起",Rect2(w-124,9,103,44),set_collapsed.bind(true),false,19)
+	var title:=_title()
+	var name_width:=clampf(UI.bold.get_string_size(title,HORIZONTAL_ALIGNMENT_LEFT,-1,23).x+10,110,272)
+	UI.text(self,title,Rect2(21,4,name_width,52),23,UI.ICE,true)
+	var prompt:=_prompt()
+	var field:=Rect2(30+name_width,6,w-name_width-170,49)
+	if UI.body.get_string_size(prompt,HORIZONTAL_ALIGNMENT_LEFT,-1,19).x>field.size.x or "\n" in prompt:
+		_pill(self,"完整说明",Rect2(field.end.x-120,11,120,40),_read.bind(true),false,18)
+		field.size.x-=132
+		prompt=prompt.get_slice("\n",0).left(int(field.size.x/20.0)-1)+"…"
+	UI.text(self,prompt,field,19,UI.RED if state.get("error","") else MUTED)
+	UI.panel(self,Rect2(23,h-61,w-46,2),Color("304257"))
+	progress=UI.text(self,"",Rect2(23,h-58,226,55),21,LEGAL,true)
+	var end:=w-21
+	if _manual():
+		end-=160
+		primary=_pill(self,"",Rect2(end,h-54,160,46),confirm,true)
+	if state.get("buttons",[]):
+		end-=minf(end-250,479)
+		_extra_buttons(Rect2(end,h-54,w-21-(160 if primary else 0)-end-9,46))
+	_secondary=UI.text(self,"",Rect2(248,h-58,end-260,55),19,MUTED)
+	_candidates(Rect2(24,55,w-48,h-120))
+
+func _extra_buttons(rect: Rect2) -> void:
+	if is_instance_valid(_extra):
+		_extra.hide()
+		_extra.queue_free()
+	_extra=Control.new()
+	UI.place(self,_extra,rect)
+	var buttons: Array=state.get("buttons",[])
+	var pages:=buttons.size()>maxi(1,floori(rect.size.x/149.0))
+	var pad:=42 if pages else 0
+	var per:=maxi(1,floori((rect.size.x-2*pad)/140.0))
+	var start:=per*_extra_page
+	var count:=mini(per,buttons.size()-start)
+	if pages:
+		for side in [0,1]:
+			var arrow:=_pill(_extra,"‹" if side==0 else "›",Rect2(0 if side==0 else rect.size.x-pad,0,pad,rect.size.y),
+				_more.bind(-1 if side==0 else 1,rect))
+			arrow.disabled=start==0 if side==0 else start+count>=buttons.size()
+	var stride:=(rect.size.x-pad*2)/maxi(1,count)
+	for i in count:
+		var op: Dictionary=buttons[start+i]
+		var b:=_pill(_extra,"",Rect2(pad+i*stride,0,stride-4,rect.size.y),_submit.bind([int(op.id)]))
+		UI.text(b,str(op.label),Rect2(4,1,b.size.x-8,b.size.y-2),19,UI.ICE,true,true)
+		b.set_meta("command_id",int(op.id))
+
+func _more(dir: int, rect: Rect2) -> void:
+	_extra_page+=dir
+	_extra_buttons(rect)
+
+func _candidates(rect: Rect2) -> void:
+	_tiles=Control.new()
+	UI.place(self,_tiles,rect)
+	_tiles.mouse_filter=MOUSE_FILTER_IGNORE
+	_draw_page(0)
+
+func _draw_page(delta: int) -> void:
+	UI.clear(_tiles)
+	option_tiles.clear()
+	_badges.clear()
+	var w:=_tiles.size.x
+	var h:=_tiles.size.y
+	var options: Array=state.get("options",[])
+	if not options:
+		var fallback:="无需选择卡牌"
+		if state.step=="payment" and _kind=="tap":
+			fallback="无需横置单位" if _owed>0 else "无需额外支付"
+		elif state.get("buttons",[]): fallback="请选择下方操作"
+		UI.text(_tiles,fallback,Rect2(0,0,w,h),22,MUTED,false,true)
+		return
+	var text_only:=options.any(func(c): return c.get("type")=="CHOICE" and not c.get("faceDown",false))
+	var pay: bool=state.step=="payment"
+	var normal:=248 if text_only else mini(108 if pay else 96,roundi((h-6)*.74))
+	var many:=options.size()*(normal+11)>w
+	var margin:=59 if many else 0
+	var capacity:=maxi(1,floori((w-margin*2)/(normal+11.0)))
+	var pages:=ceili(options.size()/float(capacity))
+	page=clampi(page+delta,0,pages-1)
+	var start:=page*capacity
+	var count:=mini(capacity,options.size()-start)
+	var width:=minf(normal,(w-margin*2)/count-10)
+	var height:=minf(h-6,width*1.37)
+	var stride:=width+11
+	var x:=(w-count*stride+11)*.5
+	if pages>1:
+		for side in 2:
+			var ax:=0.0 if side==0 else w-51
+			var arrow:=_pill(_tiles,"‹" if side==0 else "›",Rect2(ax,(h-60)*.5-10,51,60),_draw_page.bind(-1 if side==0 else 1),false,31)
+			arrow.disabled=page==0 if side==0 else page==pages-1
+			arrow.set_meta("page_step",-1 if side==0 else 1)
+			UI.text(_tiles,"%d/%d"%[page+1,pages],Rect2(ax-3,(h+40)*.5,57,28),16,MUTED,true,true)
+	for i in count:
+		var card: Dictionary=options[start+i]
+		_candidate(card,Rect2(x+i*stride,(h-height)*.5,width,height))
+	_mark()
+
+func _candidate(card: Dictionary, box: Rect2) -> void:
+	var tile:=Candidate.new()
+	UI.place(_tiles,tile,box)
+	tile.mouse_default_cursor_shape=Control.CURSOR_POINTING_HAND
+	tile.set_meta("choice_id",int(card.id))
+	tile.preview.connect(_preview.bind(tile))
+	tile.pressed.connect(_press.bind(tile))
+	option_tiles.append(tile)
+	var secret: bool=card.get("faceDown",false)
+	var texture: Texture2D
+	if secret:
+		if ResourceLoader.exists("res://art/default_card_bg.jpg"):
+			texture=load("res://art/default_card_bg.jpg")
+	elif card.get("type")!="CHOICE":
+		texture=UI.face(card)
+	var w:=box.size.x
+	var h:=box.size.y
+	if texture:
+		UI.picture(tile,texture,Rect2(3,3,w-6,h-6))
+		var label:=_location(card)
+		if label:
+			UI.panel(tile,Rect2(2,2,w-4,24),Color("060e18ef"),Color.TRANSPARENT,5)
+			UI.text(tile,label,Rect2(3,2,w-6,24),16,UI.ICE,true,true)
+		if not secret and card.get("chainOrders",[]):
+			var links: Array=card.chainOrders.map(func(n):return str(int(n)))
+			UI.panel(tile,Rect2(2,h-26,w-4,24),Color("060e18e6"),Color.TRANSPARENT,5)
+			UI.text(tile," · ".join(links),Rect2(3,h-26,w-6,24),17,LEGAL,true,true)
+	else:
+		var words: String="背面牌" if secret else str(card.get("name","选择"))
+		UI.text(tile,words,Rect2(5,6,w-10,h-12),20,UI.ICE,true,true)
+	if not secret and card.get("type")!="CHOICE":
+		var source:=str(card.get("sourceZone",card.get("zone","")))
+		var side:=clampi(int(card.get("owner",0)),0,1)
+		tile.tooltip_text=SIDES[side]+str(ZONES.get(source,""))+"  "+str(card.get("name",""))
+	var circle:=Rect2((w-46)*.5,(h-46)*.5,46,46)
+	var badge:=UI.text(tile,"",circle,23,UI.DEEP,true,true)
+	var bg:=UI.style(PICK,Color("ffe4a8"),23,2)
+	bg.shadow_color=Color("100600ab")
+	bg.shadow_size=7
+	badge.add_theme_stylebox_override("normal",bg)
+	_badges[int(card.id)]=badge
+
+func _location(card: Dictionary) -> String:
+	# Same printing, different physical card. State positions are zero-based;
+	# never derive or expose a deck index or unrevealed printing.
+	var zone:=str(card.get("sourceZone",""))
+	var slot:=int(card.get("slot",-1))
+	if zone in ["choice","deck",""] or slot<0:
+		return ""
+	var side: String=SIDES[clampi(int(card.get("owner",0)),0,1)]
+	if card.get("faceDown",false):
+		return "%s %d"%[side,slot+1]
+	if state.options.any(func(c):
+		return c.id!=card.id and not c.get("faceDown",false) and c.get("ref")==card.get("ref")):
+		return "%s %d"%[side,slot+1]
+	return ""
+
+func _press(tile: Candidate) -> void:
+	if not tile.suppress and tile.is_visible_in_tree():
+		pick(int(tile.get_meta("choice_id")))
+
+func _mark() -> void:
+	for tile in option_tiles:
+		var id:=int(tile.get_meta("choice_id"))
+		var rank:=selected.find(id)+1
+		var badge: Label=_badges[id]
+		badge.text=str(rank)
+		badge.visible=rank>0
+		var edge:=PICK if rank>0 else LEGAL
+		var base:=UI.style(Color("1d3348"),edge,8,4 if rank else 2)
+		base.shadow_size=7 if rank else 3
+		base.shadow_color=Color(edge,.55 if rank else .22)
+		for key in ["normal","pressed","hover","focus"]:
+			tile.add_theme_stylebox_override(key,base)
+
+func _range(low: int, high: int) -> String:
+	return str(low) if low==high else "%d–%d"%[low,high]
+
+func _payment_text() -> String:
+	if _kind=="erosion":
+		return "已选 %d / %d 张"%[selected.size(),_maximum]
+	if _payment.is_empty():
+		return "已选 %d / %d"%[selected.size(),_maximum]
+	var low:=mini(_owed,_value("paymentMin"))
+	var high:=mini(_owed,_value("paymentMax"))
+	var amount:=_range(low,high)
+	if collapsed:
+		return "抵 %s / %d 费"%[amount,_owed]
+	if _kind=="crystal":
+		return "手牌抵 %s 费"%amount
+	return "横置抵 %s 费"%amount
+
+func _payment_note() -> String:
+	if state.get("error",""):
+		return str(state.error)
+	if _kind=="erosion":
+		return "将选中的正面侵蚀送墓"
+	if _kind=="crystal":
+		return "选择 1 张手牌抵费" if _minimum else "可不使用菲晶"
+	if _payment.is_empty():
+		return ""
+	var low:=maxi(0,_owed-_value("paymentMax"))
+	var high:=maxi(0,_owed-_value("paymentMin"))
+	if low>int(_payment.get("capacity",_owed)):
+		return "还需抵 %d 费"%(low-int(_payment.capacity))
+	return "侵蚀支付 %s 费"%_range(low,high)
+
+func _action() -> String:
+	if state.step=="payment":
+		if _kind=="erosion": return "支付侵蚀"
+		if _kind=="crystal":
+			if not selected and _minimum==0: return "不用菲晶"
+			if not selected or _value("paymentMax")<_owed: return "确认菲晶"
+		return "确认支付"
+	if state.step=="erosion":
+		return "全部送墓" if not selected else "确认取回"
+	if state.step=="effect":
+		return str(state.action).left(7)
+	if not _options: return "确认"
+	if _maximum==1 and _minimum==0 and not selected: return "不选"
+	if state.get("queryType")=="SELECT_CHOICE" or state.get("queryType")=="ASK_TRIGGER":
+		return "确认选择"
+	return "确认目标"
+
+func _update() -> void:
+	if _reading: return
+	_mark()
+	if state.step=="payment":
+		progress.text=_payment_text()
+		if _remaining:
+			_remaining.text=_payment_note()
+			_remaining.add_theme_color_override("font_color",UI.RED if state.get("error","") else MUTED)
+	else:
+		progress.text="已选 %d / %d"%[selected.size(),_maximum] if _maximum>0 else _title()
+		if _secondary and _maximum>0:
+			if not _manual():
+				_secondary.text="点选即提交" if _maximum==1 else "选满后自动提交"
+			elif _minimum==0:
+				_secondary.text="可不选"
+			elif _minimum!=_maximum:
+				_secondary.text="至少选择 %d 项"%_minimum
+	if primary:
+		primary.text=_action()
+		primary.disabled=not _valid()

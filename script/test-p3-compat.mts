@@ -12,6 +12,7 @@ import {
   getCounterpartAdjustedCard, getOriginalCatalogRefs, isAdjustedCard,
 } from '../src/lib/cardAdjustments';
 import { getDeckCardIds } from '../src/lib/deckEntries';
+import { isOhrRef } from '../src/lib/ohr';
 import { decodeDeckShareCode as decode, encodeDeckShareCode as encode } from '../src/lib/deckShareCode';
 import { validateDeckForBattle } from '../src/lib/deckValidation';
 import type { Deck } from '../src/types/game';
@@ -21,13 +22,18 @@ assert.ok(!args.length || (args.length === 1 && args[0] === '--write'), 'Expecte
 await initServerCardLibrary();
 
 const sort = (refs: string[]) => [...refs].sort((a, b) => a.localeCompare(b));
-const refs = sort([...new Set(Object.values(library).map(card => card.uniqueId))]);
+const allRefs = sort([...new Set(Object.values(library).map(card => card.uniqueId))]);
+const originals = getOriginalCatalogRefs(allRefs);
+// Preserve the original signed compatibility vectors byte for byte.
+const refs = allRefs.filter(ref => !isOhrRef(ref));
 const legacy = getOriginalCatalogRefs(refs);
 const live = getLiveCardVariations();
-const inventory = getLiveCardInventoryVariations();
+const allInventory = getLiveCardInventoryVariations();
+const inventory = allInventory.filter(row => row.rarity !== 'OHR');
 const stockKeys = new Set(inventory.map(row => row.uniqueId));
 assert.equal(getBaseCardIds().length, 644);
-assert.deepEqual(sort(live.map(card => card.uniqueId)), refs);
+assert.deepEqual(sort(live.map(card => card.uniqueId)), allRefs);
+assert.deepEqual(sort(allInventory.map(row => row.uniqueId)), originals);
 assert.deepEqual(sort(inventory.map(row => row.uniqueId)), legacy);
 assert.equal(refs.length, 650);
 assert.equal(legacy.length, 649);
@@ -47,12 +53,14 @@ function catalog(orderedRefs: string[], expectedSignature: string, expectedHash:
     count: orderedRefs.length, signatureHex, refsSha256, orderedRefs };
 }
 
+catalog(allRefs, '249641f5', '39ce7fc655b67ab4afdce7252cfc4a18443e23bc4935d521cc0e5e7185763aac');
+catalog(originals, 'e46ba43f', '790b8c1dcf1840934eae2b16283a6ffa4c6b4f30fd6dadeada573c422bbcdbd9');
 const current = catalog(refs, '12232236', '0e68767abfd2a93558323d9703f31062e7f67530499603173b57713beebb6799');
 const originalOnly = catalog(legacy, '91b27b01', 'ca1ed63dca5e4bf7b76b3f40146e86791c0ccc53c0c2c4d2c2570f81d9bfc163');
 
 const original = '102050090:SR', adjusted = '102050090:SR:adjusted';
 const rare = '104020066:R', promo = '104020066:PR';
-assert.deepEqual(live.filter(isAdjustedCard).map(c => c.uniqueId), [adjusted]);
+assert.deepEqual(sort(live.filter(isAdjustedCard).map(c => c.uniqueId)), ['102050090:OHR:adjusted', adjusted]);
 assert.equal(getCounterpartAdjustedCard(library[original], live)?.uniqueId, adjusted);
 assert.equal(getCounterpartAdjustedCard(library[adjusted], live)?.uniqueId, original);
 const trigger = (ref: string) => library[ref].effects.find(e => e.id === '102050090_goddess_entry')?.triggerLocation;
@@ -159,6 +167,10 @@ function vector(id: string, counts: Counts, code: string, options: {
   assert.deepEqual(decode(code, catalog.orderedRefs), expected, id);
   assert.deepEqual(decode(' ' + code + '\n', refs), expected, id);
   assert.deepEqual(decode(currentCode, refs), expected, id);
+  assert.deepEqual(decode(code, allRefs), expected, id);
+  assert.deepEqual(decode(currentCode, allRefs), expected, id);
+  assert.deepEqual(decode(encode(expected, allRefs), allRefs), expected, id);
+  if (!expected.includes(adjusted)) assert.deepEqual(decode(encode(expected, originals), allRefs), expected, id);
   assert.equal(encode(expected, catalog.orderedRefs), code, id);
   assert.equal(encode([...expected].reverse(), [...refs, refs[0]].reverse()), currentCode, id);
   if (options.currentCode) assert.throws(() => decode(currentCode, legacy), /卡牌库不匹配/);
@@ -226,6 +238,6 @@ const snapshot = await readFile(path, 'utf8').catch((error: NodeJS.ErrnoExceptio
   throw error;
 });
 if (snapshot !== null) assert.ok(snapshot.replace(/\r\n/g, '\n') === json, path + ' drifted; inspect pins before using --write');
-console.log('PASS Web compatibility: 644 base cards, 649 inventory keys, 650 playable refs, ' +
+console.log('PASS Web compatibility: 644 base cards, 652 inventory keys, 654 playable refs, ' +
   stockCases.length + ' stock cases, ' + vectors.length + ' share vectors, ' +
   Object.keys(rejectDecode).length + ' malformed codes. ' + (snapshot === null ? 'Use --write to export vectors.' : path));

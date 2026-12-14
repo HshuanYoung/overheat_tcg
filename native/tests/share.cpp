@@ -22,11 +22,13 @@ void self_test() {
     const std::string code="GihIjIjYGTovnjmfgpP_JeoLo_uA";
     const auto refs=decode_deck("  "+code+"\n");
     check(refs.size()==50 && validate_deck(refs)==DeckIssue::None);
-    check(encode_deck(refs)==code && encode_deck(refs,Catalog::Original)=="GiZGyewEGQcg3eqzJgjK_c9vY_uA");
+    check(encode_deck(refs)=="GjiSWQfUGhESoBUY3VYqRsN24_uA" && encode_deck(refs,Catalog::Original)=="GiZGyewEGQcg3eqzJgjK_c9vY_uA");
+    check(decode_deck(encode_deck(refs))==refs);
     check(decode_deck(encode_deck(refs,Catalog::Original))==refs);
     const std::string adjusted_code="GihIjIjYOVY1kX2fdZtTRgFcWXj6dQw";
     const auto adjusted_refs=decode_deck(adjusted_code);
-    check(encode_deck(adjusted_refs)==adjusted_code);
+    check(encode_deck(adjusted_refs)=="GjiSWQfUNSxN0QZ7Cirhn3Ugj0B9OoY");
+    check(decode_deck(encode_deck(adjusted_refs))==adjusted_refs);
     try { encode_deck(adjusted_refs,Catalog::Original); check(false); } catch(const std::invalid_argument&) {}
     check(validate_deck({})==DeckIssue::Size);
     check(validate_deck(DeckRefs(50,"unknown"))==DeckIssue::Unknown);
@@ -36,6 +38,8 @@ void self_test() {
     const std::string original="102050090:SR", adjusted=original+":adjusted";
     const std::string rare="104020066:R", promo="104020066:PR";
     check(missing_slots({adjusted,adjusted},{{original,2}}).empty());
+    const std::string ohr="102050090:OHR", ohr_adjusted=ohr+":adjusted";
+    check(missing_slots({adjusted,ohr_adjusted,ohr_adjusted},{{original,4},{ohr,1}})==std::vector<std::size_t>{2});
     check(missing_slots({original,adjusted},{{original,1}})==std::vector<std::size_t>{1});
     check(missing_slots({rare,rare,promo,promo},{{rare,2},{promo,2}}).empty());
     check(missing_slots({promo,rare,promo,rare},{{rare,4},{promo,1}})==std::vector<std::size_t>{2});

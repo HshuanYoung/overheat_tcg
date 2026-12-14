@@ -5,6 +5,7 @@ const UI := preload("res://duel_theme.gd")
 const Board := preload("res://duel_board.gd")
 const Piece := preload("res://duel_piece.gd")
 const Catalog := preload("res://full_lobby.gd")
+const Share := preload("res://deck_share.gd")
 const BROWSE_PAGE := 10
 const LIST_PAGE := 6
 
@@ -13,6 +14,8 @@ signal inspect(card: Dictionary)
 signal leave
 
 var catalog: Dictionary
+var source: Catalog
+var share: Share
 var stock: Dictionary
 var original: Dictionary
 var cards: Array
@@ -87,7 +90,9 @@ func open(all_cards: Dictionary, inventory: Dictionary, deck: Dictionary, recove
 	_filters()
 	_filter()
 	_refresh()
-	if recovered:
+	if recovered.get("imported",false):
+		_message("已导入 50 张牌，可修改名称和卡牌。保存后才会新建卡组。",UI.GREEN)
+	elif recovered:
 		_message("已恢复未保存的编辑内容。提交前请核对名称和卡牌。",UI.GOLD)
 
 func _release_guard() -> void:
@@ -141,7 +146,7 @@ func _actions() -> void:
 	elif not title.strip_edges():
 		_message("在顶部填写卡组名称。未满 50 张也能保存为草稿。")
 	else:
-		_message("点图查看详情。每个编号最多 4 张，原版与调整版不能混用。库存不足仍可保存。")
+		_message("同编号合计最多 4 张，原版与调整版不能混用。普通版可自由使用，联机时未持有的 OHR 自动以普通版出战。")
 
 func _stock(ref: String) -> int:
 	return int(stock.get(ref.trim_suffix(":adjusted"),0))
@@ -164,7 +169,7 @@ func _tally() -> void:
 		groups[base]=int(groups.get(base,0))+1
 		if catalog[ref].godMark:
 			marks+=1
-		if counts[ref]>_stock(ref):
+		if catalog[ref].rarity=="OHR" and counts[ref]>_stock(ref):
 			missing+=1
 
 func _why(ref: String, counting:=false) -> String:
@@ -209,7 +214,7 @@ func _refresh() -> void:
 	UI.clear(summary)
 	UI.text(summary,"%d / 50 张" % cards.size(),Rect2(707,14,170,66),27,UI.GREEN if cards.size()==50 else UI.ICE,true,true)
 	UI.text(summary,"神蚀 %d / 10" % marks,Rect2(878,14,167,66),22,UI.GOLD if marks else UI.PALE,true,true)
-	UI.text(summary,"缺 %d 张" % missing if missing else "库存足",Rect2(1045,14,112,66),20,UI.RED if missing else UI.GREEN,true,true)
+	UI.text(summary,"缺 %d OHR" % missing if missing else "",Rect2(1045,14,112,66),19,UI.GOLD,true,true)
 	_grid()
 	_deck()
 	_actions()
@@ -319,7 +324,7 @@ func _grid() -> void:
 		UI.text(tile,stamp,Rect2(4,4,87 if ref.ends_with(":adjusted") else 49,31),17,UI.GOLD,true,true)
 		var amount:=_stock(ref)
 		UI.panel(tile,Rect2(117,105,63,31),UI.DEEP,UI.LINE)
-		UI.text(tile,"库 %d" % amount,Rect2(117,105,63,31),17,UI.PALE if amount>=int(counts.get(ref,0)) else UI.RED,true,true)
+		UI.text(tile,"库 %d" % amount,Rect2(117,105,63,31),17,UI.PALE if card.rarity!="OHR" or amount>=int(counts.get(ref,0)) else UI.RED,true,true)
 		UI.text(tile,card.name,Rect2(4,134,176,43),18,UI.ICE,true,true)
 		_adjust(browse,ref,x,y+181,184)
 	UI.text(browse,"%d 个版本   ·   点卡图查看效果" % matches.size(),Rect2(33,774,494,56),21,UI.PALE)
@@ -328,7 +333,8 @@ func _grid() -> void:
 func _deck() -> void:
 	UI.clear(list)
 	UI.panel(list,Rect2(1018,116,550,724),UI.INK,UI.LINE,18)
-	UI.text(list,"当前卡组    /    %d 种" % counts.size(),Rect2(1044,124,340,65),26,UI.ICE,true)
+	UI.text(list,"当前卡组  /  %d 种" % counts.size(),Rect2(1044,124,236,65),24,UI.ICE,true)
+	UI.button(list,"分享码",Rect2(1286,128,133,55),_share,Color.TRANSPARENT,20).disabled=not source or cards.size()!=50 or not violation.is_empty()
 	var phase: String="需调整" if violation else ("已满" if cards.size()==50 else "草稿")
 	UI.text(list,phase,Rect2(1414,124,131,65),22,UI.RED if violation else (UI.GREEN if cards.size()==50 else UI.GOLD),true,true)
 	if not counts:
@@ -348,10 +354,22 @@ func _deck() -> void:
 		var badge:=str(card.rarity)+(" 调整" if ref.ends_with(":adjusted") else "")
 		if card.godMark:
 			badge+=" · 神蚀"
-		var ink:=UI.RED if counts[ref]>_stock(ref) else UI.PALE
+		var ink:=UI.RED if card.rarity=="OHR" and counts[ref]>_stock(ref) else UI.PALE
 		UI.text(tile,"%s   库存 %d" % [badge,_stock(ref)],Rect2(71,46,244,36),18,ink,true)
 		_adjust(list,ref,1364,y+14,188)
 	_pager(list,true,list_page,pages,1035,515)
+
+func _share() -> void:
+	if not source or saving or violation or dialog.visible:
+		return
+	var refs := PackedStringArray(cards.map(func(entry): return entry.id))
+	var code := str(source.engine.encode_code(refs))
+	if not code:
+		_message(Catalog.ERRORS.get(source.engine.last_error(),"请核对卡组后重试。"),UI.RED)
+		return
+	share=Share.new()
+	add_child(share)
+	share.open(source,code)
 
 func _modal(heading: String, text: String, y:=184) -> void:
 	if get_viewport().gui_get_focus_owner():
@@ -370,7 +388,7 @@ func _dismiss() -> void:
 func _copy_dialog() -> void:
 	if saving or not original:
 		return
-	_modal("另存为新卡组","新建一个独立副本，原网页卡组保持不变。",44)
+	_modal("另存为新卡组","新建一个独立副本，原卡组保持不变。",44)
 	var proposed:=title.strip_edges().left(250)+" · 副本"
 	if pending and not pending.has("id"):
 		proposed=pending.name
@@ -397,7 +415,7 @@ func _save(copy:=false) -> void:
 		pending=body
 		pending.requestId=Crypto.new().generate_random_bytes(16).hex_encode()
 	saving=true
-	_modal("正在保存","正在核对网页卡组版本，请稍候…")
+	_modal("正在保存","正在核对卡组版本，请稍候…")
 	save_requested.emit(pending)
 
 func rejected(code: int, text: String) -> void:
@@ -406,7 +424,7 @@ func rejected(code: int, text: String) -> void:
 	if original and pending.has("id") and code in [404,409]:
 		conflict=true
 		_actions()
-		_modal("网页卡组已变动",text+" 草稿已保留，继续编辑或另存为新卡组。")
+		_modal("卡组已变动",text+" 草稿已保留，继续编辑或另存为新卡组。")
 		UI.button(dialog,"继续编辑",Rect2(404,520,371,76),_dismiss)
 		UI.button(dialog,"另存为",Rect2(800,520,396,76),_copy_dialog,UI.GOLD)
 		return
@@ -415,6 +433,9 @@ func rejected(code: int, text: String) -> void:
 
 func back() -> void:
 	if saving:
+		return
+	if is_instance_valid(share) and share.visible:
+		share.dismiss()
 		return
 	if dialog.visible:
 		_dismiss()

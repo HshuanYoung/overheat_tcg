@@ -19,6 +19,7 @@ const Profile = lazyPage(() => import('./components/Profile').then(module => ({ 
 const Store = lazyPage(() => import('./components/Store').then(module => ({ default: module.Store })));
 const Collection = lazyPage(() => import('./components/Collection').then(module => ({ default: module.Collection })));
 const PracticeSetup = lazyPage(() => import('./components/PracticeSetup').then(module => ({ default: module.PracticeSetup })));
+const AiPair = lazyPage(() => import('./components/AiPair'));
 const SandboxSetup = lazyPage(() => import('./components/SandboxSetup').then(module => ({ default: module.SandboxSetup })));
 const FriendMatch = lazyPage(() => import('./components/FriendMatch').then(module => ({ default: module.FriendMatch })));
 const DeckSquare = lazyPage(() => import('./components/DeckSquare').then(module => ({ default: module.DeckSquare })));
@@ -33,6 +34,20 @@ export default function App() {
   const [isMobileOnlinePlayersOpen, setIsMobileOnlinePlayersOpen] = useState(false);
   const [onlinePlayerCount, setOnlinePlayerCount] = useState(0);
   const [authMode, setAuthMode] = useState<'login' | 'register' | 'forgot'>('login');
+  const [registrationEnabled, setRegistrationEnabled] = useState(true);
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch(`${BACKEND_URL}/api/version`, { signal: controller.signal })
+      .then(response => response.json())
+      .then(config => {
+        if (config.registrationEnabled === false) {
+          setRegistrationEnabled(false);
+          setAuthMode(mode => mode === 'register' ? 'login' : mode);
+        }
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [BACKEND_URL]);
   const [loginUsername, setLoginUsername] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
   const [loginError, setLoginError] = useState('');
@@ -72,11 +87,6 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const savedUser = getAuthUser();
-    if (savedUser) {
-      setUser(savedUser);
-    }
-
     const authHandler = () => {
       const token = getAuthToken();
       if (!token) return;
@@ -84,25 +94,55 @@ export default function App() {
     };
 
     socket.on('connect', authHandler);
-
-    if (savedUser && getAuthToken()) {
-      if (!socket.connected) {
-        socket.connect();
-      } else {
-        authHandler();
+    const controller = new AbortController();
+    let disposed = false;
+    const timeout = window.setTimeout(() => controller.abort(), 10000);
+    const restore = async () => {
+      const token = getAuthToken();
+      try {
+        let savedUser;
+        try { savedUser = getAuthUser(); } catch { /* Ignore malformed local data. */ }
+        if (!token || !savedUser?.uid) {
+          clearAuthSession();
+          return;
+        }
+        // Another device can invalidate this session while the tab is closed.
+        // Do not mount the lobby or rejoin a match using only cached user data.
+        const response = await fetch(`${BACKEND_URL}/api/user/profile`, {
+          headers: { Authorization: `Bearer ${token}` }, cache: 'no-store', signal: controller.signal
+        });
+        if (!response.ok && response.status !== 401 && response.status !== 403) throw Error();
+        const profile = response.ok ? await response.json() : null;
+        if (disposed || getAuthToken() !== token) return;
+        if (!profile?.uid || String(profile.uid) !== String(savedUser.uid)) {
+          clearAuthSession();
+          setSessionMessage('登录状态已失效，请重新登录');
+          return;
+        }
+        setUser(savedUser);
+        if (!socket.connected) socket.connect();
+        else authHandler();
+      } catch {
+        if (!disposed) setSessionMessage('暂时无法验证登录状态，请刷新重试或重新登录。');
+      } finally {
+        window.clearTimeout(timeout);
+        if (!disposed) setLoading(false);
       }
-    }
-
-    setLoading(false);
+    };
+    void restore();
     return () => {
+      disposed = true;
+      controller.abort();
+      window.clearTimeout(timeout);
       socket.off('connect', authHandler);
     };
-  }, []);
+  }, [BACKEND_URL]);
 
   useEffect(() => {
     const handleForcedLogout = (payload?: { reason?: string }) => {
       clearAuthSession();
       setUser(null);
+      setLoginPassword('');
       setSessionMessage(payload?.reason || '账号已在其他设备登录');
       socket.disconnect();
     };
@@ -554,6 +594,7 @@ export default function App() {
                     </button>
                     <button
                       type="button"
+                      disabled={!registrationEnabled}
                       onClick={() => {
                         setAuthMode('register');
                         setRegisterError('');
@@ -561,7 +602,7 @@ export default function App() {
                       }}
                       className="text-red-500 hover:text-red-400 transition-colors font-black tracking-wider cursor-pointer"
                     >
-                      立即注册
+                      {registrationEnabled ? '立即注册' : '邮箱注册暂未开放'}
                     </button>
                   </div>
                 </motion.form>
@@ -860,6 +901,7 @@ export default function App() {
               <Route path="/deck-square" element={<DeckSquare />} />
               <Route path="/bug-cup" element={<BugCup />} />
               <Route path="/practice" element={<PracticeSetup />} />
+              <Route path="/ai-pair" element={<AiPair />} />
               <Route path="/sandbox" element={<SandboxSetup />} />
               <Route path="/friend-match" element={<FriendMatch />} />
               <Route path="/history" element={<div className="pt-24 px-12 text-zinc-500 uppercase tracking-widest text-center">对战历史即将上线</div>} />

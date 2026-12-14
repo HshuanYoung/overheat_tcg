@@ -2,7 +2,9 @@ import { Card, CardEffect, GameEvent, GameState, PlayerState, TriggerLocation } 
 import { AtomicEffectExecutor } from '../services/AtomicEffectExecutor';
 export { AtomicEffectExecutor };
 import { EventEngine } from '../services/EventEngine';
+import { recordMovement } from '../lib/duelCinema';
 import { getCardWealthValue, getPlayerWealthCount } from '../lib/wealth';
+import { activePlayerRule } from '../lib/playerOngoingEffects';
 import { HighAlchemyEntryContext, satisfiesHighAlchemyEntryRestriction } from '../lib/highAlchemy';
 import { cardHasEffectiveColor, getColorRequirementResult as getEffectiveColorRequirementResult, getEffectiveColors } from '../lib/effectiveColors';
 
@@ -379,6 +381,9 @@ export const addContinuousKeyword = (target: Card, source: Card, keyword: 'rush'
     target.isrush = true;
     addInfluence(target, source, '获得【速攻】');
   } else if (keyword === 'heroic') {
+    // Cards without a printed heroic keyword may omit both baseHeroic and
+    // isHeroic. Record a baseline so a conditional aura can expire cleanly.
+    if (target.baseHeroic === undefined) target.baseHeroic = !!target.isHeroic && !target.temporaryHeroic;
     target.isHeroic = true;
     addInfluence(target, source, '获得【英勇】');
   } else {
@@ -527,7 +532,8 @@ export const isProtectedGraveCardFromOpponentEffect = (
   const effectSourceUid = sourceUid || (sourceCard ? ownerUidOf(gameState, sourceCard) : undefined);
   if (!targetUid || !effectSourceUid || targetUid === effectSourceUid) return false;
   const protectedBy = gameState.players[targetUid]?.itemZone.find(item =>
-    item?.effects?.some(effect => effect.type === 'CONTINUOUS' && effect.protectOwnGraveFromOpponentEffects)
+    item?.effects?.some(effect => effect.protectOwnGraveFromOpponentEffects &&
+      activePlayerRule(gameState, gameState.players[targetUid], item, effect))
   );
   if (protectedBy) {
     gameState.logs.push(`[${protectedBy.fullName}] 防止墓地中的 [${target.fullName}] 成为对手效果的对象或被移动。`);
@@ -705,6 +711,7 @@ export const moveCard = (
   toZone: TriggerLocation,
   sourceCard?: Card,
   options?: {
+    destruction?: boolean;
     insertAtBottom?: boolean;
     faceDown?: boolean;
     toPlayerUid?: string;
@@ -732,6 +739,7 @@ export const moveCard = (
       targetIndex: options?.targetIndex,
       highAlchemyMaterialColors: options?.highAlchemyMaterialColors,
       highAlchemyMaterialCount: options?.highAlchemyMaterialCount,
+      destruction: options?.destruction,
       onlySelfActivateSourceCardId: options?.onlySelfActivateSourceCardId,
       effectSourcePlayerUid: (sourceCard ? AtomicEffectExecutor.findCardOwnerKey(gameState, sourceCard.gamecardId) : ownerUid) || ownerUid,
       effectSourceCardId: sourceCard?.gamecardId
@@ -1998,6 +2006,7 @@ export const dealUnpreventableSelfDamage = (gameState: GameState, playerUid: str
         else player.erosionFront.push(card);
       }
     }
+    recordMovement(gameState, card, playerUid, 'DECK', 0, playerUid, 'damage', 'effect', i === 0);
   }
   gameState.logs.push(`[${source.fullName}] 对自己造成 ${amount} 点不能防止的效果伤害。`);
 };
@@ -2092,7 +2101,7 @@ export const destroyByEffect = (gameState: GameState, target: Card, source: Card
     return false;
   }
 
-  const destroyed = moveCard(gameState, uid, target, 'GRAVE', source);
+  const destroyed = moveCard(gameState, uid, target, 'GRAVE', source, { destruction: true });
   if (!destroyed) return false;
   EventEngine.dispatchEvent(gameState, {
     type: 'CARD_DESTROYED_EFFECT',

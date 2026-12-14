@@ -39,7 +39,7 @@ await initServerCardLibrary();
 const all=Object.keys(lib).filter(ref=>ref===lib[ref].uniqueId).sort().map(ref=>lib[ref]);
 const lines=all.flatMap(c=>c.effects.map((e,index)=>({c,e,index})));
 assert.deepEqual([new Set(all.map(c=>c.id)).size, all.length, new Set(lines.map(x=>x.c.id+':'+x.index)).size,
-  lines.length],[644,650,926,937],'updated card manifest requires a coverage review');
+  lines.length],[644,654,926,946],'updated card manifest requires a coverage review');
 const cards=all.filter(c=>!filter || c.id===filter || c.uniqueId===filter);
 assert.ok(cards.length,'no matching card '+filter);
 const plain=all.filter(c=>!c.effects.length);
@@ -455,9 +455,10 @@ if (reportPath) {
   writeFileSync(reportPath,JSON.stringify(data,null,2)+'\n','utf8');
   console.log('Wrote',reportPath);
 }
-if (!filter && !selected && !only && limit>=956) {
-  assert.equal(seen,956,'expected every printing plus one case for each effect');
-  assert.equal(checks,targeted?20:19,'one of the independent positive controls was not reached');
+if (!filter && !selected && !only && limit>=965) {
+  assert.equal(seen,965,'expected every printing plus one case for each effect');
+  // Celia's two independent effects now run for both OHR rule versions too.
+  assert.equal(checks,targeted?24:23,'one of the independent positive controls was not reached');
 }
 if (errors || mismatches) throw new Error(errors+' Web exceptions, '+mismatches+' parity failures');
 console.log('PASS '+(webOnly?'Web fixtures only':'Web/Lua parity')+'; blocked, marker and unreached cases are not resolved actions');

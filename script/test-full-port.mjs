@@ -1,4 +1,4 @@
-// Compare the same 956 native requests on another architecture, without
+// Compare the same 965 native requests on another architecture, without
 // assuming that transient ids, clocks or binary layouts match.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -16,7 +16,7 @@ function load(path) {
 const requests = load(join(dir, 'requests.jsonl'));
 const expected = load(join(dir, 'expected.jsonl'));
 const actual = load(results);
-assert.equal(requests.rows.length, 956);
+assert.equal(requests.rows.length, 965);
 assert.equal(expected.rows.length, requests.rows.length);
 assert.equal(actual.rows.length, expected.rows.length);
 const differences = [];
@@ -37,7 +37,7 @@ for (let i = 0; i < requests.rows.length; i++) {
     differences.push({ref,index,variant,fields:[...keys].filter(k => !isDeepStrictEqual(wanted[k], received[k]))});
   }
 }
-assert.equal(refs.size,650);
+assert.equal(refs.size,654);
 assert.equal(ids.size,644);
 const summary = { baseCards:ids.size, printings:refs.size, cases:cases.size,
   matched:cases.size-differences.length, differences,

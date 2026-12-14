@@ -1,7 +1,9 @@
 import { GameState, PlayerState, Card, AtomicEffect, CardFilter, TriggerLocation } from '../types/game';
 import { GameService } from './gameService';
+import { activePlayerRule, deckToHandDiscardSource } from '../lib/playerOngoingEffects';
 import { EventEngine } from './EventEngine';
 import { clearBattlefieldState, shouldClearBattlefieldStateOnMove } from '../lib/cardState';
+import { recordMovement } from '../lib/duelCinema';
 import { getCardIdentity } from '../lib/utils';
 import { addCardAddedToHandBattleLog } from '../lib/battleLog';
 import { getEntryRestrictionReason, satisfiesHighAlchemyEntryRestriction } from '../lib/highAlchemy';
@@ -468,6 +470,7 @@ export class AtomicEffectExecutor {
         })!;
         card.cardlocation = 'HAND';
         player.hand.push(card);
+        recordMovement(gameState, card, playerUid, 'DECK', 0, playerUid, 'draw');
         EventEngine.dispatchEvent(gameState, {
           type: 'CARD_DRAWN',
           sourceCard: card,
@@ -732,6 +735,8 @@ export class AtomicEffectExecutor {
         player.exile.push(card);
       }
 
+      recordMovement(gameState, card, targetPlayerUid, 'DECK', 0, targetPlayerUid, 'damage',
+        source === 'BATTLE' ? 'battle' : 'effect', i === 0);
       // Check for goddess transformation during resolution
       const totalErosion = player.erosionFront.filter(c => c !== null).length + player.erosionBack.filter(c => c !== null).length;
       if (totalErosion >= 10 && !player.isGoddessMode) {
@@ -768,6 +773,7 @@ export class AtomicEffectExecutor {
           excessCard.cardlocation = 'GRAVE';
           player.grave.push(excessCard);
           player.erosionFront[j] = null;
+          recordMovement(gameState, excessCard, targetPlayerUid, 'EROSION_FRONT', j, targetPlayerUid);
         }
       }
     }
@@ -1174,6 +1180,7 @@ export class AtomicEffectExecutor {
     cardId: string,
     isEffect?: boolean,
     options?: {
+      destruction?: boolean;
       faceDown?: boolean;
       insertAtBottom?: boolean;
       effectSourcePlayerUid?: string;
@@ -1228,7 +1235,8 @@ export class AtomicEffectExecutor {
         options.effectSourcePlayerUid !== playerUid
       ) {
         const protectedBy = sourcePlayer.itemZone.find(item =>
-          item?.effects?.some(effect => effect.type === 'CONTINUOUS' && effect.protectOwnGraveFromOpponentEffects)
+          item?.effects?.some(effect => effect.protectOwnGraveFromOpponentEffects &&
+            activePlayerRule(gameState, sourcePlayer, item, effect))
         );
         if (protectedBy) {
           gameState.logs.push(`[${protectedBy.fullName}] 防止墓地中的 [${card.fullName}] 成为对手效果的对象或被移动。`);
@@ -1398,15 +1406,9 @@ export class AtomicEffectExecutor {
     }
 
     if (isEffect && fromZone === 'DECK' && toZone === 'HAND') {
-      const replacement = Object.values(gameState.players)
-        .flatMap(owner => [...owner.unitZone, ...owner.itemZone].filter((source): source is Card => !!source))
-        .flatMap(source => (source.effects || [])
-          .filter(effect => effect.type === 'CONTINUOUS' && effect.replaceDeckToHandWithDiscard)
-          .map(effect => ({ source, effect }))
-        )
-        .find(({ effect, source }) => !effect.condition || effect.condition(gameState, targetPlayer, source));
+      const replacement = deckToHandDiscardSource(gameState);
       if (replacement) {
-        gameState.logs.push(`[${replacement.source.fullName}] 将从卡组加入手牌的 [${card.fullName}] 改为舍弃。`);
+        gameState.logs.push(`[${replacement.fullName}] 将从卡组加入手牌的 [${card.fullName}] 改为舍弃。`);
         toZone = 'GRAVE';
       }
     }
@@ -1599,6 +1601,9 @@ export class AtomicEffectExecutor {
       }
     }
 
+    recordMovement(gameState, card, playerUid, fromZone, idx, toPlayerUid,
+      options?.destruction ? 'destroy' : toZone === 'PLAY' ? 'play' : 'move',
+      options?.destruction ? 'effect' : undefined);
     // Specific Events based on movement
     if (leftZoneHandled) {
       EventEngine.handleCardEnteredZone(gameState, playerUid, card, toZone, isEffect, {
@@ -1747,6 +1752,7 @@ export class AtomicEffectExecutor {
       }
       // d. Place at slot 0
       player.erosionBack[0] = targetCard;
+      recordMovement(gameState, targetCard, playerUid, 'EROSION_FRONT', frontIdx, playerUid);
 
       gameState.logs.push(`[系统] ${player.displayName} 的卡片 [${targetCard.fullName}] 已由于效果移动到侵蚀区背面。`);
     });

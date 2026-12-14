@@ -26,9 +26,9 @@ async function roundTrip(v: any) {
   return restored;
 }
 const { cards } = await ok({ op: 'catalog' });
-assert.equal(cards.length, 650);
+assert.equal(cards.length, 654);
 const refs: string[] = cards.map((c: any) => c.uniqueId);
-assert.equal(new Set(refs).size, 650);
+assert.equal(new Set(refs).size, 654);
 assert.equal(new Set(cards.map((c: any) => c.ref)).size, 644);
 for (const c of cards) {
   const src = SERVER_CARD_LIBRARY[c.uniqueId];

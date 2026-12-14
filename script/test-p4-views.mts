@@ -46,7 +46,7 @@ const run = async (request: any) => (await ask(request)).js;
 const save = () => ask({ op: 'save' });
 const read = (seat: number, openHands: any = false) => run({ op: 'project', seat, openHands });
 const act = (v: any, ids = v.suggested) => run({ op: 'act', revision: v.revision, ids });
-const zones = ['units', 'items', 'front', 'grave', 'exile', 'hand'];
+const zones = ['units', 'items', 'front', 'back', 'grave', 'exile', 'play', 'hand'];
 const steps = new Set<string>();
 let frames = 0;
 function verify(v: any, raw: any, seat: number, both: boolean) {
@@ -98,6 +98,20 @@ async function checkTable(raw: any) {
   verify(b, raw, 1, false);
   verify(closed, raw, 2, false);
   verify(open, raw, 2, true);
+  const policy = await run({ op: 'policy' });
+  assert.deepEqual([policy.actor, policy.active, policy.winner], [raw.actor, raw.active, raw.winner]);
+  assert.equal(policy.players[1 - policy.actor].hand.length, 0);
+  assert.deepEqual(policy.events, []);
+  assert.doesNotMatch(JSON.stringify(policy), /PRIVATE_|gamecardId|pendingQuery|sourceCardId|playerUid/);
+  // Main-phase policy suggestions are independent of offline autoplay's
+  // history of numeric commands. Both callers filter exact skills later.
+  if (raw.step !== 'main') assert.deepEqual(policy.suggested, [a, b][raw.actor].suggested);
+  for (const c of policy.options) {
+    if (c.kind === 'activate' && c.cardId) assert.ok(Number.isInteger(c.skillIndex));
+  }
+  for (const side of [0, 1]) for (const zone of zones) {
+    for (const card of policy.players[side][zone]) assert.equal(card.owner, side);
+  }
   for (const side of [0, 1]) {
     const names = (p: any) => p.hand.map((c: any) => c.uniqueId);
     assert.deepEqual(names([a, b][side].players[0]), names(open.players[side]));
@@ -120,8 +134,12 @@ try {
     assert.equal((await read(2)).events[0], order === 'first' ? '甲方先手。' : '乙方先手。');
     v = await act(start, [start.options[0].id]);
     const second = await checkTable(v);
+    assert.equal((await read(0)).mulliganHand.length, start.options.length);
+    assert.deepEqual(second.mulliganHand, []);
+    assert.deepEqual((await read(2, true)).mulliganHand, []);
     assert.equal(second.rawActor, 1);
     v = await act(second, []);
+    assert.deepEqual((await read(1)).mulliganHand.map((c: any) => c.cardId), second.options.map((c: any) => c.cardId));
     assert.equal(v.active, order === 'first' ? 0 : 1);
     const ending = await act(await checkTable(v), [9999]);
     await checkTable(ending);
@@ -152,8 +170,8 @@ try {
   assert.equal(q.query, 'ACTIVATE_COST_RESOLVE');
   await checkTable(q);
 
-  // A real choice of a face-down card is still actionable. Never publish
-  // engine IDs, card faces, look-up labels, private history or stack sources.
+  // A public back is actionable. Hidden exile and hand faces, engine IDs,
+  // query labels and private history must still be stripped.
   const saved = await save();
   function fixture(data: any) {
     const s = data.save;
@@ -162,7 +180,7 @@ try {
     s.practice = 'PRIVATE_PRACTICE';
     const p = g.players.B;
     const card = p.deck.pop();
-    Object.assign(card, { cardlocation: 'EROSION_BACK', gamecardId: 'PRIVATE_BACK_ID', fullName: 'PRIVATE_BACK' });
+    Object.assign(card, { cardlocation: 'EROSION_BACK', gamecardId: 'PRIVATE_BACK_ID', displayState: 'BACK_UPRIGHT' });
     p.erosionBack[0] = card;
     const exile = p.deck.pop();
     Object.assign(exile, { cardlocation: 'EXILE', displayState: 'FRONT_FACEDOWN', gamecardId: 'PRIVATE_EXILE_ID' });
@@ -176,7 +194,16 @@ try {
   const state = await ask(fixture(saved.js), saved.native && fixture(saved.native));
   const hidden = await checkTable(state.js);
   assert.equal(hidden.options.length, 3);
-  for (const c of hidden.options) assert.deepEqual([c.type, c.cardId, c.ref, c.uniqueId], ['CHOICE', 0, '', '']);
+  for (const c of hidden.options.slice(1)) assert.deepEqual([c.type, c.cardId, c.ref, c.uniqueId], ['CHOICE', 0, '', '']);
+  const exposedBack = hidden.options[0];
+  assert(exposedBack.ref && exposedBack.faceDown && exposedBack.cardId > 0);
+  assert.equal(exposedBack.cardId, hidden.players[1].back[0].id);
+  for (const seat of [0, 1, 2]) {
+    const p = (await read(seat)).players[seat === 1 ? 0 : 1];
+    assert.equal(p.back[0].ref, exposedBack.ref);
+    assert.equal(p.back[0].faceDown, true);
+  }
+  assert.equal((await run({ op: 'policy' })).players[1].back[0].ref, exposedBack.ref);
   assert.equal(hidden.players[1].exile[0].ref, '');
   for (const seat of [0, 1, 2]) assert.deepEqual((await read(seat, true)).chain, []);
   const frozen = await save();
@@ -192,12 +219,44 @@ try {
   }
   assert.deepEqual(await save(), frozen);
 
+  // A physical hand source may support several links. Reconnecting while a
+  // popped link asks a question must still expose only the same fourth card.
+  // After the last link disappears the slot is private again, even on reload.
+  function handLink(data: any, count: number) {
+    const s = structuredClone(data.save);
+    const g = s.game;
+    const card = g.players.B.hand[3];
+    const link = { type: 'EFFECT', card, ownerUid: 'B', timestamp: 1, handSourceId: card.gamecardId,
+      linkNumber: 1, confrontationChainId: 'stable' };
+    g.counterStack = count > 0 ? [link] : [];
+    if (count === 2) {
+      g.pendingStackResolution = { item: { ...link, linkNumber: 2 },
+        outcome: { id: 1, order: 2, ownerUid: 'B', result: 'resolved' } };
+    }
+    return { op: 'resume', save: s };
+  }
+  for (const count of [2, 1, 0]) {
+    const { js } = await ask(handLink(frozen.js, count), frozen.native && handLink(frozen.native, count));
+    const mine = await checkTable(js);
+    const exposed = mine.players[1].revealedHand;
+    assert.equal(exposed.length, count ? 1 : 0);
+    assert.equal(mine.chain.length, count);
+    if (count) {
+      assert.equal(exposed[0].slot, 3);
+      assert.deepEqual(exposed[0].chainOrders, count === 2 ? [1, 2] : [1]);
+      assert(mine.chain.every((c: any) => c.sourceZone === 'hand' && c.cardId === exposed[0].cardId));
+    } else {
+      assert.equal(mine.pending, null);
+      assert.deepEqual((await read(1)).players[0].hand[3].chainOrders, []);
+    }
+  }
+
   // Optional triggers repeat the source name in the question and answers.
   // An unlabelled query may use its internal selection key as a fallback.
   function privateChoice(data: any, trigger: boolean) {
     const s = structuredClone(data.save);
     const q = s.game.pendingQuery;
-    const id = s.game.players.B.erosionBack[0].gamecardId;
+    const id = s.game.players.B.exile[0].gamecardId;
     if (trigger) Object.assign(q, { type: 'ASK_TRIGGER', options: [], title: 'PRIVATE_TITLE',
       description: 'PRIVATE_DESCRIPTION', context: { sourceCardId: id }, callbackKey: 'TRIGGER_CHOICE' });
     else q.options = [{ id }];
@@ -226,8 +285,10 @@ try {
     return checkTable(js);
   }
   const normal = await search(false);
+  const searched = await run({ op: 'policy' });
   assert.ok(normal.options.length > 20 && normal.options.every((c: any) => c.ref && c.cardId === 0));
   assert.deepEqual(await search(true), normal);
+  assert.deepEqual(await run({ op: 'policy' }), searched);
 
   // 净化 (BT03-W14) lets each seat choose its own face-down erosion. Arrange
   // the prerequisites only, then use the normal play and effect callbacks.
@@ -263,9 +324,15 @@ try {
     const turn = await checkTable(chooseBack);
     assert.equal(turn.rawActor, side);
     assert.equal(turn.options.length, 2);
-    assert.ok(turn.options.every((o: any) => o.type === 'CHOICE' && !o.cardId && !o.ref && !o.uniqueId));
+    for (const o of turn.options) {
+      const live = turn.players[0].back.find((c: any) => c.slot === o.slot);
+      assert(o.faceDown && o.cardId > 0 && o.ref && o.uniqueId);
+      assert.deepEqual([o.cardId, o.ref, o.uniqueId], [live.id, live.ref, live.uniqueId]);
+    }
+    const selected = turn.options[1].cardId;
     chooseBack = await act(turn, [turn.options[1].id]);
     assert.equal(chooseBack.players[side].back_count, 1);
+    assert.notEqual(chooseBack.players[side].back[0].id, selected);
     assert.equal(chooseBack.players[side].exile.length, side === 0 ? 11 : 1);
   }
   await checkTable(chooseBack);

@@ -1,4 +1,5 @@
 import { Card, CardEffect } from '../types/game';
+import { noteTurnRule } from '../lib/playerOngoingEffects';
 import { AtomicEffectExecutor } from '../services/AtomicEffectExecutor';
 import { backErosionCount, createSelectCardQuery, ensureData, moveCard, moveCardAsCost, ownUnits, story } from './BaseUtil';
 
@@ -9,6 +10,7 @@ const cardEffects: CardEffect[] = [story('201100099_devotion', '创痕2：将你
     data.cannotLeaveFieldByOpponentEffectSourceName = instance.fullName;
   });
   (playerState as any).preventAllDamageTurn = gameState.turnCount;
+  noteTurnRule(playerState, gameState.turnCount, 'preventAllDamage', instance, true);
   (playerState as any).preventAllDamageSourceName = instance.fullName;
 
   const liveStory = AtomicEffectExecutor.findCardById(gameState, instance.gamecardId);

@@ -5,6 +5,7 @@ import { normalizeDeckCardEntries } from '../src/lib/deckEntries';
 import { validateDeckForBattle } from '../src/lib/deckValidation';
 import { encodeDeckShareCode } from '../src/lib/deckShareCode';
 import { clientCards } from './client_card_index';
+import { isOhrRef } from '../src/lib/ohr';
 
 type Inventory = Record<string, number>;
 type DeckRow = { id: string; name: string; cards: unknown };
@@ -100,7 +101,7 @@ export function clientDeck(row: DeckRow, index: number, inventory: Inventory) {
   const name = row.name || '未命名卡组';
   const revision = deckRevision(row);
   const result = { index, id: row.id, name, revision, cards: [] as DeckCardEntry[], editable: false,
-    count: 0, code: '', usable: false, reason: '', missingCount: 0 };
+    count: 0, code: '', usable: false, reason: '', missingCount: 0, ohrReplacementCount: 0 };
   let entries = row.cards;
   if (typeof entries === 'string') {
     try { entries = JSON.parse(entries); } catch { entries = null; }
@@ -122,7 +123,10 @@ export function clientDeck(row: DeckRow, index: number, inventory: Inventory) {
     const key = getCardOwnershipKey(card);
     const count = (used.get(key) || 0) + 1;
     used.set(key, count);
-    if (count > (inventory[key] || 0)) result.missingCount++;
+    if (count > (inventory[key] || 0)) {
+      result.missingCount++;
+      if (isOhrRef(key)) result.ohrReplacementCount++;
+    }
     return { ...entry, id: card.uniqueId };
   });
   const validated = validateEntries(result.cards);

@@ -2,6 +2,7 @@ import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { BattleLogEntry, Card, GameState } from '../types/game';
 import { battleLogText, normalizeBattleLogEntry } from '../lib/battleLog';
 import { getCardImageUrl } from '../lib/utils';
+import { getCardFace } from '../data/cardSkins';
 import { getPlayZoneProjection, getPlayZoneProjectionKind } from '../lib/playZoneProjection';
 import type { BattleAnimationEvent, BattleAnimationType } from '../components/BattleAnimationLayer';
 
@@ -487,7 +488,7 @@ function topPlayZoneCard(player?: GameState['players'][string]) {
 }
 
 function getCardPreviewImage(card: Card) {
-  return card.fullImageUrl || card.imageUrl || getCardImageUrl(card.id, card.rarity, false, card.availableRarities);
+  return getCardFace(card);
 }
 
 function anchor(uid: string, zone: string) {
@@ -532,8 +533,8 @@ function findCardByLogRef(game: GameState, gamecardId?: string, cardId?: string,
   if (game.currentProcessingItem?.card) candidates.push(game.currentProcessingItem.card);
 
   return candidates.find(card => gamecardId && card.gamecardId === gamecardId) ||
-    candidates.find(card => cardId && card.id === cardId) ||
-    candidates.find(card => cardName && card.fullName === cardName);
+    candidates.find(card => cardId && card.id === cardId && card.rarity !== 'OHR') ||
+    candidates.find(card => cardName && card.fullName === cardName && card.rarity !== 'OHR');
 }
 
 function findCardByGamecardId(game: GameState, gamecardId?: string) {

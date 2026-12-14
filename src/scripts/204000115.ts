@@ -1,4 +1,5 @@
 import { Card, CardEffect } from '../types/game';
+import { noteTurnRule } from '../lib/playerOngoingEffects';
 import {
   AtomicEffectExecutor,
   createChoiceQuery,
@@ -122,6 +123,7 @@ const cardEffects: CardEffect[] = [story('204000115_deep_sea_fantasy', '选择1�
       const opponentUid = getOpponentUid(gameState, playerState.uid);
       const opponent = gameState.players[opponentUid] as any;
       opponent.ownEffectPlacedUnitsEnterExhaustedSilencedTurn = gameState.turnCount;
+      noteTurnRule(opponent, gameState.turnCount, 'ownEffectPlacedUnitsEnterExhaustedSilenced', instance, false);
       opponent.ownEffectPlacedUnitsEnterExhaustedSilencedSourceName = instance.fullName;
       opponent.ownEffectPlacedUnitsEnterExhaustedSilencedSourceCardId = instance.gamecardId;
       opponent.ownEffectPlacedUnitsEnterExhaustedSilencedControllerUid = playerState.uid;

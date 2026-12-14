@@ -13,9 +13,7 @@ import { readJsonResponse } from '../lib/http';
 import { SEARCHABLE_CARD_PACKAGES, matchesCardPackageFilter, matchesCardTypeFilter } from '../lib/cardCatalogFilters';
 import { validateDeckForBattle } from '../lib/deckValidation';
 import { encodeDeckShareCode } from '../lib/deckShareCode';
-import { getCardSkinUrl } from '../data/cardSkins';
-import { useCardSkinSettings } from '../hooks/useCardSkinSettings';
-import { CardSkinToggle } from './CardSkinToggle';
+import { getCardFace as getDisplayCardImageUrl } from '../data/cardSkins';
 import { getDeckCardIds } from '../lib/deckEntries';
 import {
   buildAdjustedVariantLookup,
@@ -26,6 +24,7 @@ import {
 } from '../lib/cardAdjustments';
 
 const RARITY_BADGE: Record<string, string> = {
+  OHR: 'bg-cyan-900 text-cyan-100',
   C: 'bg-zinc-700 text-zinc-300', U: 'bg-emerald-900 text-emerald-300', R: 'bg-blue-900 text-blue-300',
   SR: 'bg-purple-900 text-purple-300', UR: 'bg-amber-900 text-amber-300', SER: 'bg-amber-800 text-amber-200', PR: 'bg-rose-900 text-rose-300',
 };
@@ -70,15 +69,9 @@ export const Collection: React.FC = () => {
     getCardByReference,
     loading: cardsLoading
   } = useCardCatalog({ includeEffects: false });
-  const { isCardSkinEnabled } = useCardSkinSettings();
 
   const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || '';
   const token = localStorage.getItem('token');
-
-  const getDisplayCardImageUrl = (card: Card) => {
-    const baseUrl = card.fullImageUrl || getCardImageUrl(card.id, card.rarity, false, card.availableRarities);
-    return (isCardSkinEnabled(card) && getCardSkinUrl(card)) || card.imageUrl || baseUrl;
-  };
 
   const CRYSTAL_VALUES: Record<string, { decompose: number, produce: number }> = {
     C: { decompose: 1, produce: 5 },
@@ -505,7 +498,7 @@ export const Collection: React.FC = () => {
                 </div>
 
                 <div className="grid grid-cols-2 md:grid-cols-6 gap-2 md:gap-3">
-                  {['C', 'U', 'R', 'SR', 'UR', 'SER', 'PR'].map(r => (
+                  {['C', 'U', 'R', 'SR', 'UR', 'SER', 'PR', 'OHR'].map(r => (
                     <button
                       key={r}
                       onClick={() => setFilterRarity(filterRarity === r ? null : r)}
@@ -784,7 +777,7 @@ export const Collection: React.FC = () => {
                       decoding="async"
                       onError={(event) => {
                         const fallback = getCardImageUrl(selectedCard.id, selectedCard.rarity, false, selectedCard.availableRarities);
-                        if (event.currentTarget.src !== fallback) event.currentTarget.src = fallback;
+                        if (event.currentTarget.getAttribute('src') !== fallback) event.currentTarget.src = fallback;
                       }}
                     />
                     <div className="absolute bottom-4 -right-2 bg-red-600 px-3 py-1.5 rounded-xl border border-red-400 font-black italic shadow-2xl rotate-12 z-20">
@@ -839,12 +832,12 @@ export const Collection: React.FC = () => {
                     </div>
                   )}
 
-                  <CardSkinToggle card={selectedCard} className="mt-4" />
-
                   <div className="flex-1 md:overflow-y-auto pr-0 md:pr-2 custom-scrollbar space-y-6">
 
                     {/* Synthesis Console Area */}
-                    <div className="space-y-4 pt-4">
+                    {selectedCard.rarity === 'OHR' ? (
+                      <p className="pt-4 text-sm text-cyan-200">OHR 专属无框卡面和登场特写。可通过发行赠送、基础卡包额外掉落获取。</p>
+                    ) : <div className="space-y-4 pt-4">
                       {/* <h3 className="text-[11px] font-black text-cyan-400 uppercase tracking-[0.4em] flex items-center gap-2">
                         <div className="w-1.5 h-1.5 rounded-full bg-cyan-400 shadow-[0_0_8px_rgba(34,211,238,0.8)]" />
                         Synthesis Console
@@ -897,7 +890,7 @@ export const Collection: React.FC = () => {
                           {actionLoading ? <Loader2 className="w-5 h-5 animate-spin" /> : '制作'}
                         </button>
                       </div>
-                    </div>
+                    </div>}
                   </div>
 
                   <div className="mt-6 md:mt-8 pt-6 md:pt-8 border-t border-white/5 flex items-center justify-between">

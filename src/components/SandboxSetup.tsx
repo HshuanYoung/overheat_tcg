@@ -3,6 +3,8 @@ import { useNavigate } from 'react-router-dom';
 import { ArrowLeft, Bot, Check, ChevronDown, ChevronLeft, ChevronRight, Clock, Download, Hash, Loader2, LogIn, Play, Plus, Save, Search, Timer, Trash2, Upload, Users, X, ArrowRightLeft, Radio, Network, Settings } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { useCardCatalog } from '../hooks/useCardCatalog';
+import { sandboxCardRef } from '../lib/sandboxCardRef';
+import { usePublishedAI } from '../hooks/usePublishedAI';
 import { Card, CardType, GamePhase, GameState, PlayerState, SandboxCardSetup, SandboxEditableZone, SandboxFile, SandboxPlayerKey, SandboxPlayerSetup } from '../types/game';
 import { cn, getCardColorLabel, getCardImageUrl, getCardTypeLabel, getPhaseLabel, getLocationLabel } from '../lib/utils';
 import { PageFallback } from './PageFallback';
@@ -92,6 +94,7 @@ type CenterPopover = 'settings' | 'phase' | 'bot' | 'export' | 'room' | null;
 const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || '';
 
 export const SandboxSetup: React.FC = () => {
+  const version = usePublishedAI();
   const navigate = useNavigate();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [sandbox, setSandbox] = useState<SandboxFile>(() => createEmptySandbox());
@@ -127,6 +130,7 @@ export const SandboxSetup: React.FC = () => {
         if (!keyword) return true;
         return [
           card.fullName,
+          card.uniqueId,
           card.specialName
         ].some(value => String(value || '').toLowerCase().includes(keyword));
       })
@@ -165,8 +169,9 @@ export const SandboxSetup: React.FC = () => {
   });
 
   const normalizeCard = (value: any): SandboxCardSetup | null => {
-    const cardRef = typeof value?.cardRef === 'string' ? value.cardRef : typeof value?.uniqueId === 'string' ? value.uniqueId : typeof value?.id === 'string' ? value.id : '';
+    const cardRef = sandboxCardRef(value);
     if (!cardRef) return null;
+    if (!loading && cardRef.includes(':OHR') && !cardByReference.has(cardRef)) throw new Error('沙盒包含未发行的 OHR 卡牌');
     return {
       cardRef,
       displayState: value?.displayState,
@@ -498,7 +503,7 @@ export const SandboxSetup: React.FC = () => {
         body: JSON.stringify({
           sandbox,
           botDifficulty,
-          botDeckProfileId: botDifficulty === 'hard' ? botDeckProfileId : undefined
+          botDeckProfileId: botDifficulty === 'hard' && !version ? botDeckProfileId : undefined
         })
       });
       const data = await res.json();
@@ -668,7 +673,12 @@ export const SandboxSetup: React.FC = () => {
             <button onClick={() => setBotDifficulty('simple')} className={cn('rounded-lg px-3 py-2 text-left text-xs font-black', botDifficulty === 'simple' ? 'bg-red-600 text-white' : 'text-zinc-400 hover:bg-white/10 hover:text-white')}>简单人机</button>
             <button onClick={() => setBotDifficulty('hard')} className={cn('rounded-lg px-3 py-2 text-left text-xs font-black', botDifficulty === 'hard' ? 'bg-red-600 text-white' : 'text-zinc-400 hover:bg-white/10 hover:text-white')}>困难人机</button>
           </div>
-          {botDifficulty === 'hard' && (
+          {botDifficulty === 'hard' && version && (
+            <p className="mt-2 border-t border-white/10 px-3 pt-3 text-xs leading-5 text-zinc-300">
+              {version}，使用沙盒中设置的对手卡牌和场面。
+            </p>
+          )}
+          {botDifficulty === 'hard' && !version && (
             <div className="mt-2 grid gap-1 border-t border-white/10 pt-2">
               {AI_OPPONENT_DECKS.map(deck => (
                 <button
@@ -833,7 +843,7 @@ export const SandboxSetup: React.FC = () => {
                     <button key={card.uniqueId} onClick={() => addCardToTarget(card)} className="min-w-0 rounded-xl border border-zinc-800 bg-black/30 p-2 text-left transition-colors hover:border-red-500 hover:bg-red-950/20">
                       <img src={getCardImageUrl(card.id, card.rarity || 'C', true, card.availableRarities)} alt={card.fullName} className="mb-2 aspect-[3/4] w-full rounded-lg object-cover" />
                       <div className="truncate text-[10px] font-black">{card.fullName}</div>
-                      <div className="mt-1 truncate text-[9px] font-bold text-zinc-500">{getCardTypeLabel(card.type)}</div>
+                      <div className="mt-1 truncate text-[9px] font-bold text-zinc-400">{card.rarity} · {getCardTypeLabel(card.type)}{card.adjustmentVersion === 'adjusted' && ' · 调整版'}</div>
                     </button>
                   ))}
                   {visibleCandidates.length === 0 && <div className="col-span-5 rounded-xl border border-dashed border-zinc-800 p-8 text-center text-sm text-zinc-500">没有候选卡牌</div>}

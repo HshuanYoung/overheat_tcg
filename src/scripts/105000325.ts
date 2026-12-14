@@ -1,4 +1,5 @@
 import { Card, CardEffect } from '../types/game';
+import { noteTurnRule } from '../lib/playerOngoingEffects';
 import { AtomicEffectExecutor } from '../services/AtomicEffectExecutor';
 import { EventEngine } from '../services/EventEngine';
 import { canPutUnitOntoBattlefield, moveCard } from './BaseUtil';
@@ -124,6 +125,7 @@ const effect_105000325_enter_reset_game: CardEffect = {
     }
 
     (playerState as any).cannotDeclareAttackTurn = gameState.turnCount;
+    noteTurnRule(playerState, gameState.turnCount, 'cannotDeclareAttack', instance, true);
     (playerState as any).cannotDeclareAttackSourceName = instance.fullName;
     (playerState as any).extraTurnAfterCurrentTurn = gameState.turnCount;
     gameState.logs.push(`[${instance.fullName}] 本回合 ${playerState.displayName} 的单位不能宣言攻击，回合结束后追加1个回合。`);

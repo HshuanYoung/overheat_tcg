@@ -15,7 +15,7 @@ void require(bool ok) {
     if(!ok) throw std::invalid_argument("Invalid deck share code or card list");
 }
 
-// C(650,50) and the intermediate products for the recurrence fit in 288
+// C(654,50) and the intermediate products for the recurrence fit in 288
 // bits. Use unsigned 32-bit limbs so the same code works on MSVC and NDK.
 struct Rank {
     std::array<std::uint32_t,9> w{};
@@ -94,8 +94,8 @@ struct Index {
     std::vector<const Printing*> entries;
     std::map<string_view,int> ids;
     std::uint32_t signature=0x811c9dc5u;
-    explicit Index(bool originals) {
-        for(const auto& c:core::printings) if(!originals || !c.adjusted) {
+    explicit Index(bool originals, bool ohr = true) {
+        for(const auto& c:core::printings) if((!originals || !c.adjusted) && (ohr || string_view(c.ref).find(":OHR")==string_view::npos)) {
             require(ids.emplace(c.ref,static_cast<int>(entries.size())).second);
             entries.push_back(&c);
         }
@@ -112,8 +112,8 @@ struct Index {
     }
 };
 const Index& index_for(Catalog catalog=Catalog::Current) {
-    static_assert(std::size(core::printings)==650,"Review catalog signature, ordering and integer bounds");
-    static const Index current(false),legacy(true);
+    static_assert(std::size(core::printings)==654,"Review catalog signature, ordering and integer bounds");
+    static const Index current(false),legacy(true,false);
     return catalog==Catalog::Current?current:legacy;
 }
 
@@ -186,7 +186,8 @@ DeckRefs decode_deck(string_view code) {
     Bits in(code);
     require(in.read(4).w[0]==1);
     const int size=static_cast<int>(in.read(10).w[0]);
-    const auto& index=index_for(size==static_cast<int>(index_for().entries.size())?Catalog::Current:Catalog::Original);
+    static const Index adjusted650(false,false), originals652(true);
+    const auto& index=size==650?adjusted650:size==652?originals652:index_for(size==649?Catalog::Original:Catalog::Current);
     require(size==static_cast<int>(index.entries.size()) && in.read(32).w[0]==index.signature);
     const int k=static_cast<int>(in.read(6).w[0])+minimum;
     require(k<=total);

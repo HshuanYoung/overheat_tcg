@@ -19,7 +19,7 @@ find_program(OVERHEAT_NODE node REQUIRED NO_CMAKE_FIND_ROOT_PATH)
 file(GLOB _rule_inputs CONFIGURE_DEPENDS
     full/*.lua full/*.ts full/*.mjs
     ../src/scripts/*.ts ../src/services/*.ts ../src/lib/*.ts ../src/types/game.ts
-    ../server/ServerGameService.ts)
+    ../server/ServerGameService.ts ../server/stackSource.ts)
 set(_full_pack "${CMAKE_CURRENT_BINARY_DIR}/full/pack.inc")
 add_custom_command(OUTPUT "${_full_pack}"
     BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/full/pack_version.hpp"

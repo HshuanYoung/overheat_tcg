@@ -36,6 +36,18 @@ export function getLiveCardInventoryVariations(): CardInventoryVariation[] {
     }));
 }
 
+// Legacy four-copy starter and maintenance jobs never mint OHR.
+export function getStarterCardInventoryVariations(): CardInventoryVariation[] {
+    return getLiveCardInventoryVariations().filter(card => card.rarity !== 'OHR');
+}
+
+// Inventory records without a rarity predate OHR. Leave genuinely ambiguous
+// cases (for example, a card with both PR and R) for manual migration.
+export function legacyRarity(cards: Card[], cardId: string) {
+    const rarities = new Set(cards.filter(c => c.id === cardId && c.rarity !== 'OHR').map(c => c.rarity));
+    return rarities.size === 1 ? [...rarities][0] : undefined;
+}
+
 export function getBaseCardIds(): string[] {
     const seen = new Set<string>();
     const cardIds: string[] = [];

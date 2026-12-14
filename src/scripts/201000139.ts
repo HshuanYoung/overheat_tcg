@@ -1,9 +1,11 @@
 import { Card, CardEffect } from '../types/game';
+import { noteTurnRule } from '../lib/playerOngoingEffects';
 import { story } from './BaseUtil';
 
-const cardEffects: CardEffect[] = [story('201000139_snowstorm', '本回合中，所有玩家宣言攻击或防御时可以支付1费；若不支付，参与战斗单位伤害-1、力量-1000。', async (instance, gameState) => {
+const cardEffects: CardEffect[] = [story('201000139_snowstorm', '本回合中，所有玩家宣言攻击或防御时可以支付1费；若不支付，参与战斗单位伤害-1、力量-1000。', async (instance, gameState, playerState) => {
   Object.values(gameState.players).forEach(player => {
     (player as any).snowstormTurn = gameState.turnCount;
+    noteTurnRule(player, gameState.turnCount, 'snowstorm', instance, player.uid === playerState.uid);
     (player as any).snowstormSourceName = instance.fullName;
   });
   gameState.logs.push(`[${instance.fullName}] 本回合宣言攻击或防御适用暴风雪。`);

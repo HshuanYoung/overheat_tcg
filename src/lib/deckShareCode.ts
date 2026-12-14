@@ -1,4 +1,5 @@
 import { getOriginalCatalogRefs } from './cardAdjustments';
+import { isOhrRef } from './ohr';
 
 const SHARE_CODE_VERSION = 1;
 const TOTAL_DECK_CARDS = 50;
@@ -382,13 +383,13 @@ export function encodeDeckShareCode(cardRefs: string[], catalogRefs: string[]) {
   return code;
 }
 
-function decodeDeckShareCodeStrict(code: string, catalogRefs: string[]) {
+export function decodeDeckShareCode(code: string, catalogRefs: string[]) {
   const trimmedCode = code.trim();
   if (!trimmedCode) {
     throw new Error('分享码不能为空');
   }
 
-  const { catalogRefs: normalizedCatalogRefs } = buildCatalogIndex(catalogRefs);
+  const availableRefs = normalizeCatalogRefs(catalogRefs);
   const bytes = base64UrlToBytes(trimmedCode);
   const reader = new BitReader(bytes);
 
@@ -401,11 +402,13 @@ function decodeDeckShareCodeStrict(code: string, catalogRefs: string[]) {
   const encodedSignature = Number(reader.read(32));
   const uniqueCount = Number(reader.read(6)) + MIN_UNIQUE_CARDS;
 
-  if (encodedCatalogSize !== normalizedCatalogRefs.length) {
-    throw new Error('分享码与当前卡牌库不匹配');
-  }
-
-  if (catalogSignature(normalizedCatalogRefs) !== encodedSignature) {
+  // A rank only has meaning in its original ordered directory. Preserve both
+  // pre-OHR catalogs (650 and 649) and the unadjusted-only encoding.
+  const beforeOhr = availableRefs.filter(ref => !isOhrRef(ref));
+  const normalizedCatalogRefs = [
+    availableRefs, getOriginalCatalogRefs(availableRefs), beforeOhr, getOriginalCatalogRefs(beforeOhr)
+  ].find(refs => refs.length === encodedCatalogSize && catalogSignature(refs) === encodedSignature);
+  if (!normalizedCatalogRefs) {
     throw new Error('分享码与当前卡牌库不匹配');
   }
 
@@ -446,16 +449,4 @@ function decodeDeckShareCodeStrict(code: string, catalogRefs: string[]) {
   }
 
   return result;
-}
-
-export function decodeDeckShareCode(code: string, catalogRefs: string[]) {
-  try {
-    return decodeDeckShareCodeStrict(code, catalogRefs);
-  } catch (err) {
-    const legacyCatalogRefs = getOriginalCatalogRefs(catalogRefs);
-    if (legacyCatalogRefs.length === catalogRefs.length) {
-      throw err;
-    }
-    return decodeDeckShareCodeStrict(code, legacyCatalogRefs);
-  }
 }

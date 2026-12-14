@@ -14,8 +14,19 @@ $tools = "$root\build\p1-godot"
 $game = "$PSScriptRoot\godot"
 $editor = "$tools\standalone\Godot_v4.5.1-stable_win64_console.exe"
 $settings = "$tools\standalone\editor_data\editor_settings-4.5.tres"
-$out = "$tools\out-p4-motion"
-$reports = "$root\reports\P4-motion"
+$out = "$root\build\p8\export"
+$reports = "$root\build\p8\release"
+$assets = @(
+    'sfx/attack.wav', 'sfx/defend.wav', 'sfx/shatter.wav', 'sfx/dissolve.wav',
+    'sfx/play.wav', 'sfx/flip.wav', 'sfx/hurt.wav', 'sfx/land.wav',
+    'sfx/sword.png', 'sfx/shield.png',
+    'OHR/101100096.png', 'OHR/102050090.png', 'OHR/105110115.png',
+    'site/login.jpg', 'site/basic.jpg', 'site/prize.jpg', 'site/fav_card.jpg',
+    'site/fav_card_1.jpg', 'site/fav_card_2.jpg', 'site/fav_card_3.jpg', 'site/fav_card_4.jpg', 'site/fav_card_5.jpg'
+)
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+& python.exe "$root\script\prepare-p5-art.py"
+if ($LASTEXITCODE) { throw 'Could not stage OHR and site images' }
 $utf8 = [Text.UTF8Encoding]::new($false)
 if (-not (Test-Path "$tools\standalone\_sc_")) { throw 'Use a self-contained editor only' }
 if (-not $SkipBuild) {
@@ -76,6 +87,73 @@ function Test-PackagedLibrary([string]$archivePath, [string]$target, [string]$en
     "$target $entryName SHA256 $actual. Matched build, rule pack, complete runtime.lua and EventEngine.lua. No probe."
 }
 
+function Test-BundledArt([string]$archivePath, [string[]]$assets) {
+    $entries = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    if ($archivePath.EndsWith('.apk')) {
+        $archive = [IO.Compression.ZipFile]::OpenRead($archivePath)
+        try {
+            foreach ($entry in $archive.Entries) {
+                if ($entry.Length -gt 0 -and $entry.FullName.StartsWith('assets/')) {
+                    [void]$entries.Add($entry.FullName.Substring(7))
+                }
+            }
+        } finally { $archive.Dispose() }
+    } else {
+        # Godot 4.5 embeds a v3 PCK. Read its directory only, without loading
+        # the entire EXE or mistaking source code references for packed images.
+        $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($archivePath))
+        try {
+            [void]$reader.BaseStream.Seek(-12, [IO.SeekOrigin]::End)
+            $size = $reader.ReadInt64()
+            if ($reader.ReadUInt32() -ne 0x43504447) { throw 'Missing Windows PCK footer' }
+            $base = $reader.BaseStream.Seek(-12-$size, [IO.SeekOrigin]::End)
+            if ($reader.ReadUInt32() -ne 0x43504447 -or $reader.ReadInt32() -ne 3) { throw 'Unexpected PCK format' }
+            $reader.BaseStream.Position = $base + 32
+            $index = $reader.ReadInt64()
+            $reader.BaseStream.Position = $base + $index
+            $count = $reader.ReadUInt32()
+            for ($i = 0; $i -lt $count; $i++) {
+                $path = [Text.Encoding]::UTF8.GetString($reader.ReadBytes($reader.ReadInt32())).TrimEnd([char]0)
+                [void]$reader.ReadInt64() # offset
+                if ($reader.ReadInt64() -gt 0) { [void]$entries.Add($path) }
+                [void]$reader.BaseStream.Seek(20, [IO.SeekOrigin]::Current) # MD5, flags
+            }
+        } finally { $reader.Dispose() }
+    }
+    foreach ($asset in $assets) {
+        $file = "art/$asset.import"
+        $remap = Select-String -LiteralPath "$game/$file" -Pattern '^path="res://(.+)"$'
+        if (!$remap -or !$entries.Contains($file) -or !$entries.Contains($remap.Matches[0].Groups[1].Value)) {
+            throw "Missing resource or import for $asset in $archivePath"
+        }
+    }
+    "$([IO.Path]::GetFileName($archivePath)) includes $($assets.Count) images and sounds with their imported resources."
+}
+
+function Get-SignerDigest([string]$apkPath) {
+    $proof = & "$androidTools\apksigner.bat" verify --print-certs $apkPath
+    $match = $proof | Select-String '^Signer #1 certificate SHA-256 digest: ([0-9a-f]{64})$'
+    if ($LASTEXITCODE -or !$match) { throw "Could not verify Android signature for $apkPath" }
+    $match.Matches[0].Groups[1].Value
+}
+
+function Test-AndroidRelease([string]$apkPath) {
+    $androidTools = Get-ChildItem -LiteralPath "$Sdk\build-tools" -Directory |
+        Where-Object { $_.Name -match '^\d+\.\d+\.\d+$' } |
+        Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1 -ExpandProperty FullName
+    $badging = & "$androidTools\aapt.exe" dump badging $apkPath
+    if ($LASTEXITCODE -or !($badging -match "^package: name='org\.overheat\.offline\.p3' versionCode='15' versionName='0\.8\.1'")) {
+        throw 'Android package identifier or version is not upgrade compatible'
+    }
+    $signer = Get-SignerDigest $apkPath
+    $previousApk = "$root\build\p6\release\Overheat-0.6.0-Android-debug.apk"
+    if (Test-Path -LiteralPath $previousApk) {
+        if ($signer -ne (Get-SignerDigest $previousApk)) { throw 'Debug signing certificate differs from P6' }
+        'Android signing certificate matched the previous P6 debug package.'
+    }
+    "org.overheat.offline.p3 0.8.1 (15), signer SHA256 $signer"
+}
+
 function Invoke-TrainingEditor([string]$stage, [string[]]$editorArgs) {
     $log = "$tools\$stage.log"
     & $editor --headless --path $game @editorArgs *> $log
@@ -98,7 +176,7 @@ try {
         [Environment]::SetEnvironmentVariable($key, $localEnvironment[$key], 'Process')
     }
     New-Item -ItemType Directory -Force -Path $env:APPDATA,$env:LOCALAPPDATA,$env:ANDROID_USER_HOME,
-        $env:TEMP,"$out\Windows",$reports,"$tools\standalone\editor_data" | Out-Null
+        $env:TEMP,"$out\Windows","$reports\verification","$tools\standalone\editor_data" | Out-Null
     if (-not (Test-Path $settings)) {
         [IO.File]::WriteAllLines($settings, @('[gd_resource type="EditorSettings" format=3]', '[resource]'), $utf8)
     }
@@ -126,69 +204,49 @@ try {
         $body = [IO.File]::ReadAllText($licenses[$title])
         [IO.File]::AppendAllText("$game\NOTICES.txt", [Environment]::NewLine + $title + [Environment]::NewLine + $body, $utf8)
     }
-    Invoke-TrainingEditor 'verify' @('--script', 'res://verify.gd', '--quit-after', '240')
-    if ((Select-String -Path "$tools\verify.log" -Pattern 'GDExtension .* step=done').Count -ne 5) {
-        throw 'Missing scenario completions'
+    $checksByScript = [ordered]@{
+        'changes' = '^duel_changes checks=[0-9]+ failures=0$'
+        'battle_ui' = '^BATTLE UI failures 0$'
+        'choices' = '^CHOICES checks=[0-9]+ failures=0$'
+        'opening' = '^PASS opening, hand reveal, reconnect and stack$'
+        'cinema' = '^CINEMA checks=[0-9]+ failures=0$'
+        'battle_flow' = '^BATTLE FLOW .*"done"'
+        'site_sandbox' = '^SANDBOX failures 0$'
+        'deck_share' = '^DECK SHARE failures 0$'
     }
-    $motionChecks = [ordered]@{
-        changes = '^duel_changes checks=[0-9]+ failures=0$'
-        motion = '^duel_motion checks=[0-9]+ submissions=[0-9]+ failures=0$'
-        signatures = '^SIGNATURES .* failures=0$'
-    }
-    foreach ($check in $motionChecks.Keys) {
+    foreach ($check in $checksByScript.Keys) {
         $scriptPath = [IO.Path]::GetFullPath("$PSScriptRoot\verify_$check.gd")
-        Invoke-TrainingEditor "verify-$check" @('--script', $scriptPath, '--quit-after', '3000')
-        if (-not (Select-String -Path "$tools\verify-$check.log" -Pattern $motionChecks[$check] -Quiet)) {
-            throw "Duel $check checks incomplete. See $tools\verify-$check.log"
+        $logName = "p8-verify-$check"
+        Invoke-TrainingEditor $logName @('--script', $scriptPath, '--quit-after', '3000')
+        if (!(Select-String -Path "$tools\$logName.log" -Pattern $checksByScript[$check] -Quiet)) {
+            throw "Incomplete checks. See $tools\$logName.log"
         }
-    }
-    foreach ($stage in 'verify-p4', 'verify-p4-bundled') {
-        $verifyArgs = @('--script', 'res://verify_duel.gd', '--quit-after', '3000')
-        if ($stage -eq 'verify-p4-bundled') { $verifyArgs += @('--', '--bundled') }
-        Invoke-TrainingEditor $stage $verifyArgs
-        if (-not (Select-String -Path "$tools\$stage.log" -Pattern 'OFFLINE UI passed' -Quiet)) {
-            throw "Offline UI checks incomplete. See $tools\$stage.log"
-        }
-    }
-    $fullTest = [IO.Path]::GetFullPath("$PSScriptRoot\verify_full.gd")
-    Invoke-TrainingEditor 'verify-full' @('--script',$fullTest,'--quit-after','20000')
-    if (-not (Select-String -Path "$tools\verify-full.log" -Pattern 'FULL UI passed' -Quiet)) {
-        throw "Full-library UI checks incomplete. See $tools\verify-full.log"
-    }
-    $cloudTest = [IO.Path]::GetFullPath("$PSScriptRoot\verify_cloud.gd")
-    Invoke-TrainingEditor 'verify-cloud' @('--script',$cloudTest,'--quit-after','3000')
-    if (-not (Select-String -Path "$tools\verify-cloud.log" -Pattern 'CLOUD MOCK passed' -Quiet) -or
-        -not (Select-String -Path "$tools\verify-cloud.log" -Pattern 'CLOUD editor passed' -Quiet)) {
-        throw "Sign-in checks incomplete. See $tools\verify-cloud.log"
-    }
-    if ($Capture) {
-        $editorArgs = @('--path', ('"' + $game + '"'), '--windowed', '--resolution', '1280x720',
-            '--position', '-2600,20', '--script', 'res://verify_duel.gd', '--quit-after', '6000', '--', '--capture')
-        $process = Start-Process -FilePath $editor -WindowStyle Hidden -ArgumentList $editorArgs -Wait -PassThru -RedirectStandardOutput "$tools\capture-p4.log" -RedirectStandardError "$tools\capture-p4.err"
-        if ($process.ExitCode -or (Select-String -Path "$tools\capture-p4.err" -Pattern 'ERROR:|FAIL:' -Quiet) -or
-            -not (Select-String -Path "$tools\capture-p4.log" -Pattern 'OFFLINE UI passed' -Quiet)) {
-            throw "Graphical checks failed. See $tools\capture-p4.err"
-        }
-        $editorArgs = @('--path', ('"' + $game + '"'), '--windowed', '--resolution', '1280x720',
-            '--position', '-2600,20', '--script', ('"' + $fullTest + '"'), '--quit-after', '20000', '--', '--capture', '--bundled')
-        $process = Start-Process -FilePath $editor -WindowStyle Hidden -ArgumentList $editorArgs -Wait -PassThru -RedirectStandardOutput "$tools\capture-full.log" -RedirectStandardError "$tools\capture-full.err"
-        if ($process.ExitCode -or (Select-String -Path "$tools\capture-full.err" -Pattern 'ERROR:|FAIL:' -Quiet) -or
-            -not (Select-String -Path "$tools\capture-full.log" -Pattern 'FULL UI passed' -Quiet)) {
-            throw "Full library graphical checks failed. See $tools\capture-full.err"
+        Copy-Item -LiteralPath "$tools\$logName.log" -Destination "$reports\verification\$logName.log"
+        if ($Capture -and $check -in 'battle_ui','site_sandbox') {
+            $shots = "$reports\verification"
+            $editorArgs = @('--path', ('"' + $game + '"'), '--windowed', '--resolution', '1600x900',
+                '--position', '-5000,-5000', '--script', ('"' + $scriptPath + '"'), '--quit-after', '3000',
+                '--', ('"--capture=' + $shots + '"'))
+            $process = Start-Process -FilePath $editor -WindowStyle Hidden -ArgumentList $editorArgs -Wait -PassThru -RedirectStandardOutput "$shots\$check.log" -RedirectStandardError "$shots\$check.err"
+            if ($process.ExitCode -or (Select-String -Path "$shots\$check.err" -Pattern 'ERROR:|FAIL:' -Quiet) -or
+                !(Select-String -Path "$shots\$check.log" -Pattern $checksByScript[$check] -Quiet)) {
+                throw "Graphical checks failed. See $shots\$check.err"
+            }
         }
     }
     Invoke-TrainingEditor 'export-windows' @('--export-release', 'Windows', "$out\Windows\Overheat.exe")
-    $test = Start-Process -FilePath "$out\Windows\Overheat.exe" -WindowStyle Hidden -WorkingDirectory "$out\Windows" -ArgumentList '--headless --quit-after 15' -Wait -PassThru -RedirectStandardOutput "$tools\win-run.log" -RedirectStandardError "$tools\win-run.err"
+    $test = Start-Process -FilePath "$out\Windows\Overheat.exe" -WindowStyle Hidden -WorkingDirectory "$out\Windows" -ArgumentList '--headless --quit-after 360' -Wait -PassThru -RedirectStandardOutput "$tools\win-run.log" -RedirectStandardError "$tools\win-run.err"
     if ($test.ExitCode -or (Select-String -Path "$tools\win-run.err" -Pattern 'ERROR:|FAIL:' -Quiet)) {
         throw "Windows release runtime failed ($($test.ExitCode)). See $tools\win-run.err"
     }
     Copy-Item -LiteralPath "$game\NOTICES.txt" -Destination "$out\Windows\NOTICES.txt"
     $files = 'Overheat.exe', 'liboverheat.dll', 'NOTICES.txt' | ForEach-Object { "$out\Windows\$_" }
-    $win = "$reports\Overheat-P4-motion-Windows.zip"
-    $apk = "$reports\Overheat-P4-motion-Android.apk"
+    $win = "$reports\Overheat-0.8.1-Windows.zip"
+    $apk = "$reports\Overheat-0.8.1-Android-debug.apk"
     Compress-Archive -LiteralPath $files -DestinationPath $win -Force
     $checks = @("Rule pack $(@($hashes)[0])", "Lua backend $backend")
     $checks += Test-PackagedLibrary $win 'win64' 'liboverheat.dll'
+    $checks += Test-BundledArt "$out\Windows\Overheat.exe" $assets
     $archives = @($win)
     if (-not $WindowsOnly) {
         Invoke-TrainingEditor 'export-android' @('--export-debug', 'Android', "$out\Overheat.apk")
@@ -196,14 +254,12 @@ try {
         foreach ($abi in 'arm64-v8a','x86_64') {
             $checks += Test-PackagedLibrary $apk $abi "lib/$abi/liboverheat.so"
         }
+        $checks += Test-BundledArt $apk $assets
+        $checks += Test-AndroidRelease $apk
         $archives += $apk
     }
     foreach ($archive in $archives) {
         $checks += "$([IO.Path]::GetFileName($archive)) SHA256 $((Get-FileHash -LiteralPath $archive).Hash)"
-    }
-    New-Item -ItemType Directory -Force -Path "$reports\verification" | Out-Null
-    foreach ($name in 'verify','verify-changes','verify-motion','verify-signatures','verify-p4','verify-p4-bundled','verify-full','verify-cloud') {
-        Copy-Item -LiteralPath "$tools\$name.log" -Destination "$reports\verification\client-$name.log"
     }
     $checks | Set-Content -LiteralPath "$reports\verification\client-package.log" -Encoding utf8
     $checks

@@ -1,5 +1,5 @@
 import { Card, CardEffect } from '../types/game';
-import { AtomicEffectExecutor, addInfluence, appendEndResolution, createSelectCardQuery, destroyByEffect, ensureData, getOpponentUid, ownUnits, ownerOf, paymentCost } from './BaseUtil';
+import { AtomicEffectExecutor, addInfluence, appendEndResolution, canPayAccessCost, createSelectCardQuery, destroyByEffect, ensureData, getOpponentUid, ownUnits, ownerOf, paymentCost } from './BaseUtil';
 
 const cardEffects: CardEffect[] = [{
     id: '103090078_attack_gate',
@@ -20,6 +20,10 @@ const cardEffects: CardEffect[] = [{
     description: '主要阶段，支付1费并横置：选择对手1个力量不高于此单位的非神蚀单位，回合结束时破坏。',
     condition: (gameState, playerState, instance) => {
       if (!playerState.isTurn || gameState.phase !== 'MAIN' || instance.isExhausted) return false;
+      // The cannon must exhaust for activation. It cannot also cover its own fee.
+      const payer = { ...playerState, unitZone: playerState.unitZone.map(unit =>
+        unit && unit.gamecardId === instance.gamecardId ? { ...unit, isExhausted: true } : unit) };
+      if (!canPayAccessCost(gameState, payer, 1, 'GREEN', instance)) return false;
       const opponent = gameState.players[getOpponentUid(gameState, playerState.uid)];
       return ownUnits(opponent).some(unit =>
         !unit.godMark &&
@@ -42,8 +46,10 @@ const cardEffects: CardEffect[] = [{
       }
     },
     cost: async (gameState, playerState, instance) => {
-      const paid = await paymentCost(1, 'GREEN')!(gameState, playerState, instance);
+      if (instance.isExhausted) return false;
       instance.isExhausted = true;
+      const paid = await paymentCost(1, 'GREEN')!(gameState, playerState, instance);
+      if (!paid) instance.isExhausted = false;
       return paid;
     },
     execute: async (instance, gameState, playerState) => {

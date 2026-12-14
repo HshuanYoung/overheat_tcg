@@ -1,4 +1,5 @@
 import { Card, CardEffect, TriggerLocation } from '../types/game';
+import { noteTurnRule } from '../lib/playerOngoingEffects';
 import { createSelectCardQuery, faceUpErosion, moveCard, story } from './BaseUtil';
 
 const cardEffects: CardEffect[] = [story('201100036_prevent', '选择侵蚀区2张正面卡翻面。之后本回合防止你将受到的所有伤害。', async (instance, gameState, playerState) => {
@@ -33,6 +34,7 @@ const cardEffects: CardEffect[] = [story('201100036_prevent', '选择侵蚀区2�
         .filter((card): card is Card => !!card)
         .forEach(card => moveCard(gameState, playerState.uid, card, 'EROSION_BACK', instance, { faceDown: true }));
       (playerState as any).preventAllDamageTurn = gameState.turnCount;
+      noteTurnRule(playerState, gameState.turnCount, 'preventAllDamage', instance, true);
       (playerState as any).preventAllDamageSourceName = instance.fullName;
     }
   })];

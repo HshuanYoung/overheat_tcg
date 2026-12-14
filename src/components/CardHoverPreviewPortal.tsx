@@ -2,7 +2,7 @@ import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { createPortal } from 'react-dom';
 import type { Card } from '../types/game';
-import { getCardImageUrl } from '../lib/utils';
+import { previewFaceProps } from './duelArt';
 import { KeywordBadges } from './KeywordBadges';
 import { CardEffectList } from './CardEffectList';
 
@@ -27,7 +27,7 @@ export const CardHoverPreviewPortal: React.FC<CardHoverPreviewPortalProps> = ({ 
 const CardHoverPreview: React.FC<{ card: Card }> = ({ card }) => {
   const panelRef = useRef<HTMLDivElement | null>(null);
   const [position, setPosition] = useState<{ left: number; top: number; maxHeight: number } | null>(null);
-  const imageUrl = card.fullImageUrl || card.imageUrl || getCardImageUrl(card.id, card.rarity, false, card.availableRarities);
+  const image = previewFaceProps(card);
 
   const updatePosition = useCallback(() => {
     if (typeof window === 'undefined') return;
@@ -87,7 +87,7 @@ const CardHoverPreview: React.FC<{ card: Card }> = ({ card }) => {
     };
   }, [card.gamecardId, card.id, updatePosition]);
 
-  if (!imageUrl) return null;
+  if (!image.src) return null;
 
   return (
     <motion.div
@@ -101,7 +101,7 @@ const CardHoverPreview: React.FC<{ card: Card }> = ({ card }) => {
     >
       <div className="overflow-hidden rounded-xl border border-white/10 bg-black/40">
         <img
-          src={imageUrl}
+          {...image}
           alt={card.fullName}
           className="aspect-[3/4] max-h-[42vh] w-full object-contain"
           draggable={false}

@@ -7,6 +7,7 @@ import { Card } from '../types/game';
 import { prefetchCardCatalog, useCardCatalog } from '../hooks/useCardCatalog';
 import { readJsonResponse } from '../lib/http';
 import { DEFAULT_CARD_BACK_URL } from '../data/customization';
+import { recoverStoreOrder, unpackStoreReceipt, type StoreOrder } from '../lib/storePacks';
 
 const RARITY_COLORS: Record<string, string> = {
   C: 'border-zinc-500 shadow-zinc-500/20',
@@ -16,12 +17,15 @@ const RARITY_COLORS: Record<string, string> = {
   UR: 'border-amber-400 shadow-amber-400/50',
   SER: 'border-amber-400 shadow-amber-400/50',
   PR: 'border-rose-400 shadow-rose-400/40',
+  OHR: 'border-cyan-200 shadow-cyan-300/70',
 };
 const RARITY_BG: Record<string, string> = {
+  OHR: 'from-cyan-900/40',
   C: 'from-zinc-800', U: 'from-emerald-900/40', R: 'from-blue-900/40',
   SR: 'from-purple-900/50', UR: 'from-amber-900/50', SER: 'from-amber-900/50', PR: 'from-rose-900/40',
 };
 const RARITY_TEXT: Record<string, string> = {
+  OHR: 'text-cyan-200',
   C: 'text-zinc-400', U: 'text-emerald-400', R: 'text-blue-400',
   SR: 'text-purple-400', UR: 'text-amber-400', SER: 'text-amber-300', PR: 'text-rose-400',
 };
@@ -48,6 +52,10 @@ export const Store: React.FC = () => {
   const [selectedBasicCount, setSelectedBasicCount] = useState<number | null>(null);
   const [selectedPrizeCount, setSelectedPrizeCount] = useState<number | null>(null);
   const latestBuyRequestRef = useRef(0);
+  const busy = useRef(false);
+  const [pending, setPending] = useState<StoreOrder | null>(null);
+  const [receiptKey, setReceiptKey] = useState('');
+  const [dropsEnabled, setDropsEnabled] = useState(false);
   const { getCardByReference } = useCardCatalog({
     includeEffects: false,
     enabled: showResult || allDrawnPacks.length > 0
@@ -63,6 +71,13 @@ export const Store: React.FC = () => {
         const data = await readJsonResponse(res);
         setCoins(data?.coins || 0);
         setCardCrystals(data?.cardCrystals || 0);
+        setDropsEnabled(!!data?.ohrDropsEnabled);
+        setPityInfo({ totalPacks: data?.totalPacks ?? 0, packsSinceSR: data?.packsSinceSR ?? 0, packsSinceUR: data?.packsSinceUR ?? 0 });
+        if (data?.uid) {
+          const key = 'store-order:' + BACKEND_URL + ':' + data.uid;
+          setReceiptKey(key);
+          setPending(recoverStoreOrder(sessionStorage.getItem(key)));
+        }
       } catch (e) { console.error(e); }
       setLoading(false);
     };
@@ -70,11 +85,18 @@ export const Store: React.FC = () => {
   }, []);
 
   const handleBuyPack = async (packType: 'basic' | 'prize', count: number) => {
-    if (buying) return;
+    if (busy.current || !receiptKey || (pending && (pending.packType !== packType || pending.count !== count))) return;
+    // A second render can arrive after a remount or a rapid double-click.
+    // Never start another purchase if the previous result is still pending.
+    const saved = recoverStoreOrder(sessionStorage.getItem(receiptKey));
+    if (saved && saved.requestId !== pending?.requestId) { setPending(saved); return; }
 
     const singleCost = packType === 'prize' ? 20 : 10;
     const totalCost = singleCost * count;
-    if (coins < totalCost) { alert('金币不足！'); return; }
+    if (!pending && coins < totalCost) { alert('金币不足！'); return; }
+    const order = pending || { packType, count, requestId: Array.from(crypto.getRandomValues(new Uint8Array(16)),
+      byte => byte.toString(16).padStart(2, '0')).join('') };
+    busy.current = true;
 
     const requestId = latestBuyRequestRef.current + 1;
     latestBuyRequestRef.current = requestId;
@@ -83,17 +105,28 @@ export const Store: React.FC = () => {
     setShowResult(false);
 
     try {
+      sessionStorage.setItem(receiptKey, JSON.stringify(order));
       const res = await fetch(`${BACKEND_URL}/api/store/buy-pack`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`
         },
-        body: JSON.stringify({ packType, count }),
+        body: JSON.stringify(order),
+        signal: AbortSignal.timeout(20000),
       });
       const data = await res.json();
       if (requestId !== latestBuyRequestRef.current) return;
-      if (data.error) { alert(data.error); return; }
+      if (!res.ok || data.error) {
+        if (![400, 404, 409].includes(res.status)) throw new Error(data.error || '购买结果未确认');
+        sessionStorage.removeItem(receiptKey);
+        setPending(null);
+        alert(data.error || '购买失败');
+        return;
+      }
+      const packs = unpackStoreReceipt(data, order);
+      sessionStorage.removeItem(receiptKey);
+      setPending(null);
 
       try {
         await prefetchCardCatalog({ includeEffects: false });
@@ -104,18 +137,6 @@ export const Store: React.FC = () => {
 
       setCoins(data.newCoins);
       setCardCrystals(data.newCardCrystals);
-
-      // Group cards into packs (Basic: 5, Prize: 1)
-      const packSize = packType === 'prize' ? 1 : 5;
-      const packs: DrawnCard[][] = [];
-      for (let i = 0; i < data.cards.length; i += packSize) {
-        packs.push(data.cards.slice(i, i + packSize).map((c: any) => ({
-          id: String(c.id),
-          uniqueId: String(c.uniqueId || `${c.id}:${c.rarity}`),
-          rarity: String(c.rarity),
-          revealed: false
-        })));
-      }
 
       setPackOpenSessionId(requestId);
       setAllDrawnPacks(packs);
@@ -130,8 +151,9 @@ export const Store: React.FC = () => {
       setShowResult(true);
     } catch (e) {
       console.error(e);
-      if (requestId === latestBuyRequestRef.current) alert('购买失败');
+      if (requestId === latestBuyRequestRef.current) setPending(order);
     } finally {
+      busy.current = false;
       if (requestId === latestBuyRequestRef.current) {
         setBuying(null);
       }
@@ -215,6 +237,12 @@ export const Store: React.FC = () => {
         </div>
 
         {/* Pack Purchase Options */}
+        {!receiptKey && <p role="alert" className="mb-6 text-center text-amber-300">未能加载商店数据，请刷新后重试。</p>}
+        {pending && !buying && <div role="status" className="mb-6 text-center text-amber-300">
+          上次购买的 {pending.count} 包{pending.packType === 'basic' ? '基础卡包' : '奖品包'}尚未确认。
+          <button disabled={!!buying} className="ml-2 underline"
+            onClick={() => handleBuyPack(pending.packType, pending.count)}>重试原订单（不会重复扣款）</button>
+        </div>}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-16 max-w-5xl mx-auto">
           {/* Basic Pack */}
           <div className="flex flex-col items-center gap-8">
@@ -233,7 +261,10 @@ export const Store: React.FC = () => {
                   <p className="text-zinc-500 text-[8px] md:text-[10px] font-black tracking-[0.2em]">基础卡包</p>
                 </div>
                 <div className="w-full h-px bg-gradient-to-r from-transparent via-red-600/50 to-transparent" />
-                <p className="text-[10px] md:text-xs text-zinc-400 font-bold leading-relaxed px-4">包含5张卡牌<br />保底一张R及以上稀有度</p>
+                <p className="text-[10px] md:text-xs text-zinc-300 font-bold leading-relaxed px-4">
+                  每包 5 张，保底 1 张 R 及以上卡牌<br />
+                  <span className="text-cyan-200">{dropsEnabled ? '每包另有 0.1% 概率获得 1 张 OHR' : 'OHR 额外掉落暂未开启'}</span>
+                </p>
               </div>
               {buying?.startsWith('basic') && (
                 <div className="absolute inset-0 flex flex-col items-center justify-center z-20 bg-black/80 backdrop-blur-sm">
@@ -269,7 +300,7 @@ export const Store: React.FC = () => {
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, y: 10 }}
                   onClick={() => handleBuyPack('basic', selectedBasicCount)}
-                  disabled={!!buying}
+                  disabled={!!buying || !!pending || !receiptKey}
                   className={cn(
                     "w-full max-w-[288px] py-4 bg-red-600 hover:bg-red-500 rounded-2xl font-black italic text-sm transition-all flex items-center justify-center gap-2 group shadow-[0_0_30px_rgba(220,38,38,0.2)]",
                     buying && "opacity-60 cursor-not-allowed hover:bg-red-600"
@@ -337,7 +368,7 @@ export const Store: React.FC = () => {
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, y: 10 }}
                   onClick={() => handleBuyPack('prize', selectedPrizeCount)}
-                  disabled={!!buying}
+                  disabled={!!buying || !!pending || !receiptKey}
                   className={cn(
                     "w-full max-w-[288px] py-4 bg-rose-600 hover:bg-rose-500 rounded-2xl font-black italic text-sm transition-all flex items-center justify-center gap-2 group shadow-[0_0_30px_rgba(244,63,94,0.2)]",
                     buying && "opacity-60 cursor-not-allowed hover:bg-rose-600"
@@ -382,6 +413,7 @@ export const Store: React.FC = () => {
                       <h2 className="text-lg md:text-2xl font-black italic uppercase tracking-tighter">开包成果</h2>
                       <p className="text-zinc-500 text-[8px] md:text-[10px] font-black uppercase tracking-widest leading-none">
                         第 {currentPackIndex + 1} / {allDrawnPacks.length} 包
+                        {drawnCards.length === 6 && <span className="ml-3 text-cyan-200">额外获得 OHR</span>}
                       </p>
                     </div>
                   </div>
@@ -393,7 +425,7 @@ export const Store: React.FC = () => {
                   </button>
                 </div>
 
-                {/* Cards Grid - Forcing 3+2 on mobile via width restriction */}
+                {/* A bonus printing stays in the same pack as its five ordinary cards. */}
                 <div className="flex-1 flex flex-col items-center justify-center my-4">
                   <div className="flex flex-wrap items-center justify-center gap-3 md:gap-10 p-2 md:p-4 max-w-[320px] md:max-w-6xl mx-auto">
                     {drawnCards.map((drawn, i) => {
@@ -449,7 +481,7 @@ export const Store: React.FC = () => {
                               {card ? (
                                 <>
                                   <img
-                                    src={card.fullImageUrl || getCardImageUrl(card.id, drawn.rarity, false, card.availableRarities)}
+                                    src={getCardImageUrl(card.id, drawn.rarity, false, card.availableRarities)}
                                     className="w-full h-full object-cover"
                                     decoding="async"
                                   />
@@ -511,6 +543,7 @@ export const Store: React.FC = () => {
               <span className="text-red-600 font-black italic">01</span>
               <p className="text-sm text-zinc-400 font-bold leading-relaxed">
                 基础包每包花费 <span className="text-red-500">10</span> 金币，每包内包含 <span className="text-red-500">5</span> 张卡，每包必得一张 <span className="text-red-500 font-black">R</span> 或以上稀有度的卡牌。
+                {dropsEnabled && <span className="block text-cyan-200">每包独立判定一次，0.1% 概率额外获得 1 张 OHR。优先补齐未满 4 张的款式，不影响保底。</span>}
               </p>
             </div>
             <div className="flex gap-4 group">

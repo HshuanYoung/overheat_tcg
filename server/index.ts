@@ -1,3 +1,7 @@
+import { awaitingPlayRoute, cinemaLocked, getActiveTimerPlayerUid, getRuntimeTimedState, scheduleCinema } from './gameTime';
+import { ClientBattle, sandboxEndStep } from './clientBattle';
+import { readLibrary, writeLibraryDeck } from './clientDeckStore';
+import { ClientFailure } from './client_library';
 // VERSION: 2026-04-07-IND-FIX-01
 import express from 'express';
 import { createServer } from 'http';
@@ -10,6 +14,9 @@ import { registerWebDeckRoutes } from './deck_revision';
 import { generateToken, verifyToken } from './auth';
 import { initServerCardLibrary, SERVER_CARD_LIBRARY } from './card_loader';
 import { getLiveCardVariations } from './card_inventory';
+import { backfillOhrReleases, onlineDeck } from './ohr';
+import { sandboxCardRef } from '../src/lib/sandboxCardRef';
+import { purchasePacks, storePools, StoreError } from './store';
 import { isCardVisibleInCatalog } from '../src/lib/cardCatalogFilters';
 import { decodeDeckShareCode } from '../src/lib/deckShareCode';
 import { isAdjustedCard } from '../src/lib/cardAdjustments';
@@ -32,6 +39,11 @@ import { PlayerState, Card, GAME_TIMEOUTS, GameState, BattleLogEntry, SandboxFil
 import { EventEngine } from '../src/services/EventEngine';
 import { addBattleLog, battleLogText, normalizeBattleLogs } from '../src/lib/battleLog';
 import { canReceiveGameState, gameViewForViewer, restoreQuerySelections } from './gameView';
+import { ModelStore } from './ai/modelStore';
+import { registerAiRoutes } from './ai/publishRoutes';
+import { createSandboxGameState } from './ai/sandboxGame';
+import { chooseBotMulligan, fairBotReady } from './ai/webPolicy';
+import { onlineReader, runOnlineBot } from './ai/onlineBot';
 import { clearBattlefieldState, shouldClearBattlefieldStateOnMove } from '../src/lib/cardState';
 import fs from 'fs';
 import path from 'path';
@@ -44,6 +56,8 @@ import { applyDeckEntrySkin, getDeckCardIds, normalizeDeckCardEntries } from '..
 
 declare const __OVERHEAT_COMMIT__: string;
 const app = express();
+const models = new ModelStore();
+const onlineModels = onlineReader(models);
 const compressViews = process.env.OVERHEAT_WS_COMPRESSION !== '0';
 const httpServer = createServer(app);
 const io = new Server(httpServer, {
@@ -79,6 +93,7 @@ const SLOW_STATE_SYNC_MS = Number(process.env.SLOW_STATE_SYNC_MS || 250);
 const FORCE_LOGOUT_REASON = '账号已在其他设备登录';
 
 function getBotVisualAnimationDelayMs(gameState: any, now = Date.now()) {
+    if (cinemaLocked(gameState, now)) return gameState.cinema.until - now + 20;
     if (ServerGameService.shouldSkipVisualDelay(gameState)) return 0;
     const animationUntil = gameState.animationHint?.type === 'CONFRONTATION_CHAIN'
         ? 0
@@ -95,7 +110,10 @@ function scheduleBotMoveRetry(gameId: string, delayMs: number) {
     setTimeout(async () => {
         try {
             const stateRows = await pool.query('SELECT state FROM games WHERE id = ?', [gameId]);
-            if (stateRows.length === 0) return;
+            if (stateRows.length === 0) {
+                botMovingGames.delete(gameId);
+                return;
+            }
             const latestState = typeof stateRows[0].state === 'string' ? JSON.parse(stateRows[0].state) : stateRows[0].state;
             ServerGameService.hydrateGameState(latestState);
             botMovingGames.delete(gameId);
@@ -154,54 +172,6 @@ function canSkipFinalRecalcForAction(action: string) {
         action === 'CHOOSE_FIRST_PLAYER' ||
         action === 'MULLIGAN' ||
         action === 'SET_CONFRONTATION_STRATEGY';
-}
-
-function getDefaultTurnTime(gameState: any) {
-    return gameState.turnTimerLimit ? gameState.turnTimerLimit * 1000 : 300000;
-}
-
-function getActiveTimerPlayerUid(gameState: any): string | undefined {
-    if (gameState.phase === 'INIT' || gameState.phase === 'RPS' || gameState.phase === 'FIRST_PLAYER_CHOICE' || gameState.phase === 'MULLIGAN') {
-        return undefined;
-    }
-    if (gameState.pendingQuery) return gameState.pendingQuery.playerUid;
-    if (gameState.priorityPlayerId) return gameState.priorityPlayerId;
-    if (gameState.phase === 'DEFENSE_DECLARATION') {
-        return gameState.playerIds.find((uid: string) => uid !== gameState.playerIds[gameState.currentTurnPlayer]);
-    }
-    if (gameState.phase === 'DISCARD') return gameState.playerIds[gameState.currentTurnPlayer];
-    return gameState.playerIds[gameState.currentTurnPlayer];
-}
-
-function getRuntimeTimedState(gameState: any, now = Date.now()) {
-    const elapsed = now - (gameState.phaseTimerStart || now);
-    const players = Object.fromEntries(
-        Object.entries(gameState.players || {}).map(([uid, player]: [string, any]) => [
-            uid,
-            { timeRemaining: player?.timeRemaining }
-        ])
-    ) as Record<string, { timeRemaining: number | undefined }>;
-
-    if (gameState.phase === 'MULLIGAN') {
-        for (const [uid, player] of Object.entries(gameState.players || {}) as [string, any][]) {
-            if (!player?.mulliganDone) {
-                players[uid] = {
-                    timeRemaining: Math.max(0, (player.timeRemaining ?? getDefaultTurnTime(gameState)) - elapsed)
-                };
-            }
-        }
-        return players;
-    }
-
-    const activePlayerUid = getActiveTimerPlayerUid(gameState);
-    if (activePlayerUid && gameState.players?.[activePlayerUid]) {
-        const player = gameState.players[activePlayerUid];
-        players[activePlayerUid] = {
-            timeRemaining: Math.max(0, (player.timeRemaining ?? getDefaultTurnTime(gameState)) - elapsed)
-        };
-    }
-
-    return players;
 }
 
 async function withGameLock<T>(gameId: string, action: () => Promise<T>): Promise<T> {
@@ -332,14 +302,9 @@ function resolveSandboxFilePath(user: any, name: string) {
 }
 
 function normalizeSandboxCardSetup(value: any): SandboxCardSetup {
-    const cardRef = typeof value?.cardRef === 'string'
-        ? value.cardRef
-        : typeof value?.uniqueId === 'string'
-            ? value.uniqueId
-            : typeof value?.id === 'string'
-                ? value.id
-                : '';
+    const cardRef = sandboxCardRef(value);
     if (!cardRef) throw new Error('沙盒卡牌缺少 cardRef');
+    if (cardRef.includes(':OHR') && !SERVER_CARD_LIBRARY[cardRef]) throw new Error('沙盒包含未发行的 OHR 卡牌');
     const displayState = ['FRONT_UPRIGHT', 'FRONT_HORIZONTAL', 'FRONT_FACEDOWN', 'BACK_UPRIGHT'].includes(value?.displayState)
         ? value.displayState
         : undefined;
@@ -401,146 +366,8 @@ function normalizeSandboxFile(input: any, fallbackName?: string): SandboxFile {
     };
 }
 
-function resolveSandboxCard(ref: string) {
-    const card = SERVER_CARD_LIBRARY[ref] || SERVER_CARD_LIBRARY[String(ref).split(':')[0]];
-    if (!card) throw new Error(`未找到卡牌：${ref}`);
-    return card;
-}
-
-function createSandboxRuntimeCard(setup: SandboxCardSetup, location: Card['cardlocation'], index: number, ownerKey: SandboxPlayerKey): Card {
-    const source = resolveSandboxCard(setup.cardRef);
-    const uniqueSeed = `${ownerKey}_${location}_${index}_${Math.random().toString(36).slice(2, 8)}`;
-    const isFaceDown = location === 'DECK' || location === 'EROSION_BACK';
-    const displayState = setup.displayState || (isFaceDown ? 'BACK_UPRIGHT' : 'FRONT_UPRIGHT');
-    return {
-        ...source,
-        baseColorReq: source.baseColorReq ?? { ...(source.colorReq || {}) },
-        basePower: source.basePower ?? source.power,
-        baseDamage: source.baseDamage ?? source.damage,
-        baseIsrush: source.baseIsrush ?? source.isrush,
-        baseAnnihilation: source.baseAnnihilation ?? source.isAnnihilation,
-        baseShenyi: source.baseShenyi ?? source.isShenyi,
-        baseHeroic: source.baseHeroic ?? source.isHeroic,
-        baseCanAttack: source.baseCanAttack ?? source.canAttack ?? true,
-        baseGodMark: source.baseGodMark ?? source.godMark,
-        baseAcValue: source.baseAcValue ?? source.acValue,
-        baseCanActivateEffect: source.baseCanActivateEffect ?? source.canActivateEffect ?? true,
-        gamecardId: uniqueSeed,
-        runtimeFingerprint: `SBX_${uniqueSeed}_${Date.now()}`,
-        cardlocation: location,
-        displayState,
-        isExhausted: !!setup.isExhausted || displayState === 'FRONT_HORIZONTAL',
-        hasAttackedThisTurn: false,
-        usedShenyiThisTurn: false,
-        canAttack: source.canAttack ?? true,
-        canActivateEffect: source.canActivateEffect ?? true
-    };
-}
-
-function sandboxCardsToZone(cards: SandboxCardSetup[], location: Card['cardlocation'], ownerKey: SandboxPlayerKey) {
-    return cards.map((card, index) => createSandboxRuntimeCard(card, location, index, ownerKey));
-}
-
-function sandboxSlotsToZone(cards: Array<SandboxCardSetup | null>, location: Card['cardlocation'], ownerKey: SandboxPlayerKey, length: number) {
-    return Array.from({ length }, (_, index) => {
-        const card = cards[index];
-        return card ? createSandboxRuntimeCard(card, location, index, ownerKey) : null;
-    });
-}
-
-function createSandboxPlayerState(uid: string, setup: SandboxPlayerSetup, ownerKey: SandboxPlayerKey, isFirst: boolean, isTurn: boolean, turnTimerLimit?: number): PlayerState {
-    return {
-        uid,
-        displayName: setup.displayName || (ownerKey === 'player' ? '玩家' : '对手'),
-        deck: sandboxCardsToZone(setup.deck, 'DECK', ownerKey),
-        hand: sandboxCardsToZone(setup.hand, 'HAND', ownerKey),
-        grave: sandboxCardsToZone(setup.grave, 'GRAVE', ownerKey),
-        exile: sandboxCardsToZone(setup.exile, 'EXILE', ownerKey),
-        itemZone: sandboxCardsToZone(setup.itemZone, 'ITEM', ownerKey),
-        erosionFront: sandboxSlotsToZone(setup.erosionFront, 'EROSION_FRONT', ownerKey, 10),
-        erosionBack: sandboxSlotsToZone(setup.erosionBack, 'EROSION_BACK', ownerKey, 10),
-        unitZone: sandboxSlotsToZone(setup.unitZone, 'UNIT', ownerKey, 6),
-        playZone: [],
-        isTurn,
-        isFirst,
-        mulliganDone: true,
-        hasExhaustedThisTurn: [],
-        isGoddessMode: false,
-        isHandPublic: 0,
-        timeRemaining: turnTimerLimit ? turnTimerLimit * 1000 : GAME_TIMEOUTS.MAIN_PHASE_TOTAL,
-        confrontationStrategy: 'AUTO'
-    };
-}
-
-function createSandboxGameState(options: {
-    sandbox: SandboxFile;
-    gameId: string;
-    playerUid: string;
-    playerName: string;
-    opponentUid: string;
-    opponentName: string;
-    roomCode?: string;
-    hostUid?: string;
-    participantNames?: Record<string, string>;
-    botDifficulty?: 'simple' | 'hard';
-    botDeckProfileId?: string;
-}): GameState {
-    const firstKey = options.sandbox.currentTurn;
-    const playerIds: [string, string] = firstKey === 'player'
-        ? [options.playerUid, options.opponentUid]
-        : [options.opponentUid, options.playerUid];
-    const playerState = createSandboxPlayerState(
-        options.playerUid,
-        { ...options.sandbox.players.player, displayName: options.sandbox.players.player.displayName || options.playerName },
-        'player',
-        playerIds[0] === options.playerUid,
-        options.sandbox.currentTurn === 'player',
-        options.sandbox.turnTimerLimit
-    );
-    const opponentState = createSandboxPlayerState(
-        options.opponentUid,
-        { ...options.sandbox.players.opponent, displayName: options.sandbox.players.opponent.displayName || options.opponentName },
-        'opponent',
-        playerIds[0] === options.opponentUid,
-        options.sandbox.currentTurn === 'opponent',
-        options.sandbox.turnTimerLimit
-    );
-    opponentState.botDifficulty = options.opponentUid === 'BOT_PLAYER' ? options.botDifficulty : undefined;
-    opponentState.botDeckProfileId = options.opponentUid === 'BOT_PLAYER' ? options.botDeckProfileId : undefined;
-
-    return {
-        gameId: options.gameId,
-        phase: options.sandbox.phase,
-        currentTurnPlayer: playerIds[0] === (options.sandbox.currentTurn === 'player' ? options.playerUid : options.opponentUid) ? 0 : 1,
-        turnCount: options.sandbox.turnCount,
-        isCountering: 0,
-        counterStack: [],
-        passCount: 0,
-        playerIds,
-        gameStatus: 1,
-        logs: ['沙盒对局开始。'],
-        mode: 'sandbox',
-        status: 'ACTIVE',
-        roomCode: options.roomCode,
-        participantIds: options.hostUid ? [options.hostUid] : undefined,
-        spectatorIds: [],
-        hostUid: options.hostUid,
-        participantNames: options.participantNames,
-        players: {
-            [options.playerUid]: playerState,
-            [options.opponentUid]: opponentState
-        },
-        botDifficulty: options.botDifficulty,
-        botDeckProfiles: options.botDeckProfileId ? { BOT_PLAYER: options.botDeckProfileId } : undefined,
-        phaseTimerStart: Date.now(),
-        turnTimerLimit: options.sandbox.turnTimerLimit,
-        triggeredEffectsQueue: [],
-        pendingResolutions: [],
-        effectUsage: {}
-    };
-}
-
 async function handleBotMove(gameState: any, gameId: string) {
+    if (gameState.gameStatus === 2) return;
     if (botMovingGames.has(gameId)) {
         // console.log(`[Bot] Bot is already moving for game ${gameId}, skipping trigger`);
         return;
@@ -561,7 +388,8 @@ async function handleBotMove(gameState: any, gameId: string) {
     const isBotQuery = gameState.pendingQuery && gameState.pendingQuery.playerUid === 'BOT_PLAYER';
     const isBotDefending = gameState.phase === 'DEFENSE_DECLARATION' && !bot.isTurn;
     const isBotDamageCalculation = shouldAutoResolveDamageForBotGame(gameState);
-    const shouldBotMove = bot.isTurn || isBotAsked || isBotPriority || isBotQuery || isBotDefending || isBotDamageCalculation;
+    const shouldBotMove = gameState.aiModelId ? fairBotReady(gameState)
+        : bot.isTurn || isBotAsked || isBotPriority || isBotQuery || isBotDefending || isBotDamageCalculation;
 
     if (!shouldBotMove) return;
 
@@ -585,6 +413,10 @@ async function handleBotMove(gameState: any, gameId: string) {
                         return;
                     }
                     const currentGameState = typeof stateRows[0].state === 'string' ? JSON.parse(stateRows[0].state) : stateRows[0].state;
+                    if (currentGameState.gameStatus === 2) {
+                        botMovingGames.delete(gameId);
+                        return;
+                    }
                     ServerGameService.hydrateGameState(currentGameState);
                     const visualDelayMs = getBotVisualAnimationDelayMs(currentGameState);
                     if (visualDelayMs > 0) {
@@ -597,15 +429,25 @@ async function handleBotMove(gameState: any, gameId: string) {
                         await syncGameStateForCallback(gameId, state, 'botMove:callback');
                     };
 
-                    await ServerGameService.botMove(currentGameState, syncCallback);
-                    await ServerGameService.applyConfrontationStrategy(currentGameState, syncCallback);
+                    if (currentGameState.aiModelId) {
+                        if (!fairBotReady(currentGameState)) {
+                            botMovingGames.delete(gameId);
+                            return;
+                        }
+                        await runOnlineBot(currentGameState, onlineModels, syncCallback);
+                    } else {
+                        await ServerGameService.botMove(currentGameState, syncCallback);
+                    }
+                    if (currentGameState.gameStatus !== 2) {
+                        await ServerGameService.applyConfrontationStrategy(currentGameState, syncCallback);
+                    }
 
                     await syncAndSaveState(gameId, currentGameState);
 
                     // Re-trigger if bot still needs to move
                     const nextState = currentGameState;
                     const botObj = nextState.players['BOT_PLAYER'];
-                    if (botObj) {
+                    if (botObj && nextState.gameStatus !== 2) {
                         const currentPlayerId = nextState.playerIds[nextState.currentTurnPlayer];
                         const isBotAskedNext = nextState.battleState && nextState.battleState.askConfront === 'ASKING_OPPONENT';
                         const isBotPriorityNext = nextState.priorityPlayerId === 'BOT_PLAYER';
@@ -613,7 +455,7 @@ async function handleBotMove(gameState: any, gameId: string) {
 
                         const isBotDefendingNext = nextState.phase === 'DEFENSE_DECLARATION' && !botObj.isTurn;
                         const isBotDamageCalculationNext = shouldAutoResolveDamageForBotGame(nextState);
-                        if (currentPlayerId === 'BOT_PLAYER' || isBotAskedNext || isBotPriorityNext || isBotQueryNext || isBotDefendingNext || isBotDamageCalculationNext) {
+                        if (nextState.aiModelId ? fairBotReady(nextState) : currentPlayerId === 'BOT_PLAYER' || isBotAskedNext || isBotPriorityNext || isBotQueryNext || isBotDefendingNext || isBotDamageCalculationNext) {
                             // Release before recursive call to allow the next move to be scheduled
                             botMovingGames.delete(gameId);
                             handleBotMove(nextState, gameId);
@@ -630,9 +472,10 @@ async function handleBotMove(gameState: any, gameId: string) {
                         if (stateRows.length > 0) {
                             const failedState = typeof stateRows[0].state === 'string' ? JSON.parse(stateRows[0].state) : stateRows[0].state;
                             const query = failedState?.pendingQuery;
-                            if (query?.playerUid === 'BOT_PLAYER') {
+                            if (failedState.gameStatus !== 2 && query?.playerUid === 'BOT_PLAYER') {
                                 failedState.logs = failedState.logs || [];
-                                failedState.logs.push(`[Bot错误] 自动处理效果失败：${err?.message || '未知错误'}`);
+                                failedState.logs.push(failedState.aiModelId ? '[人机] 处理效果时连接中断，正在恢复对局。'
+                                    : `[Bot错误] 自动处理效果失败：${err?.message || '未知错误'}`);
                                 await syncAndSaveState(gameId, failedState);
                             }
                         }
@@ -660,10 +503,11 @@ function shouldAutoResolveDamageForBotGame(gameState: any) {
 }
 
 function triggerBotIfNeeded(gameState: any, gameId: string) {
+    if (gameState.gameStatus === 2) return;
     const bot = gameState.players['BOT_PLAYER'];
     if (!bot) return;
     if (gameState.pendingQuery && gameState.pendingQuery.playerUid !== 'BOT_PLAYER') return;
-    if (getBotVisualAnimationDelayMs(gameState) > 0) {
+    if (gameState.aiModelId || getBotVisualAnimationDelayMs(gameState) > 0) {
         handleBotMove(gameState, gameId);
         return;
     }
@@ -732,7 +576,7 @@ async function getAuthenticatedAdminFromHeader(req: express.Request, res: expres
     return user;
 }
 
-async function issueTokenForUser(userId: string) {
+async function issueTokenForUser(userId: string, loginVersion?: number) {
     const rows = await pool.query(
         'SELECT id, username, display_name, email, role, session_version FROM users WHERE id = ? LIMIT 1',
         [userId]
@@ -740,6 +584,7 @@ async function issueTokenForUser(userId: string) {
     if (!rows.length) return null;
 
     const user = rows[0];
+    if (loginVersion !== undefined && Number(user.session_version) !== loginVersion) return null;
     return {
         token: generateToken(
             user.id,
@@ -1274,7 +1119,9 @@ async function removeFriendParticipantAndCloseIfEmpty(gameId: string, userId: st
 
         const gameState = typeof rows[0].state === 'string' ? JSON.parse(rows[0].state) : rows[0].state;
         if (gameState?.mode !== 'friend') return;
-
+        normalizeFriendRoomState(gameState);
+        if (!gameState.participantIds.includes(userId) ||
+            (isFriendGameStarted(gameState) && gameState.playerIds.includes(userId))) return;
         removeFriendParticipant(gameState, userId);
         if (isFriendRoomEmpty(gameState)) {
             await pool.query('DELETE FROM games WHERE id = ?', [gameId]);
@@ -1290,7 +1137,9 @@ async function removeFriendParticipantAndCloseIfEmpty(gameId: string, userId: st
 }
 
 async function removeFriendParticipantFromAllRooms(userId: string) {
-    const rows = await pool.query("SELECT id FROM games WHERE id LIKE 'friend_%'");
+    const rows = await pool.query(
+        "SELECT id FROM games WHERE id LIKE 'friend_%' AND status = 0 AND JSON_SEARCH(state, 'one', ?, NULL, '$.participantIds[*]', '$.playerIds[*]', '$.spectatorIds[*]') IS NOT NULL",
+        [userId]);
     await Promise.all(rows.map((row: any) => removeFriendParticipantAndCloseIfEmpty(row.id, userId)));
 }
 
@@ -1482,6 +1331,7 @@ function chooseFirstPlayer(gameState: any, chooserUid: string, firstUid: string)
 
     setFirstPlayer(gameState, normalizedFirstUid);
     enterMulliganPhase(gameState, '');
+    chooseBotMulligan(gameState, onlineModels);
 }
 
 function decideFirstPlayerChoiceTimeout(gameState: any) {
@@ -1613,6 +1463,17 @@ function cloneStateForEmit(gameState: GameState): GameState {
     return JSON.parse(JSON.stringify(gameState));
 }
 
+function emitClientView(socket: import('socket.io').Socket, gameId: string, state: GameState, uid: string) {
+    if (!socket.connected || socket.data.clientGameId !== gameId) return;
+    try {
+        const view = socket.data.clientBattle.view(state, uid);
+        if (view) socket.emit('gameStateUpdate', { ...view, gameId });
+    } catch (error) {
+        console.error('[Client] projection failed', gameId, error);
+        socket.emit('error', '战场同步失败，请重新加入');
+    }
+}
+
 function sendGameViews(gameId: string, gameState: GameState) {
     const members = io.sockets.adapter.rooms.get(gameId);
     if (!members?.size) return;
@@ -1621,6 +1482,10 @@ function sendGameViews(gameId: string, gameState: GameState) {
         const recipient = io.sockets.sockets.get(socketId);
         const uid = (recipient as any)?.user?.userId?.toString();
         if (!recipient || !uid) continue;
+        if (recipient.data.clientBattle) {
+            emitClientView(recipient, gameId, gameState, uid);
+            continue;
+        }
         const view = gameViewForViewer(snapshot, uid);
         if (view) recipient.emit('gameStateUpdate', view);
     }
@@ -1660,10 +1525,14 @@ async function syncAndSaveState(gameId: string, gameState: any, options: SyncSta
 
     // 3. Only the server and persistence layer retain the complete state.
     const emitStart = process.hrtime.bigint();
-    sendGameViews(gameId, gameState);
+    scheduleCinema(gameState);
+    // A new client may ask for the resumable game as soon as it sees the
+    // winner. Publish terminal snapshots only after the row becomes terminal.
+    const terminal = gameState.gameStatus === 2;
+    if (!terminal) sendGameViews(gameId, gameState);
     timings.emitMs = elapsedMs(emitStart);
 
-    if (options.persist === false) {
+    if (options.persist === false && !terminal) {
         const totalMs = elapsedMs(totalStart);
         if (ENABLE_PERF_LOGS && totalMs >= SLOW_STATE_SYNC_MS) {
             console.warn('[Perf] slow state sync', {
@@ -1706,6 +1575,7 @@ async function syncAndSaveState(gameId: string, gameState: any, options: SyncSta
     const persistStart = process.hrtime.bigint();
     await persistGameState(gameId, gameState, gameState.gameStatus === 2 ? 2 : undefined, timings);
     timings.persistMs = elapsedMs(persistStart);
+    if (terminal) sendGameViews(gameId, gameState);
 
     // 6. If game ended, write full history to file
     if (gameState.gameStatus === 2) {
@@ -1729,6 +1599,7 @@ async function syncAndSaveState(gameId: string, gameState: any, options: SyncSta
 }
 
 async function syncGameStateForCallback(gameId: string, gameState: any, source: string) {
+    if (awaitingPlayRoute(gameState)) return;
     const isExplicitVisualFrame = !!gameState?.__visualOnlySync;
     if (gameState?.__visualOnlySync) {
         delete gameState.__visualOnlySync;
@@ -1776,8 +1647,22 @@ async function advancePhase(gameState: any, gameId: string, playerId?: string, s
 }
 
 app.use(cors());
+registerAiRoutes(app, {
+    store: models,
+    authenticate: getAuthenticatedUserFromHeader,
+    account: async id => (await pool.query('SELECT role, session_version FROM users WHERE id = ? LIMIT 1', [id]))[0],
+    cards: () => pool.query(`
+        SELECT p.cards FROM deck_square_posts p
+        LEFT JOIN (SELECT post_id, COUNT(*) AS likes FROM deck_square_likes GROUP BY post_id) l
+        ON l.post_id = p.id ORDER BY COALESCE(l.likes, 0) DESC, p.created_at DESC LIMIT 100
+    `)
+});
 app.get('/api/version', (_req, res) => {
     res.set('Cache-Control', 'no-store').json({
+        clientProtocol: 'godot-v1',
+        registrationEnabled: process.env.REGISTRATION_ENABLED !== '0',
+        clientVersion: '0.8.1',
+        catalogSize: getServerCatalogRefs().length,
         commit: typeof __OVERHEAT_COMMIT__ === 'undefined' ? 'development' : __OVERHEAT_COMMIT__,
         mulligan: 'replace-before-shuffle-v1',
         websocketCompression: compressViews
@@ -1827,6 +1712,9 @@ async function tickActiveGames() {
                 ServerGameService.hydrateGameState(gameState);
 
                 const now = Date.now();
+                // Client clocks stay frozen. Bot and timeout scans must not
+                // submit a choice or forfeit while the input layer is locked.
+                if (cinemaLocked(gameState, now)) return;
                 // Identify active player(s) for the timer
                 let activePlayerUid: string | undefined;
                 let stateChanged = false;
@@ -1932,7 +1820,7 @@ async function tickActiveGames() {
                 const isBotQuery = gameState.pendingQuery && gameState.pendingQuery.playerUid === 'BOT_PLAYER';
                 const isBotDefending = gameState.phase === 'DEFENSE_DECLARATION' && !gameState.players['BOT_PLAYER']?.isTurn;
                 const isBotDamageCalculation = shouldAutoResolveDamageForBotGame(gameState);
-                if (isBotQuery || (!gameState.pendingQuery && (currentPlayerId === 'BOT_PLAYER' || gameState.priorityPlayerId === 'BOT_PLAYER' || isBotDefending || isBotDamageCalculation))) {
+                if (gameState.aiModelId ? fairBotReady(gameState) : isBotQuery || (!gameState.pendingQuery && (currentPlayerId === 'BOT_PLAYER' || gameState.priorityPlayerId === 'BOT_PLAYER' || isBotDefending || isBotDamageCalculation))) {
                     const syncCallback = async (state: any) => {
                         await syncGameStateForCallback(gameId, state, 'timer:callback');
                     };
@@ -1950,6 +1838,14 @@ app.use(express.json());
 // Initialize MariaDB Connection
 // Initialize MariaDB Connection and then start server
 // dbInit() was moved to start() below
+
+app.use('/api/register', (_req, res, next) => {
+    if (process.env.REGISTRATION_ENABLED === '0') {
+        res.status(403).json({ error: '本站暂时关闭邮箱注册，请使用已有账号登录。' });
+        return;
+    }
+    next();
+});
 
 app.post('/api/register/send-code', async (req, res): Promise<void> => {
     const username = typeof req.body.username === 'string' ? req.body.username.trim() : '';
@@ -2316,13 +2212,15 @@ app.post('/api/login', async (req, res): Promise<void> => {
             return;
         }
 
-        await pool.query('UPDATE users SET session_version = COALESCE(session_version, 0) + 1 WHERE id = ?', [user.id]);
-        await forceLogoutOtherSockets(String(user.id));
-        const issued = await issueTokenForUser(String(user.id));
+        // Bind the token to this specific increment even when two devices race.
+        const updated = await pool.query(
+            'UPDATE users SET session_version = LAST_INSERT_ID(COALESCE(session_version, 0) + 1) WHERE id = ?', [user.id]);
+        const issued = await issueTokenForUser(String(user.id), Number(updated.insertId));
         if (!issued) {
-            res.status(500).json({ error: 'Internal server error' });
+            res.status(409).json({ error: '登录状态已变化，请重新登录。' });
             return;
         }
+        await forceLogoutOtherSockets(String(user.id));
         res.json({ token: issued.token, user: issued.user });
     } catch (err) {
         console.error('Login error:', err);
@@ -2360,7 +2258,8 @@ app.post('/api/games/practice', async (req, res): Promise<void> => {
             turnTimerLimit,
             botDifficulty,
             aiOpponentDeck?.profileId,
-            aiOpponentDeck?.cards
+            aiOpponentDeck?.cards,
+            models.active
         );
         gameState.gameId = gameId;
         await insertGame(gameId, gameState);
@@ -2440,7 +2339,8 @@ app.post('/api/games/sandbox/bot', async (req, res): Promise<void> => {
         const sandbox = normalizeSandboxFile(req.body?.sandbox);
         const botDifficulty = req.body?.botDifficulty === 'hard' ? 'hard' : 'simple';
         const requestedBotDeckProfileId = typeof req.body?.botDeckProfileId === 'string' ? req.body.botDeckProfileId : undefined;
-        const botProfile = botDifficulty === 'hard'
+        const aiModelId = botDifficulty === 'hard' ? models.active : null;
+        const botProfile = botDifficulty === 'hard' && !aiModelId
             ? (AI_DECK_PROFILES.find(candidate => candidate.id === requestedBotDeckProfileId) || AI_DECK_PROFILES[0])
             : undefined;
         const gameId = 'sandbox_' + Math.random().toString(36).substring(2, 9);
@@ -2450,9 +2350,10 @@ app.post('/api/games/sandbox/bot', async (req, res): Promise<void> => {
             playerUid: user.userId.toString(),
             playerName: user.displayName || user.username || '玩家',
             opponentUid: 'BOT_PLAYER',
-            opponentName: botProfile ? `${botProfile.displayName} AI` : '神蚀 AI',
+            opponentName: aiModelId ? '公平人机' : botProfile ? `${botProfile.displayName} AI` : '神蚀 AI',
             botDifficulty,
-            botDeckProfileId: botProfile?.id
+            botDeckProfileId: botProfile?.id,
+            publishedVersion: aiModelId
         });
         await insertGame(gameId, gameState);
         res.json({ gameId, botDeckProfileId: botProfile?.id, botDeckName: botProfile?.displayName });
@@ -3009,7 +2910,11 @@ app.post('/api/games/matchmaking', async (req, res): Promise<void> => {
         if (opponent) {
             // Create a match
             const gameId = 'match_' + Math.random().toString(36).substring(2, 9);
-            const gameState = await ServerGameService.createMatchGameState(opponent.userId, opponent.deck!, userIdStr, validation.cards!, turnTimerLimit || opponent.turnTimerLimit);
+            const [opponentCards, playerCards] = await Promise.all([
+                onlineDeck(pool, opponent.userId, opponent.deck!),
+                onlineDeck(pool, userIdStr, validation.cards!),
+            ]);
+            const gameState = await ServerGameService.createMatchGameState(opponent.userId, opponentCards, userIdStr, playerCards, turnTimerLimit || opponent.turnTimerLimit);
             gameState.gameId = gameId;
 
             await insertGame(gameId, gameState);
@@ -3093,6 +2998,7 @@ app.post('/api/games', async (req, res): Promise<void> => {
             logs: [],
             mode,
             botDifficulty: mode === 'practice' ? botDifficulty : undefined,
+            aiModelId: mode === 'practice' && botDifficulty === 'hard' ? models.active || undefined : undefined,
             counterStack: [],
             isCountering: 0,
             effectUsage: {}
@@ -3112,9 +3018,16 @@ app.get('/api/user/profile', async (req, res): Promise<void> => {
     if (!user) { return; }
 
     try {
-        const rows = await pool.query('SELECT favorite_card_id, favorite_back_id, coins, card_crystals FROM users WHERE id = ?', [user.userId]);
+        const rows = await pool.query(`SELECT u.favorite_card_id, u.favorite_back_id, u.coins, u.card_crystals,
+            p.total_packs, p.packs_since_sr, p.packs_since_ur FROM users u
+            LEFT JOIN pack_history p ON p.user_id = u.id WHERE u.id = ?`, [user.userId]);
         res.json({
             favoriteCardId: rows.length > 0 ? rows[0].favorite_card_id : null,
+            uid: String(user.userId),
+            ohrDropsEnabled: process.env.OHR_DROPS_ENABLED !== '0',
+            totalPacks: Number(rows[0]?.total_packs ?? 0),
+            packsSinceSR: Number(rows[0]?.packs_since_sr ?? 0),
+            packsSinceUR: Number(rows[0]?.packs_since_ur ?? 0),
             favoriteBackId: rows.length > 0 ? rows[0].favorite_back_id : 'default',
             coins: rows.length > 0 ? Number(rows[0].coins) : 0,
             cardCrystals: rows.length > 0 ? Number(rows[0].card_crystals) : 0
@@ -3610,8 +3523,10 @@ async function createBugCupGame(match: any, player1DeckIndex: number, player2Dec
     const p2Reg = await getBugCupRegistration(match.player2_id, Number(match.edition));
     if (!p1Reg || !p2Reg) throw new Error('双方都需要报名');
 
-    const p1Cards = resolveBugCupDeckCards(p1Reg, player1DeckIndex);
-    const p2Cards = resolveBugCupDeckCards(p2Reg, player2DeckIndex);
+    const [p1Cards, p2Cards] = await Promise.all([
+        onlineDeck(pool, match.player1_id, resolveBugCupDeckCards(p1Reg, player1DeckIndex)),
+        onlineDeck(pool, match.player2_id, resolveBugCupDeckCards(p2Reg, player2DeckIndex)),
+    ]);
     const gameId = `bugcup_${match.id}_${Math.random().toString(36).slice(2, 7)}`;
     const gameState = await ServerGameService.createMatchGameState(match.player1_id, p1Cards, match.player2_id, p2Cards, BUG_CUP_TURN_TIMER_SECONDS);
     gameState.gameId = gameId;
@@ -4368,13 +4283,54 @@ app.post('/api/deck-square/:id/copy', async (req, res): Promise<void> => {
     }
 });
 
-app.get('/api/games', async (req, res): Promise<void> => {
+app.get('/api/user/client-library', async (req, res) => {
+    const user = await getAuthenticatedUserFromHeader(req, res);
+    if (!user) return;
     try {
-        const rows = await pool.query('SELECT * FROM games WHERE status = 0');
-        const games = rows.map((r: any) => ({
-            id: r.id,
-            ...(typeof r.state === 'string' ? JSON.parse(r.state) : r.state)
-        }));
+        res.json(await readLibrary(pool, String(user.userId)));
+    } catch {
+        res.status(500).json({ error: '读取卡组失败' });
+    }
+});
+
+app.post('/api/user/client-library', async (req, res) => {
+    const user = await getAuthenticatedUserFromHeader(req, res);
+    if (!user) return;
+    try {
+        const result = await writeLibraryDeck(pool, String(user.userId), req.body, () => {
+            if (req.aborted) throw new ClientFailure(409, '保存已中断');
+        }, Date.now, user.sessionVersion);
+        res.json(result);
+    } catch (err) {
+        if (err instanceof ClientFailure) res.status(err.status).json({ error: err.message });
+        else res.status(500).json({ error: '卡组保存失败' });
+    }
+});
+
+// A resume request never returns an opponent's deck or a spectator's seat.
+app.get(['/api/games/current', '/api/games'], async (req, res): Promise<void> => {
+    const user = await getAuthenticatedUserFromHeader(req, res);
+    if (!user) return;
+    try {
+        const uid = String(user.userId);
+        const rows = await pool.query(
+            `SELECT id, state FROM games WHERE status = 0
+             AND JSON_CONTAINS(state, JSON_QUOTE(?), '$.playerIds')
+             ORDER BY updated_at DESC`, [uid]);
+        const games = [];
+        for (const row of rows) {
+            const state = typeof row.state === 'string' ? JSON.parse(row.state) : row.state;
+            if (!state.playerIds.includes(uid) || !state.players?.[uid] || state.gameStatus === 2 ||
+                state.phase === 'INIT' || state.status === 'WAITING' || state.status === 'FINISHED') continue;
+            if (req.path.endsWith('/current')) {
+                if (state.mode === 'friend' && state.status !== 'ACTIVE') continue;
+                res.json({ gameId: row.id, mode: state.mode });
+                return;
+            }
+            const view = gameViewForViewer(state, uid);
+            if (view) games.push({ id: row.id, ...view });
+        }
+        if (req.path.endsWith('/current')) { res.json({ gameId: null }); return; }
         res.json({ games });
     } catch (e) {
         res.status(500).json({ error: 'DB Error' });
@@ -4399,22 +4355,7 @@ app.get('/api/user/collection', async (req, res): Promise<void> => {
     }
 });
 
-let CARD_POOL: string[] = [];
-let CARD_RARITIES: Record<string, string> = {};
-
-function syncStoreFromLibrary() {
-    const newPool: string[] = [];
-    const newRarities: Record<string, string> = {};
-
-    for (const card of getLiveCardVariations().filter(card => !isAdjustedCard(card)).filter(isCardVisibleInCatalog)) {
-        newPool.push(card.uniqueId);
-        newRarities[card.uniqueId] = card.rarity;
-    }
-
-    CARD_POOL = newPool;
-    CARD_RARITIES = newRarities;
-    console.log(`[Store] Synced ${CARD_POOL.length} cards from script library.`);
-}
+let shopPools: ReturnType<typeof storePools>;
 
 
 const CRYSTAL_VALUES: Record<string, { decompose: number, produce: number }> = {
@@ -4427,12 +4368,8 @@ const CRYSTAL_VALUES: Record<string, { decompose: number, produce: number }> = {
     PR: { decompose: 100, produce: 400 },
 };
 
-function pickRandom<T>(arr: T[]): T {
-    return arr[Math.floor(Math.random() * arr.length)];
-}
-
 function resolveInventoryCard(cardReference: string): Card | undefined {
-    if (!cardReference.includes(':')) {
+    if (typeof cardReference !== 'string' || !cardReference.includes(':')) {
         return undefined;
     }
 
@@ -4508,148 +4445,24 @@ app.get('/api/cards/meta', async (req, res): Promise<void> => {
 
 app.post('/api/store/buy-pack', async (req, res): Promise<void> => {
     const user = await getAuthenticatedUserFromHeader(req, res);
-    if (!user) { return; }
-
-    const { packType, count = 1 } = req.body;
-    const isPrizePack = packType === 'prize';
-    const singleCost = isPrizePack ? 20 : 10;
-    const totalCost = singleCost * count;
-
-    let conn;
+    if (!user) return;
     try {
-        conn = await pool.getConnection();
-        await conn.beginTransaction();
-
-        // Check coins
-        const userRows = await conn.query('SELECT coins FROM users WHERE id = ? FOR UPDATE', [user.userId]);
-        const coins = Number(userRows[0].coins);
-        if (coins < totalCost) {
-            await conn.rollback();
-            res.status(400).json({ error: '金币不足' });
+        res.json(await purchasePacks(pool, String(user.userId), req.body, shopPools));
+    } catch (error) {
+        if (error instanceof StoreError) {
+            res.status(error.status).json({ error: error.message });
             return;
         }
-
-        const allCards = getLiveCardVariations().filter(card => !isAdjustedCard(card)).filter(isCardVisibleInCatalog);
-        const drawnCards: Card[] = [];
-
-        if (isPrizePack) {
-            const prPool = allCards.filter(c => c.rarity === 'PR');
-            if (prPool.length === 0) {
-                await conn.rollback();
-                res.status(400).json({ error: '奖品包暂无可抽卡牌' });
-                return;
-            }
-            for (let i = 0; i < count; i++) {
-                drawnCards.push(pickRandom(prPool));
-            }
-        } else {
-            // Basic Pack Pity Setup
-            let pityRows = await conn.query('SELECT * FROM pack_history WHERE user_id = ? FOR UPDATE', [user.userId]);
-            if (pityRows.length === 0) {
-                await conn.query('INSERT INTO pack_history (user_id, total_packs, packs_since_sr, packs_since_ur) VALUES (?, 0, 0, 0)', [user.userId]);
-                pityRows = [{ total_packs: 0, packs_since_sr: 0, packs_since_ur: 0 }];
-            }
-            let packsSinceSR = Number(pityRows[0].packs_since_sr);
-            let packsSinceUR = Number(pityRows[0].packs_since_ur);
-            let totalPacks = Number(pityRows[0].total_packs);
-
-            const cuPool = allCards.filter(c => c.rarity === 'C' || c.rarity === 'U');
-            const rPool = allCards.filter(c => c.rarity === 'R');
-            const srPool = allCards.filter(c => c.rarity === 'SR');
-            const urPool = allCards.filter(c => c.rarity === 'UR' || c.rarity === 'SER');
-
-            for (let p = 0; p < count; p++) {
-                packsSinceSR++;
-                packsSinceUR++;
-                totalPacks++;
-
-                // Pick 4 C/U cards
-                for (let i = 0; i < 4; i++) {
-                    drawnCards.push(pickRandom(cuPool));
-                }
-
-                // Pick 1 R+ card with pity
-                let guaranteedCard: Card;
-                if (packsSinceUR >= 50 && urPool.length > 0) {
-                    guaranteedCard = pickRandom(urPool);
-                    packsSinceUR = 0;
-                    packsSinceSR = 0;
-                } else if (packsSinceSR >= 10 && srPool.length > 0) {
-                    guaranteedCard = pickRandom(srPool);
-                    packsSinceSR = 0;
-                } else {
-                    const roll = Math.random();
-                    if (roll < 0.02 && urPool.length > 0) {
-                        guaranteedCard = pickRandom(urPool);
-                        packsSinceUR = 0;
-                        packsSinceSR = 0;
-                    } else if (roll < 0.15 && srPool.length > 0) {
-                        guaranteedCard = pickRandom(srPool);
-                        packsSinceSR = 0;
-                    } else if (rPool.length > 0) {
-                        guaranteedCard = pickRandom(rPool);
-                    } else {
-                        guaranteedCard = pickRandom(cuPool);
-                    }
-                }
-                drawnCards.push(guaranteedCard);
-            }
-
-            // Update pity counters once
-            await conn.query(
-                'UPDATE pack_history SET total_packs = ?, packs_since_sr = ?, packs_since_ur = ? WHERE user_id = ?',
-                [totalPacks, packsSinceSR, packsSinceUR, user.userId]
-            );
-        }
-
-        // Deduct coins
-        await conn.query('UPDATE users SET coins = coins - ? WHERE id = ?', [totalCost, user.userId]);
-
-        const counts: Record<string, { cardId: string; rarity: string; quantity: number }> = {};
-        drawnCards.forEach(c => {
-            const key = c.uniqueId;
-            if (!counts[key]) {
-                counts[key] = { cardId: c.id, rarity: c.rarity, quantity: 0 };
-            }
-            counts[key].quantity++;
-        });
-
-        for (const item of Object.values(counts)) {
-            await conn.query(
-                `INSERT INTO user_cards (user_id, card_id, rarity, quantity) VALUES (?, ?, ?, ?)
-                 ON DUPLICATE KEY UPDATE quantity = quantity + ?`,
-                [user.userId, item.cardId, item.rarity, item.quantity, item.quantity]
-            );
-        }
-
-        await conn.commit();
-
-        const newBalanceRow = await pool.query('SELECT coins, card_crystals FROM users WHERE id = ?', [user.userId]);
-        const finalPityRows = await pool.query('SELECT * FROM pack_history WHERE user_id = ?', [user.userId]);
-
-        res.json({
-            cards: drawnCards.map(c => ({ id: c.id, uniqueId: c.uniqueId, rarity: c.rarity })),
-            newCoins: Number(newBalanceRow[0].coins),
-            newCardCrystals: Number(newBalanceRow[0].card_crystals),
-            totalPacks: finalPityRows.length > 0 ? Number(finalPityRows[0].total_packs) : 0,
-            packsSinceSR: finalPityRows.length > 0 ? Number(finalPityRows[0].packs_since_sr) : 0,
-            packsSinceUR: finalPityRows.length > 0 ? Number(finalPityRows[0].packs_since_ur) : 0,
-        });
-    } catch (err) {
-        if (conn) await conn.rollback();
-        console.error('Buy pack error:', err);
-        res.status(500).json({ error: 'Internal error' });
-    } finally {
-        if (conn) conn.release();
+        console.error('Buy pack error:', error);
+        res.status(500).json({ error: '购买结果未确认，请使用原请求重试' });
     }
 });
-
-// Card Crystallization Endpoints
 app.post('/api/user/decompose', async (req, res): Promise<void> => {
     const user = await getAuthenticatedUserFromHeader(req, res);
     if (!user) { return; }
 
     const { cardId, quantity = 1 } = req.body;
+    if (!Number.isSafeInteger(quantity) || quantity <= 0) { res.status(400).json({ error: '无效的分解数量' }); return; }
     const card = resolveInventoryCard(cardId);
     if (!card) { res.status(404).json({ error: '卡牌未找到' }); return; }
 
@@ -4661,9 +4474,10 @@ app.post('/api/user/decompose', async (req, res): Promise<void> => {
         conn = await pool.getConnection();
         await conn.beginTransaction();
 
-        // Check ownership
+        // Use the same lock order as pack purchases and crafting.
+        await conn.query('SELECT id FROM users WHERE id = ? FOR UPDATE', [user.userId]);
         const cardRows = await conn.query(
-            'SELECT quantity FROM user_cards WHERE user_id = ? AND card_id = ? AND rarity = ?',
+            'SELECT quantity FROM user_cards WHERE user_id = ? AND card_id = ? AND rarity = ? FOR UPDATE',
             [user.userId, card.id, card.rarity]
         );
         if (cardRows.length === 0 || Number(cardRows[0].quantity) < quantity) {
@@ -4719,7 +4533,7 @@ app.post('/api/user/craft', async (req, res): Promise<void> => {
         await conn.beginTransaction();
 
         // Check crystals
-        const userRows = await conn.query('SELECT card_crystals FROM users WHERE id = ?', [user.userId]);
+        const userRows = await conn.query('SELECT card_crystals FROM users WHERE id = ? FOR UPDATE', [user.userId]);
         const currentCrystals = Number(userRows[0].card_crystals);
         if (currentCrystals < values.produce) {
             await conn.rollback();
@@ -4826,7 +4640,14 @@ io.on('connection', (socket) => {
     socket.on('authenticate', async (token) => {
         const user = await verifyToken(token);
         if (!socket.connected) return;
+        const previous = (socket as any).user;
+        if (previous && (!user || String(previous.userId) !== String(user.userId))) {
+            socket.emit('unauthorized');
+            socket.disconnect(true);
+            return;
+        }
         if (user) {
+            if (socket.handshake.auth?.client === 'godot-v1') socket.data.clientBattle ??= new ClientBattle();
             (socket as any).user = user;
             addAuthenticatedSocket(user.userId.toString(), socket.id);
             await forceLogoutOtherSockets(user.userId.toString(), socket.id);
@@ -5084,7 +4905,7 @@ io.on('connection', (socket) => {
                     const effectiveDeckId = isFriendGame ? getFriendPlayerDeckId(gameState, userIdStr) : deckId;
                     if (effectiveDeckId) {
                         // console.log(`[Socket] Initializing player ${userIdStr} in game ${gameId}`);
-                        const deckRows = await pool.query('SELECT * FROM decks WHERE id = ?', [effectiveDeckId]);
+                        const deckRows = await pool.query('SELECT * FROM decks WHERE id = ? AND user_id = ?', [effectiveDeckId, userIdStr]);
                         if (deckRows.length > 0) {
                             const deckCardsRaw = typeof deckRows[0].cards === 'string' ? JSON.parse(deckRows[0].cards) : deckRows[0].cards;
                             const deckEntries = normalizeDeckCardEntries(deckCardsRaw);
@@ -5110,7 +4931,8 @@ io.on('connection', (socket) => {
 
                             const isFirst = gameState.playerIds.map(id => id.toString()).indexOf(userIdStr) === 0;
 
-                            const player = createInitialPlayer(deckCards, user.displayName || user.username || '玩家', isFirst, gameState.turnTimerLimit);
+                            const playable = gameState.mode === 'practice' ? deckCards : await onlineDeck(pool, userIdStr, deckCards);
+                            const player = createInitialPlayer(playable, user.displayName || user.username || '玩家', isFirst, gameState.turnTimerLimit);
                             player.uid = userIdStr;
                             gameState.players[userIdStr] = player;
 
@@ -5120,10 +4942,11 @@ io.on('connection', (socket) => {
                                     '机器人',
                                     !isFirst,
                                     gameState.turnTimerLimit,
-                                    gameState.botDifficulty === 'hard' ? getHardAiOpeningCardIds(gameState.botDeckProfiles?.BOT_PLAYER) : undefined
+                                    gameState.botDifficulty === 'hard' && !gameState.aiModelId ? getHardAiOpeningCardIds(gameState.botDeckProfiles?.BOT_PLAYER) : undefined
                                 );
                                 botPlayer.uid = 'BOT_PLAYER';
-                                botPlayer.mulliganDone = true;
+                                botPlayer.mulliganDone = !gameState.aiModelId;
+                                if (gameState.aiModelId) botPlayer.confrontationStrategy = 'ON';
                                 botPlayer.botDifficulty = gameState.botDifficulty === 'hard' ? 'hard' : 'simple';
                                 gameState.players['BOT_PLAYER'] = botPlayer;
                             }
@@ -5162,6 +4985,20 @@ io.on('connection', (socket) => {
                     await syncAndSaveState(gameId, gameState);
                 }
 
+                if (!socket.connected) return;
+                if (socket.data.clientBattle) {
+                    if (!gameState.playerIds.map(String).includes(userIdStr)) return;
+                    const previous = socket.data.clientGameId;
+                    if (previous && previous !== gameId) {
+                        await socket.leave(previous);
+                        socket.data.clientBattle = new ClientBattle();
+                    }
+                    socket.data.clientGameId = gameId;
+                    await socket.join(gameId);
+                    matchmakingResults.delete(userIdStr);
+                    emitClientView(socket, gameId, gameState, userIdStr);
+                    return;
+                }
                 // Reconnects can load snapshots saved before private hand logs were removed.
                 const snapshot = cloneStateForEmit(gameState);
                 normalizeBattleLogs(snapshot);
@@ -5181,7 +5018,13 @@ io.on('connection', (socket) => {
         const user = (socket as any).user;
         if (!user) return;
 
-        const { gameId, action, payload } = data;
+        const { gameId } = data;
+        let { action, payload } = data;
+        // A legacy client used to add its own estimate to the active clock.
+        // Playback and timing now come from one per-game server schedule.
+        if (action === 'ADD_ANIMATION_TIME') return;
+        const receivedAt = Date.now();
+        if (socket.data.clientBattle && action !== 'CLIENT_COMMAND') return;
         const actionStart = process.hrtime.bigint();
         const actionTimings: Record<string, number> = {};
         let actionPhase = 'UNKNOWN';
@@ -5203,6 +5046,35 @@ io.on('connection', (socket) => {
                 actionTimings.hydrateMs = elapsedMs(hydrateStart);
                 actionPhase = gameState.phase;
                 const myUid = user.userId.toString();
+                if (!socket.connected || !socket.rooms.has(gameId)) return;
+                // Check receipt time as well as handling under the game lock.
+                // An early command must not become valid by waiting in the queue.
+                if (gameState.gameStatus === 2 || (action !== 'CHAT_MESSAGE' && cinemaLocked(gameState, receivedAt))) {
+                    if (socket.data.clientBattle) {
+                        emitClientView(socket, gameId, gameState, myUid);
+                    } else {
+                        const view = gameViewForViewer(cloneStateForEmit(gameState), myUid);
+                        if (view) socket.emit('gameStateUpdate', view);
+                    }
+                    return;
+                }
+                if (action === 'CLIENT_COMMAND') {
+                    const battle: ClientBattle = socket.data.clientBattle;
+                    if (!battle || socket.data.clientGameId !== gameId) return;
+                    try {
+                        const command = battle.command(gameState, myUid, payload);
+                        if ('view' in command) {
+                            socket.emit('gameStateUpdate', { ...command.view, gameId });
+                            return;
+                        }
+                        action = command.action;
+                        payload = command.payload;
+                    } catch {
+                        socket.emit('error', '操作已过期或不合法，已重新同步');
+                        emitClientView(socket, gameId, gameState, myUid);
+                        return;
+                    }
+                }
 
                 if (action === 'CHAT_MESSAGE') {
                     if (!canUserChatInGame(gameState, myUid)) {
@@ -5314,7 +5186,7 @@ io.on('connection', (socket) => {
                     const wasInPlayZone = player.playZone?.some((card: Card | null) => card?.gamecardId === cardId);
                     await ServerGameService.playCard(gameState, myUid, cardId, paymentSelection);
                     const isNowInPlayZone = player.playZone?.some((card: Card | null) => card?.gamecardId === cardId);
-                    if (!wasInPlayZone && isNowInPlayZone) {
+                    if (!wasInPlayZone && isNowInPlayZone && !awaitingPlayRoute(gameState)) {
                         const ackStart = process.hrtime.bigint();
                         await syncAndSaveState(gameId, gameState, {
                             recalc: false,
@@ -5359,7 +5231,8 @@ io.on('connection', (socket) => {
                     actionTimings.ackEmitMs = elapsedMs(ackStart);
                 } else if (action === 'RESOLVE_PLAY') {
                     if (gameState.phase === 'COUNTERING') {
-                        await ServerGameService.resolveCounterStack(gameState, syncCallback);
+                        // Legacy clients may only yield their own priority.
+                        await ServerGameService.passConfrontation(gameState, myUid, syncCallback);
                     }
                 } else if (action === 'SUBMIT_QUERY_CHOICE') {
                     const { queryId, selections } = payload;
@@ -5378,7 +5251,11 @@ io.on('connection', (socket) => {
                     }
                 } else if (action === 'END_PHASE') {
                     if (player.isTurn || gameState.phase === 'BATTLE_FREE' || gameState.phase === 'COUNTERING') {
-                        await advancePhase(gameState, gameId, myUid, socket, payload);
+                        if (sandboxEndStep(gameState, myUid)) {
+                            await ServerGameService.executeEndPhase(gameState, player, gameState.phase !== 'DECLARE_END', syncCallback);
+                        } else {
+                            await advancePhase(gameState, gameId, myUid, socket, payload);
+                        }
                         if (!gameState.pendingQuery) {
                             await ServerGameService.checkTriggeredEffects(gameState);
                         }
@@ -5394,12 +5271,6 @@ io.on('connection', (socket) => {
                             triggerBotIfNeeded(gameState, gameId);
                         }
                         return; // advancePhase already calls syncAndSaveState
-                    }
-                } else if (action === 'ADD_ANIMATION_TIME') {
-                    const duration = Math.min(5000, Number(payload?.duration || 0));
-                    if (duration > 0) {
-                        gameState.phaseTimerStart = (gameState.phaseTimerStart || Date.now()) + duration;
-                        gameState.animationUntil = Date.now() + duration;
                     }
                 } else if (action === 'SURRENDER') {
                     await ServerGameService.surrender(gameState, myUid);
@@ -5522,9 +5393,10 @@ const start = async () => {
         console.log('[Server] Initializing card library...');
         await initServerCardLibrary();
         console.log('[Server] Syncing store from script library...');
-        syncStoreFromLibrary();
+        shopPools = storePools(getLiveCardVariations());
         console.log('[Server] Connecting to database...');
         await dbInit();
+        await backfillOhrReleases(pool);
 
         const PORT = Number(process.env.PORT || 3001);
         httpServer.listen(PORT, process.env.OVERHEAT_BIND_HOST || undefined, () => {

@@ -1,6 +1,6 @@
 import { dbInit, pool } from './db';
 import { initServerCardLibrary } from './card_loader';
-import { getLiveCardInventoryVariations } from './card_inventory';
+import { getStarterCardInventoryVariations } from './card_inventory';
 
 type CliOptions = {
     user: string;
@@ -42,7 +42,7 @@ async function refillUserCards() {
 
         const targetUser = userRows[0];
         const userId = String(targetUser.id);
-        const cardVariations = getLiveCardInventoryVariations();
+        const cardVariations = getStarterCardInventoryVariations();
 
         await conn.beginTransaction();
 

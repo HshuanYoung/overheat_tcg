@@ -1,6 +1,7 @@
 import { Card, GameState, PlayerState, CardEffect, GameEvent } from '../types/game';
 import { AtomicEffectExecutor } from '../services/AtomicEffectExecutor';
 import { EventEngine } from '../services/EventEngine';
+import { recordMovement } from '../lib/duelCinema';
 
 const trigger_104010484: CardEffect = {
   id: 'daowuzhe_trigger',
@@ -55,6 +56,7 @@ const trigger_104010484: CardEffect = {
       playerState.unitZone.push(instance);
     }
 
+    recordMovement(gameState, instance, playerState.uid, 'EROSION_FRONT', frontIdx, playerState.uid);
     EventEngine.handleCardEnteredZone(gameState, playerState.uid, instance, 'UNIT', true);
     EventEngine.dispatchMovementSubEvents(gameState, {
       card: instance,

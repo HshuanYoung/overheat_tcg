@@ -1,10 +1,10 @@
 config_version=5
 
 [application]
-config/name="Overheat 离线对战"
-config/version="0.4.4"
+config/name="Overheat TCG"
+config/version="0.8.1"
 config/icon="res://mark.svg"
-run/main_scene="res://duel.tscn"
+run/main_scene="res://main.tscn"
 config/quit_on_go_back=false
 config/features=PackedStringArray("4.5", "GL Compatibility")
 

@@ -11,7 +11,7 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const configFile = new URL('../build/p0-lab/db-check.json', import.meta.url);
 const tables = [
   'users', 'games', 'ai_match_samples', 'decks', 'deck_square_posts', 'deck_square_likes',
-  'user_cards', 'pack_history', 'email_verification_codes', 'password_reset_codes',
+  'user_cards', 'pack_history', 'ohr_grants', 'store_receipts', 'email_verification_codes', 'password_reset_codes',
   'bug_cup_registrations', 'bug_cup_matches'
 ];
 const allowed = new Set([...tables, 'user_cards_before_migration', 'user_cards_migrated', 'p0_fixture']);
@@ -120,14 +120,15 @@ async function downgradeEmptyTables(db: Db) {
   await db.query("INSERT INTO games(id,state,status) VALUES ('legacy', '{\"turnCount\":7}', 0)");
   await db.query('DROP TABLE user_cards');
   await legacyCards(db, '103090329');
+  await db.query("INSERT INTO user_cards(user_id,card_id) VALUES ('b','102050090')");
 }
 
 async function inventory(db: Db) {
   const cards = await db.query('SELECT user_id,card_id,rarity,quantity FROM user_cards ORDER BY user_id,card_id,rarity');
   const ids = cards.map((r: any) => [r.user_id, r.card_id, r.rarity, r.quantity].join(':'));
-  check(ids.join(',') === 'a:103000334:UR:2,a:103090329:C:1,b:103000334:UR:1', 'Inventory identity or quantity changed');
+  check(ids.join(',') === 'a:103000334:UR:2,a:103090329:C:1,b:102050090:SR:1,b:103000334:UR:1', 'Inventory identity or quantity changed');
   const backup = await db.query('SELECT card_id FROM user_cards_before_migration ORDER BY id');
-  check(backup.map((r: any) => r.card_id).join(',') === '103000334:ur,103000334:UR,103090329,103000334:UR', 'Missing original inventory');
+  check(backup.map((r: any) => r.card_id).join(',') === '103000334:ur,103000334:UR,103090329,103000334:UR,102050090', 'Missing original inventory');
   const [legacy] = await db.query("SELECT JSON_VALUE(state,'$.turnCount') AS turn_count FROM games WHERE id='legacy'");
   check(Number(legacy?.turn_count) === 7, 'Existing game lost during migration');
 }

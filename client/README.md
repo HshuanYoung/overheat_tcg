@@ -1,12 +1,17 @@
-# Overheat 对战客户端 0.8.1
+# overheat 对战客户端 0.9.0
 
-Windows x64 解压 ZIP 后运行 `Overheat.exe`，保留同目录的 DLL 与许可文件。Android 调试包含 arm64-v8a 和 x86_64，包名 `org.overheat.offline.p3`，版本号 15。使用原有调试签名。Android 15 模拟器请使用宿主 GPU，旧版 SwiftShader 会因片元着色器 uniform 数量超限而黑屏。实体 ARM 设备仍待验证。
+Windows x64 解压 ZIP 后运行 `overheat.exe`，保留同目录的 DLL 与许可文件。Android 调试包包含 arm64-v8a 和 x86_64，包名 `org.overheat.offline.p3`，版本号 16，沿用 0.8.1 调试签名。两端图标均取自项目素材中的圣女真理头像。Android 15 模拟器请使用宿主 GPU，旧版 SwiftShader 会因片元着色器 uniform 数量超限而黑屏。实体 ARM 设备仍待验证。
 
 ## 进入与操作
 
 本轮连接[备用站](https://hsyoung.icu)，登录后进入大厅。备用站已暂停邮箱注册，可用数据库生成的测试账号。登录状态只保留在内存中。旧档不会解锁大厅。网页和客户端通过同一个站点的 HTTPS 接口和 `/socket.io/` 共享匹配、好友房与对局。切换设备会让原登录失效。新端接续服务器已经确认的状态，未提交的费用和选择需要重新操作。
 
-- 大厅提供对战模式、练习模式、卡牌商店、我的收藏和套牌广场。可在收藏中编辑卡组、通过分享码导入，在套牌广场预览和复制卡组。
+登录时按 `/api/version` 选择卡库和分享码目录。兼容使用 `godot-v1` 的 654 版与 657 版卡库，前者只展示首批三种 OHR。其他协议或卡库大小仍会提示更新。用首批卡库对应的隔离服务验收时，将 `P5_CATALOG_SIZE` 设为 `654`。
+
+- 首页右上角菜单显示账户、金币和退出登录。「对战模式」「练习模式」「我的收藏」在原位展开。选择具体模式后再选卡组、匹配或准备。「卡牌商店」「套牌广场」和「继续对局」直接进入对应页面。
+- 在「我的收藏 → 我的卡组」中点卡组即可编辑。通过「管理」新建、重命名、保存、清空、删除、打乱、排序、导入或分享。点卡图查看详情，使用 ＋ 和 × 增减卡牌。未完成的卡组可保存为草稿，符合出战规则后才能分享和发布。
+- 「所有卡牌」可搜索、组合筛选和查看版本，在详情内制作与分解非 OHR 卡牌。「卡背样式」提供 5 款对战卡背，「雷亚收藏」提供 6 项首页背景，保存后可在同一账号上同步。默认和风花沿用网页端相同的图片。
+- 商店使用经典卡背。可单张翻开或整包揭开。仅单次购买 50 包出现「快速结束」。从整笔订单按稀有度选出 10 张，包含已开过的包和额外 OHR，同级优先展示不同卡面。入选的卡按稀有度由低到高播放，全部抽取结果照常入库。
 - 单击或轻点卡牌打开浮动菜单。出牌为黄，详情为紫，攻击与联军为红，防御为蓝，发动和确认为绿。拖动不出牌。右键或安卓长按卡牌查看详情，右键空白取消。Esc 或安卓返回键逐层返回，最后打开对局菜单。
 - 单目标点选即提交。固定数量多选选满后提交，可变数量多选需要确认。选择窗收起后可点场上候选，精简栏能确认或重新展开。支付窗固定在我方单位下方。
 - 对抗链显示在右侧。序号跟随同一实例移动，一张牌可有多个号。仍留在手中的牌在其最后一项结算完后对对方恢复卡背。对抗按结算顺序逐张播放。联机演出期间双方计时暂停，不能跳过。换端或恢复前台只接续当前剩余演出。简单人机允许跳过当前演出。
@@ -27,7 +32,7 @@ Windows x64 解压 ZIP 后运行 `Overheat.exe`，保留同目录的 DLL 与许�
 
 ## 卡库和发放
 
-首批 OHR 为柯莉尔 `101100096`、赛利亚 `102050090` 和真理 `105110115`。只有 OHR 使用无框卡面。OHR 与普通版规则一致，同卡号合计最多 4 张，调整前后不能混编。三种练习都不检查持有数量。匹配和好友局只在本局将超出库存的 OHR 换为对应普通版，沿用自由对战规则，原卡组不变。
+OHR 包括柯莉尔 `101100096`、赛利亚 `102050090`、真理 `105110115`、丝梅特 `101140098`、萨拉拉 `103000082` 和风花 `104010124`。只有 OHR 使用无框卡面。OHR 与普通版规则一致，同卡号合计最多 4 张，调整前后不能混编。三种练习都不检查持有数量。匹配和好友局只在本局将超出库存的 OHR 换为对应普通版，沿用自由对战规则，原卡组不变。
 
 每次上新按账号和卡号唯一记录，每款赠送 1 张。每个基础包独立判定一次 0.1% 额外掉落，优先选择未满 4 张的款式。全满后仍可获得重复卡。不改变原始 5 张、保底或奖品包。
 
@@ -45,9 +50,12 @@ npm.cmd run lint
 npm.cmd run build
 node --import tsx --test script/test-client-battle.ts
 node --import tsx script/test-ohr.mts
+node --import tsx script/test-client-library.mts
+node script/test-web-deck-revision.mjs
+node script/generate-deck-collation.mjs
 ```
 
-产物在 `build/p8/release/`。仅打包 Windows 可使用 `-WindowsOnly`。打包脚本会核对原生库与规则包、卡图、导出模板，并检查桌面版启动。`-Capture` 额外保存界面截图。旧版本的规则和独立房间说明保存在 [0.4.4 归档](P4.md)。
+产物在 `build/p9/release/`。仅打包 Windows 可使用 `-WindowsOnly`。打包脚本核对原生库、规则包、图标、卡图和签名，并检查桌面版启动。`-Capture` 额外保存界面截图。更新卡库时运行 `node script/generate-deck-collation.mjs --write` 同步中文排序。旧版本的规则和独立房间说明保存在 [0.4.4 归档](P4.md)。
 
 ### 隔离联调
 
@@ -65,7 +73,7 @@ node --import tsx script/test-ohr-local.mts
 node --import tsx --test script/test-duel-cinema.ts script/test-duel-clock.ts script/test-client-battle.ts
 node --import tsx script/test-web-cinema.mts --record
 $godot = './build/p1-godot/standalone/Godot_v4.5.1-stable_win64_console.exe'
-foreach ($test in 'battle_flow','battle_ui','opening','choices','cinema','site_sandbox','deck_share','site') {
+foreach ($test in 'battle_flow','battle_ui','opening','choices','cinema','site_sandbox','deck_share','navigation','custom','store','profile','site') {
     & $godot --headless --path client/godot --script "$PWD/client/verify_$test.gd" --quit-after 15000
     if ($LASTEXITCODE) { throw "Godot check failed $test" }
 }

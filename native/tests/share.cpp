@@ -22,12 +22,14 @@ void self_test() {
     const std::string code="GihIjIjYGTovnjmfgpP_JeoLo_uA";
     const auto refs=decode_deck("  "+code+"\n");
     check(refs.size()==50 && validate_deck(refs)==DeckIssue::None);
-    check(encode_deck(refs)=="GjiSWQfUGhESoBUY3VYqRsN24_uA" && encode_deck(refs,Catalog::Original)=="GiZGyewEGQcg3eqzJgjK_c9vY_uA");
+    check(decode_deck("GjiSWQfUGhESoBUY3VYqRsN24_uA")==refs);
+    check(encode_deck(refs)=="GkUtELWcGr3_unYnq9xGhudCw_uA" && encode_deck(refs,Catalog::Original)=="GiZGyewEGQcg3eqzJgjK_c9vY_uA");
     check(decode_deck(encode_deck(refs))==refs);
     check(decode_deck(encode_deck(refs,Catalog::Original))==refs);
     const std::string adjusted_code="GihIjIjYOVY1kX2fdZtTRgFcWXj6dQw";
     const auto adjusted_refs=decode_deck(adjusted_code);
-    check(encode_deck(adjusted_refs)=="GjiSWQfUNSxN0QZ7Cirhn3Ugj0B9OoY");
+    check(decode_deck("GjiSWQfUNSxN0QZ7Cirhn3Ugj0B9OoY")==adjusted_refs);
+    check(encode_deck(adjusted_refs)=="GkUtELWcNZWswlhIhpoQJ-MnZqR9OoY");
     check(decode_deck(encode_deck(adjusted_refs))==adjusted_refs);
     try { encode_deck(adjusted_refs,Catalog::Original); check(false); } catch(const std::invalid_argument&) {}
     check(validate_deck({})==DeckIssue::Size);
@@ -39,6 +41,12 @@ void self_test() {
     const std::string rare="104020066:R", promo="104020066:PR";
     check(missing_slots({adjusted,adjusted},{{original,2}}).empty());
     const std::string ohr="102050090:OHR", ohr_adjusted=ohr+":adjusted";
+    auto with_ohr=adjusted_refs;
+    std::replace(with_ohr.begin(),with_ohr.end(),adjusted,ohr_adjusted);
+    check(decode_deck("GjiSWQfUNSxN0QZ7Cirhn3Ugjzh9OoY")==with_ohr);
+    std::replace(with_ohr.begin(),with_ohr.end(),ohr_adjusted,ohr);
+    check(decode_deck("GjORrpD8NOomgLJ0jseQ9AmrSHx9OoY")==with_ohr);
+    check(decode_deck("Gj41J5lcNU6XKcJPe4N8AbriJRR9OoY")==with_ohr);
     check(missing_slots({adjusted,ohr_adjusted,ohr_adjusted},{{original,4},{ohr,1}})==std::vector<std::size_t>{2});
     check(missing_slots({original,adjusted},{{original,1}})==std::vector<std::size_t>{1});
     check(missing_slots({rare,rare,promo,promo},{{rare,2},{promo,2}}).empty());

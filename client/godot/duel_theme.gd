@@ -15,7 +15,30 @@ static var body: Font
 static var bold: Font
 static var crest: SystemFont
 static var cache: Dictionary = {}
-const OHR_ART := ["101100096","102050090","105110115"]
+const OHR_ART := ["101100096","101140098","102050090","103000082","104010124","105110115"]
+const BACKS := {"default":"经典","back_1":"萨拉拉","back_2":"小天使","back_3":"真理","back_4":"万圣节"}
+const RAY_CARDS := {"fav_card":"默认","fav_card_1":"风花","fav_card_2":"真理","fav_card_3":"萨拉拉","fav_card_4":"王女","fav_card_5":"小天使"}
+const CLASSIC := preload("res://art/default_card_bg.jpg")
+static var sleeve: Texture2D = CLASSIC
+
+static func back_art(id: String) -> Texture2D:
+	if not BACKS.has(id) or id == "default":
+		return CLASSIC
+	var path := "res://art/site/" + id + ".jpg"
+	return load(path) if ResourceLoader.exists(path) else CLASSIC
+
+static func use_back(id: String) -> void:
+	var source := back_art(id)
+	if source == CLASSIC:
+		sleeve = CLASSIC
+		return
+	# Alternate backs are square or landscape. Match the web card's centered cover.
+	var crop := AtlasTexture.new()
+	crop.atlas = source
+	var dim := source.get_size()
+	var w := roundf(dim.y * CLASSIC.get_width() / CLASSIC.get_height())
+	crop.region = Rect2(roundf((dim.x-w)/2),0,w,dim.y)
+	sleeve = crop
 
 static func is_ohr(card: Dictionary) -> bool:
 	var ref := str(card.get("uniqueId", ""))

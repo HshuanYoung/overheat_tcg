@@ -127,8 +127,8 @@ const ids = getBaseCardIds().sort();
 const inventory = new Map(getLiveCardInventoryVariations().map(i => [i.uniqueId, i]));
 const inventoryKeys = new Set(prints.map(getCardOwnershipKey));
 assert.equal(ids.length, 644);
-assert.equal(prints.length, 654);
-assert.equal(inventory.size, 652);
+assert.equal(prints.length, 657);
+assert.equal(inventory.size, 655);
 assert.deepEqual(inventoryKeys, new Set(inventory.keys()));
 assert.deepEqual(ids, readdirSync('src/scripts').filter(name => /^\d{9}\.ts$/.test(name)).map(name => name.slice(0, 9)).sort());
 
@@ -236,23 +236,24 @@ const summary = {
   pendingBatches: countBy(baseCards.filter(c => !c.p2Playable).map(c => c.migrationBatch)),
 };
 assert.deepEqual(batches, { A: 19, B: 80, C: 85, D: 218, E: 241, F: 1 });
-assert.deepEqual(pools, { basic: 597, prize: 52, excluded: 2, bonus: 3 });
-assert.deepEqual(summary.versions, { original: 652, adjusted: 2 });
-assert.deepEqual(summary.multiRarityIds, ['101100096', '102050085', '102050090', '104020066', '104030125', '105000117', '105110113', '105110115']);
+assert.deepEqual(pools, { basic: 597, prize: 52, excluded: 2, bonus: 6 });
+assert.deepEqual(summary.versions, { original: 655, adjusted: 2 });
+assert.deepEqual(summary.multiRarityIds, ['101100096', '101140098', '102050085', '102050090', '103000082',
+  '104010124', '104020066', '104030125', '105000117', '105110113', '105110115']);
 assert.deepEqual(summary.adjustedRefs, ['102050090:OHR:adjusted', '102050090:SR:adjusted']);
 assert.deepEqual(summary.baseTypes, { UNIT: 436, STORY: 133, ITEM: 75 });
-assert.equal(summary.visibleCount, 654);
+assert.equal(summary.visibleCount, 657);
 assert.equal(summary.baseGodMark, 143);
-assert.equal(summary.referenceGodMark, 150);
+assert.equal(summary.referenceGodMark, 153);
 assert.equal(summary.baseEffects, 926);
 assert.equal(summary.emptyFeijing, 16);
 assert.equal(summary.pendingBase, 631);
-assert.equal(summary.pendingRefs, 641);
-assert.equal(summary.faceCount, 652);
-assert.deepEqual(summary.faceFormats, { JPEG: 573, PNG: 79 });
-assert.equal(summary.skinCount, 3);
-assert.equal(summary.skinIds, 3);
-assert.equal(summary.skinRefs, 4);
+assert.equal(summary.pendingRefs, 644);
+assert.equal(summary.faceCount, 655);
+assert.deepEqual(summary.faceFormats, { JPEG: 573, PNG: 82 });
+assert.equal(summary.skinCount, 6);
+assert.equal(summary.skinIds, 6);
+assert.equal(summary.skinRefs, 7);
 assert.deepEqual(unmatchedSkinKeys, []);
 const notes = {
   A: '主卡效果数组为空，仍需处理关键词和费用',
@@ -277,15 +278,15 @@ const rows = [
 ];
 const md = [
   '# P3 卡池与迁移目录', '',
-  '现有 Web 卡池有 **644 种基础卡，654 条卡牌引用**。原生 P2 固定预组包含 **13 种**，其余 **631 种** 未包含在该预组内，合计 641 条引用。', '',
+  `现有 Web 卡池有 **${summary.baseCount} 种基础卡，${summary.referenceCount} 条卡牌引用**。原生 P2 固定预组包含 **${summary.p2Playable} 种**，其余 **${summary.pendingBase} 种** 未包含在该预组内，合计 ${summary.pendingRefs} 条引用。`, '',
   '[筛选用 CSV](catalog.csv) 每条引用一行。[完整 JSON](catalog.json) 保留脚本位置、版本关系、效果元数据、图像摘要及皮肤匹配。', '',
   '## 统计口径', '',
   '| 口径 | 数量 | 用途 |', '|---|---:|---|',
   '| 基础 ID | 644 | 436 单位、133 故事、75 道具。143 种带神蚀标记 |',
-  '| 原版引用 | 652 | 5 种另有 PR 稀有度，3 种另有 OHR。库存按 ID 与稀有度区分 |',
+  `| 原版引用 | ${summary.versions.original} | 5 种另有 PR 稀有度，${summary.skinIds} 种另有 OHR。库存按 ID 与稀有度区分 |`,
   '| 调整版引用 | 2 | 第二王女「赛利亚」的 SR 和 OHR 调整版各自与同稀有度的原版共用库存和卡面 |',
-  '| 可见引用 | 654 | 逐条用 49 张不同的非神蚀基础卡补足，均通过 Web 构筑校验。含 150 条神蚀引用 |',
-  '| 基础卡包额外掉落 | 3 | 每包独立判定一次，0.1% 概率获得 OHR，优先补齐未满 4 张的款式 |',
+  `| 可见引用 | ${summary.visibleCount} | 逐条用 49 张不同的非神蚀基础卡补足，均通过 Web 构筑校验。含 ${summary.referenceGodMark} 条神蚀引用 |`,
+  `| 基础卡包额外掉落 | ${summary.pools.bonus} | 每包独立判定一次，0.1% 概率获得 OHR，优先补齐未满 4 张的款式 |`,
   '| 普通卡包 | 597 | C/U、R、SR、UR/SER 接入对应的抽取池 |',
   '| 奖品卡包 | 52 | PR 池。调整版不单独抽取、制作或分解 |', '',
   '双稀有度 ID 为 ' + summary.multiRarityIds.join('、') + '。每组最多 4 张，跨稀有度合计，调整前后不可混用。构筑校验只验证规则。库存记录表示可独立持有的条目，不读取账号收藏，也不推算抽中概率。', '',
@@ -302,7 +303,7 @@ const md = [
     c.feijingMark ? '菲晶' : c.type === 'STORY' ? '己方单位参战时中止战斗' : '普通单位'].join(' | ') + ' |'),
   '', '只计入 [原生预组](../../native/src/starter.hpp) 的实际引用。P1 独立练习及已编目的其他卡牌未计入可实战范围。', '',
   '## 资源与复核', '',
-  '652 张不同卡面均在原图归档内，核对文件头后有 573 张 JPEG 和 79 张 PNG。调整版沿用同稀有度的原图。首批 3 张无框插画仅用于指定的 OHR 卡牌，共 4 条引用。', '',
+  `${summary.faceCount} 张不同卡面均在原图归档内，核对文件头后有 ${summary.faceFormats.JPEG} 张 JPEG 和 ${summary.faceFormats.PNG} 张 PNG。调整版沿用同稀有度的原图。${summary.skinCount} 张无框插画仅用于指定的 OHR 卡牌，共 ${summary.skinRefs} 条引用。`, '',
   '在仓库根目录保留原始 pics.tar.gz，运行 `node --import tsx script/p3-catalog.mts` 生成目录，追加 `--check` 逐字比对现有文件。脚本只写本目录下的三个 catalog 文件。', '',
   '数据来自 [服务端加载器](../../server/card_loader.ts)、[库存目录](../../server/card_inventory.ts)、[商店与图鉴](../../server/index.ts)、[版本关系](../../src/lib/cardAdjustments.ts)、[皮肤](../../src/data/cardSkins.ts) 及 [卡图路径](../../src/lib/utils.ts)。效果函数只列回调名，JSON 不能替代可执行脚本。', '',
 ].join('\n');

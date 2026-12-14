@@ -53,6 +53,7 @@ signal request(page: String)
 var on_back: Callable
 var watching := false
 var share_code := ""
+var page_kind := ""
 var faces: Dictionary
 var write_clipboard: Callable = _write_share
 
@@ -66,6 +67,10 @@ func dismiss() -> void:
 	hide()
 	UI.clear(self)
 	on_back = Callable()
+	page_kind = ""
+
+func is_persistent_overlay() -> bool:
+	return visible and page_kind in ["menu", "confirm", "exit_practice", "rules", "history", "catalog", "inspect", "pile", "instructions"]
 
 func back() -> void:
 	if on_back.is_valid():
@@ -73,8 +78,9 @@ func back() -> void:
 	else:
 		dismiss()
 
-func _open(box: Rect2, title: String, previous := Callable()) -> void:
+func _open(box: Rect2, title: String, previous := Callable(), kind := "") -> void:
 	dismiss()
+	page_kind = kind
 	if get_viewport().gui_get_focus_owner():
 		get_viewport().gui_release_focus()
 	on_back = previous
@@ -86,7 +92,7 @@ func _open(box: Rect2, title: String, previous := Callable()) -> void:
 		UI.button(self, "返回" if previous.is_valid() else "关闭", Rect2(box.end.x-162,box.position.y+28,124,60), back)
 
 func menu(reduced: bool, muted: Variant=null) -> void:
-	_open(Rect2(487,106,626,688), "对局菜单")
+	_open(Rect2(487,106,626,688), "对局菜单", Callable(), "menu")
 	var animation := "开启动态效果" if reduced else "减少动态效果"
 	var labels := ["继续对局", "本局牌表", animation, "退出练习", "认输"]
 	var handlers := [dismiss, request.emit.bind("catalog"), request.emit.bind("motion"), _exit_practice, request.emit.bind("surrender")]
@@ -99,13 +105,13 @@ func menu(reduced: bool, muted: Variant=null) -> void:
 		UI.button(self, labels[i], Rect2(540,226+gap*i,520,gap-16), handlers[i], tint, 26)
 
 func _exit_practice() -> void:
-	_open(Rect2(470,280,660,340), "退出练习？", request.emit.bind("menu"))
+	_open(Rect2(470,280,660,340), "退出练习？", request.emit.bind("menu"), "exit_practice")
 	UI.text(self,"退出后本局将结束，无法继续。",Rect2(511,403,578,59),26,UI.PALE,false,true)
 	UI.button(self,"继续对局",Rect2(518,500,267,75),dismiss,UI.GREEN,25)
 	UI.button(self,"退出练习",Rect2(815,500,267,75),request.emit.bind("home"),UI.RED,25)
 
 func online_menu(room: Dictionary, user: String, reduced := false, muted: Variant=null) -> void:
-	_open(Rect2(398,122,804,646),"联机对局    /    " + str(room.room))
+	_open(Rect2(398,122,804,646),"联机对局    /    " + str(room.room), Callable(), "menu")
 	var observer := int(room.seat)==2
 	var role := "观战" if observer else ("A 席" if int(room.seat)==0 else "B 席")
 	var host := "服务器裁决" if room.mode=="match" or not room.get("host") else "托管玩家   " + str(room.host)
@@ -121,17 +127,17 @@ func online_menu(room: Dictionary, user: String, reduced := false, muted: Varian
 	UI.text(self,tip,Rect2(441,650,718,70),22,UI.PALE,false,true)
 
 func confirm() -> void:
-	_open(Rect2(470,280,660,340), "确认认输", request.emit.bind("menu"))
+	_open(Rect2(470,280,660,340), "确认认输", request.emit.bind("menu"), "confirm")
 	UI.text(self, "本局将立即结束，无法继续。", Rect2(511,403,578,59), 26, UI.PALE, false, true)
 	UI.button(self, "继续对局", Rect2(518,500,267,75), dismiss, UI.GREEN, 25)
 	UI.button(self, "确认认输", Rect2(815,500,267,75), request.emit.bind("concede"), UI.RED, 25)
 
 func problem(description: String) -> void:
-	_open(Rect2(470,280,660,340), "提示")
+	_open(Rect2(470,280,660,340), "提示", Callable(), "problem")
 	UI.text(self, description, Rect2(513,385,574,161), 24, UI.PALE, false, true)
 
 func outcome(state: Dictionary) -> void:
-	_open(Rect2(409,151,782,598), "", request.emit.bind("home"))
+	_open(Rect2(409,151,782,598), "", request.emit.bind("home"), "outcome")
 	var won := int(state.winner) == 0
 	var winner := "我方" if won else "对方"
 	var loser := "对方" if won else "我方"
@@ -186,22 +192,22 @@ func _scroll(copy: RichTextLabel, direction: int) -> void:
 	bar.value += direction * maxf(1.0, bar.page - 48.0)
 
 func rules() -> void:
-	_open(Rect2(209,60,1182,780), "玩法说明")
+	_open(Rect2(209,60,1182,780), "玩法说明", Callable(), "rules")
 	_copy(RULES, Rect2(259,185,1082,601), 25, true)
 
 func instructions(words: String) -> void:
-	_open(Rect2(209,60,1182,780), "操作提示")
+	_open(Rect2(209,60,1182,780), "操作提示", Callable(), "instructions")
 	_copy(words,Rect2(259,185,1082,601),25,true)
 
 func history(events: Array, previous := Callable()) -> void:
-	_open(Rect2(209,60,1182,780), "行动记录    /    最近 %d 条" % events.size(), previous)
+	_open(Rect2(209,60,1182,780), "行动记录    /    最近 %d 条" % events.size(), previous, "history")
 	var lines := PackedStringArray()
 	for i in range(events.size()-1,-1,-1):
 		lines.append("%03d     %s" % [i+1,events[i]])
 	_copy("\n".join(lines), Rect2(259,185,1082,601), 25, true)
 
 func notices() -> void:
-	_open(Rect2(124,60,1352,780), "第三方许可")
+	_open(Rect2(124,60,1352,780), "第三方许可", Callable(), "notices")
 	var copy := TextEdit.new()
 	copy.editable = false
 	copy.wrap_mode = TextEdit.LINE_WRAPPING_BOUNDARY
@@ -210,7 +216,7 @@ func notices() -> void:
 	UI.place(self, copy, Rect2(167,185,1266,601))
 
 func pile(title: String, cards: Array, page := 0) -> void:
-	_open(Rect2(165,121,1270,658), "%s    /    %d 张" % [title, cards.size()])
+	_open(Rect2(165,121,1270,658), "%s    /    %d 张" % [title, cards.size()], Callable(), "pile")
 	if cards.is_empty():
 		UI.text(self, "此区域暂无卡牌", UI.SCREEN, 30, UI.PALE, false, true)
 		return
@@ -235,7 +241,7 @@ func catalog(title: String, cards: Array, previous := Callable(), index := 0) ->
 		total += int(card.copies)
 		if card.type == "UNIT":
 			units += int(card.copies)
-	_open(Rect2(60,27,1480,846), title + "    /    预组一览", previous)
+	_open(Rect2(60,27,1480,846), title + "    /    预组一览", previous, "catalog")
 	var detail := "%d 种     ·     单位 %d     ·     故事 %d     ·     共 %d 张" % [cards.size(), units, total-units, total]
 	UI.text(self, detail, Rect2(693,54,650,62), 23, UI.PALE, false, true)
 	var start := index * CATALOG_PAGE
@@ -304,7 +310,7 @@ func inspect(card: Dictionary, previous := Callable()) -> void:
 			heading += "    /    仅自己可见"
 		if card.zone == "exile" and card.get("exiled_by", 0):
 			heading += "    /    放逐来源 #%d" % int(card.exiled_by)
-	_open(Rect2(202,38,1196,824), heading, previous)
+	_open(Rect2(202,38,1196,824), heading, previous, "inspect")
 	var face := UI.face(card)
 	if face:
 		UI.picture(self, face, Rect2(242,149,479,674))
@@ -321,6 +327,12 @@ func inspect(card: Dictionary, previous := Callable()) -> void:
 		info += "  /  菲晶"
 	if card.get("rush", false):
 		info += "  /  速攻"
+	if card.get("annihilation", false):
+		info += "  /  歼灭"
+	if card.get("shenyi", false):
+		info += "  /  神依"
+	if card.get("heroic", false):
+		info += "  /  英勇"
 	UI.text(self, info, Rect2(780,242,550,52), 23, UI.GREEN)
 	var cursor := 297
 	if card.type == "UNIT":

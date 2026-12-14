@@ -5049,7 +5049,8 @@ io.on('connection', (socket) => {
                 if (!socket.connected || !socket.rooms.has(gameId)) return;
                 // Check receipt time as well as handling under the game lock.
                 // An early command must not become valid by waiting in the queue.
-                if (gameState.gameStatus === 2 || (action !== 'CHAT_MESSAGE' && cinemaLocked(gameState, receivedAt))) {
+                const isClientSurrender = action === 'CLIENT_COMMAND' && Array.isArray(payload?.ids) && payload.ids.length === 1 && payload.ids[0] === 9999;
+                if (gameState.gameStatus === 2 || (action !== 'CHAT_MESSAGE' && action !== 'SURRENDER' && !isClientSurrender && cinemaLocked(gameState, receivedAt))) {
                     if (socket.data.clientBattle) {
                         emitClientView(socket, gameId, gameState, myUid);
                     } else {

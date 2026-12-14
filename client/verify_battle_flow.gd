@@ -86,7 +86,9 @@ func _run() -> void:
 	board.faces=full.cards
 	# Check native printing identity, including the alternate balance rules.
 	# A deterministic practice hand makes the assertion independent of shuffling.
-	for ref in ["101100096:OHR","102050090:OHR","102050090:OHR:adjusted","105110115:OHR","102050090:SR:adjusted"]:
+	var printings := UI.OHR_ART.map(func(base): return base+":OHR")
+	printings.append_array(["102050090:OHR:adjusted","102050090:SR:adjusted"])
+	for ref in printings:
 		var deck := full._practice_deck(full.cards[ref])
 		for i in range(1,deck.size()):
 			if str(deck[i]).left(9)==str(ref).left(9):
@@ -101,7 +103,7 @@ func _run() -> void:
 			printerr("FAIL: portrait identity ",ref," ",card.uniqueId)
 			quit(1)
 			return
-	print("NATIVE PORTRAITS 5 passed")
+	print("NATIVE PORTRAITS ",printings.size()," passed")
 	var view:=full._request({"op":"start","seed":43431,"deck":full.starter,"auto":true})
 	var previous: Dictionary
 	for _n in 140:

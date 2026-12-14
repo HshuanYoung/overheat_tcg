@@ -9,7 +9,8 @@ var sandbox := preload("res://site_sandbox.gd").new()
 var board := preload("res://duel_board.gd").new()
 var panels := preload("res://duel_panels.gd").new()
 var full := preload("res://full_lobby.gd").new()
-var library := preload("res://cloud_library.gd").new()
+var library := preload("res://site_library.gd").new()
+var custom := preload("res://site_custom.gd").new()
 @onready var hud: CanvasLayer = $HUD
 var state := {}
 var game_id := ""
@@ -21,13 +22,15 @@ var popup: Control
 var pending_since := 0
 var _resync := false
 var _from_sandbox := false
+var _pending_concede := false
+var _refresh_generation := 0
 
 func _ready() -> void:
 	UI.fonts()
 	add_child(net)
 	add_child(play)
 	add_child(market)
-	for child in [front,full,board,library,sandbox,panels]:
+	for child in [front,full,board,library,custom,sandbox,panels]:
 		hud.add_child(child)
 		child.hide()
 	status = UI.layer(hud)
@@ -38,18 +41,19 @@ func _ready() -> void:
 	market.setup(net,front,full.cards)
 	sandbox.setup(net,full.cards)
 	library.setup(net,full)
+	custom.setup(net,front)
 	net.connection.connect(_connection)
 	net.event.connect(_event)
 	net.expired.connect(_logout)
 	front.action.connect(_action)
 	play.start_game.connect(_join)
 	play.practice.connect(_local)
-	play.choose_deck.connect(func(): library.open(""))
-	play.sandbox.connect(_sandbox)
 	market.inspect.connect(panels.inspect)
 	library.inspect.connect(panels.inspect)
-	library.selected.connect(_selected)
-	sandbox.leave.connect(func(): sandbox.hide(); play.open("practice"))
+	library.tab_requested.connect(_action)
+	library.decks_changed.connect(play.reload_changed_decks)
+	library.closed.connect(_collection_closed)
+	sandbox.leave.connect(_return_to_lobby)
 	sandbox.inspect.connect(panels.inspect)
 	sandbox.start_game.connect(_join)
 	board.command.connect(_submit)
@@ -65,6 +69,9 @@ func _ready() -> void:
 	front.check_registration.call_deferred()
 
 func _logout(message: String) -> void:
+	_refresh_generation+=1
+	UI.use_back("default")
+	custom.close()
 	game_id=""
 	state={}
 	board.hide()
@@ -85,57 +92,78 @@ func _logout(message: String) -> void:
 	thinking=false
 	played_id=0
 	_from_sandbox=false
+	_pending_concede=false
 	front.login(false,message)
 
 func _connection(ready: bool) -> void:
 	UI.clear(status)
 	if not ready:
 		if net.authenticated:
-			var label := "网络已断开  ·  本局可继续" if board.visible and not game_id else "正在重连备用站…"
+			var label := "网络已断开  ·  本局可继续" if board.visible and not game_id else "正在重新连接…"
 			UI.panel(status,Rect2(540,3,520,50),Color("401812f7"),UI.RED)
 			UI.text(status,label,Rect2(546,3,508,50),21,UI.RED,true,true)
 		return
 	if game_id:
 		_sync()
 		return
-	if board.visible or library.visible or sandbox.visible:
+	if board.visible or library.visible or custom.visible or sandbox.visible:
 		return
 	if not full.prepare(""):
 		net.reset("卡库版本不完整，请更新客户端。")
 		return
 	net.codec=full.engine
-	if not front.profile and not front.active:
+	var initial := not front.profile and not front.active
+	if initial:
+		var epoch := net.epoch
 		var version := await net.api("/api/version")
-		if not net.authenticated:
+		if not net.authenticated or epoch!=net.epoch:
 			return
-		if version.get("clientProtocol")!="godot-v1" or int(version.get("catalogSize",0))!=full.cards.size():
+		if version.get("clientProtocol")!="godot-v1" or not full.select_site_catalog(int(version.get("catalogSize",0))):
 			net.reset("站点与客户端版本不匹配，请更新后重试。")
 			return
+		sandbox.codec.load_catalog(full.cards)
+		library.metadata_loaded=false
+		# The first visit to the shop and collection must already have the
+		# authenticated profile, even if the player opens them immediately.
+		var profile := await net.api("/api/user/profile")
+		if not net.authenticated or epoch!=net.epoch:
+			return
+		if profile.has("error"):
+			net.reset(str(profile.error))
+			return
+		front.profile=profile
+		UI.use_back(str(front.profile.get("favoriteBackId","default")))
 	board.faces=full.cards
 	panels.faces=full.cards
 	if not front.active:
 		front.lobby()
-		_refresh()
+		_refresh(not initial)
 	play.load_deck()
 
-func _refresh() -> void:
-	var profile := await net.api("/api/user/profile")
-	if not net.authenticated:
+func _refresh(reload_profile := true) -> void:
+	_refresh_generation+=1
+	var generation := _refresh_generation
+	if reload_profile:
+		var profile := await net.api("/api/user/profile")
+		if not net.authenticated or generation!=_refresh_generation:
+			return
+		if not profile.has("error"):
+			front.profile=profile
+			UI.use_back(str(front.profile.get("favoriteBackId","default")))
+	if front.active or not front.visible:
 		return
-	if not profile.has("error"):
-		front.profile=profile
 	var current := await net.api("/api/games/current")
-	if not net.authenticated:
+	if not net.authenticated or generation!=_refresh_generation:
 		return
-	front.resume_id=str(current.gameId) if current.get("gameId") else ""
-	if front.visible and not front.active:
-		front.lobby()
+	if not current.has("error"):
+		front.resume_id=str(current.gameId) if current.get("gameId") else ""
+	front.update_home()
 
 func _action(key: String) -> void:
 	if key=="back":
 		_back()
 		return
-	if not net.authenticated or market.busy or play.busy:
+	if not net.authenticated or market.busy or play.busy or custom.busy:
 		return
 	if play.room or play.queued:
 		front.notice.text="请先离开好友房间或取消匹配。"
@@ -144,20 +172,55 @@ func _action(key: String) -> void:
 		net.reset()
 		return
 	if not net.online and key!="practice":
-		front.notice.text="正在重新连接备用站。"
+		if not front.visible:
+			_collection_closed()
+		front.notice.text="正在重新连接。"
 		return
+	# Ignore responses started before navigating away (e.g. stale coins after a purchase).
+	_refresh_generation+=1
+	if custom.visible:
+		custom.close()
 	match key:
-		"battle","practice": play.open(key)
-		"library": library.open("",true)
+		"battle","friend","practice":
+			play.open(key)
+		"sandbox": _sandbox()
+		"library","inventory":
+			library.open("",key=="inventory")
+			if library.visible:
+				front.hide()
+			else:
+				_collection_closed()
+		"backs","ray":
+			front.hide()
+			custom.open(key)
 		"store": market.store()
 		"square": market.square()
 		"resume": _join(front.resume_id)
 
-func _selected(_code: String, _title: String) -> void:
-	play.load_deck(library.selected_id)
+func _return_to_lobby() -> void:
+	if not net.authenticated:
+		return
+	front.lobby()
+	if net.online:
+		_refresh()
+
+func _collection_closed() -> void:
+	if not net.authenticated:
+		return
+	if custom.visible:
+		custom.close()
+	if front.active in ["battle","practice"]:
+		play.open(front.active)
+		if net.online:
+			_refresh()
+	else:
+		_return_to_lobby()
+	if net.online:
+		play.load_deck()
 
 func _sandbox() -> void:
 	if net.authenticated and net.online:
+		front.hide()
 		sandbox.open()
 
 func _event(key: String, data: Variant) -> void:
@@ -173,12 +236,15 @@ func _event(key: String, data: Variant) -> void:
 						player.timeRemaining=left
 				board.update_timers(state)
 		"friendInvite:received":
-			if play.invite and not library.visible and not sandbox.visible:
+			if play.invite and not library.visible and not custom.visible and not sandbox.visible and not market.busy and not market.packs:
 				_invitation(data)
 			else:
 				play.answer(false)
 		"gameError","error":
 			thinking=false
+			if _pending_concede and board.cinema.active:
+				return
+			_pending_concede=false
 			if game_id and not state:
 				_home()
 			panels.problem(str(data.get("message","操作失败")) if data is Dictionary else str(data))
@@ -202,12 +268,15 @@ func _join(id: String) -> void:
 	if not id or not net.online or game_id==id:
 		return
 	game_id=id
+	_refresh_generation+=1
 	state={}
+	_pending_concede=false
 	_from_sandbox=sandbox.visible
 	sandbox.hide()
 	panels.dismiss()
 	if library.visible:
 		library.close(true)
+	custom.close()
 	popup.hide()
 	front.hide()
 	UI.clear(status)
@@ -226,6 +295,7 @@ func _local(request: Dictionary) -> void:
 	if not net.authenticated or game_id or thinking:
 		return
 	state={}
+	_pending_concede=false
 	_from_sandbox=false
 	full.start(request)
 
@@ -250,14 +320,20 @@ func _present(view: Dictionary) -> void:
 		panels.share_code=""
 	else:
 		board.deck_title="简单人机"
-		panels.share_code=full.engine.encode_code(PackedStringArray(full.current.deck))
+		panels.share_code=full.encode_code(PackedStringArray(full.current.deck))
 	state=view
+	if view.get("done",false):
+		_pending_concede=false
 	front.hide()
 	board.show()
-	panels.dismiss()
+	if previous.is_empty() or view.get("done",false) or not panels.is_persistent_overlay():
+		panels.dismiss()
 	board.present(view,previous,quiet,played_id,restored)
 	if view.step not in ["query","payment"]:
 		played_id=0
+	if _pending_concede and not game_id and not view.get("done",false):
+		_send_concede()
+		return
 	if not board.cinema.active:
 		_cinema_done()
 
@@ -265,7 +341,10 @@ func _cinema_done() -> void:
 	if not state or not board.visible:
 		return
 	if state.done:
+		_pending_concede=false
 		panels.outcome(state)
+	elif _pending_concede:
+		_send_concede()
 	elif state.get("error"):
 		panels.problem(str(state.error))
 
@@ -298,8 +377,28 @@ func _process(_dt: float) -> void:
 		# Re-read authority on timeout. Never replay an unacknowledged command.
 		_sync()
 
+func _send_concede() -> void:
+	if not net.authenticated or not state or state.get("done",false):
+		_pending_concede=false
+		return
+	if game_id:
+		_pending_concede=true
+		if not net.online:
+			return
+		net.send("gameAction",{"gameId":game_id,"action":"CLIENT_COMMAND","payload":{"revision":int(state.revision),"ids":[9999]}})
+		return
+	if board.cinema.active:
+		board.cinema.skip()
+	if thinking:
+		_pending_concede=true
+		return
+	_pending_concede=false
+	_submit([9999])
+
 func _page(key: String) -> void:
-	if not state or board.cinema.active:
+	if not state:
+		return
+	if board.cinema.active and key not in ["menu","surrender","concede","leave","home","rules","history","catalog","prompt"]:
 		return
 	board.stop_motion()
 	match key:
@@ -329,7 +428,7 @@ func _page(key: String) -> void:
 		"surrender": panels.confirm()
 		"concede":
 			panels.dismiss()
-			_submit([9999])
+			_send_concede()
 		"home","leave": _home()
 		"again":
 			if not game_id:
@@ -343,31 +442,33 @@ func _home() -> void:
 	game_id=""
 	thinking=false
 	_resync=false
+	_pending_concede=false
 	played_id=0
 	state={}
 	board.hide()
 	panels.dismiss()
 	UI.clear(status)
-	front.lobby()
 	if _from_sandbox:
 		_from_sandbox=false
-		play.open("practice")
 		sandbox.open()
-	elif net.online:
-		_refresh()
+	else:
+		_return_to_lobby()
 
 func _back() -> void:
-	if board.visible and board.cinema.active:
-		return
 	if popup.visible:
 		_answer(false)
 	elif panels.visible:
 		panels.back()
+	elif board.visible and board.cinema.active:
+		return
 	elif not net.authenticated:
 		if front.registering and not front.busy:
 			front.login()
 	elif library.visible:
 		library.close()
+	elif custom.visible:
+		if not custom.busy:
+			_collection_closed()
 	elif sandbox.visible:
 		sandbox.back()
 	elif board.visible:
@@ -375,9 +476,11 @@ func _back() -> void:
 			_page("menu")
 	elif game_id:
 		_home()
-	elif not market.back() and not play.back():
-		front.lobby()
-		_refresh()
+	elif not market.back() and not play.back() and not front.back():
+		if front.active:
+			if front.active in ["store","square"] and net.online:
+				play.load_deck()
+			_return_to_lobby()
 
 func _input(event: InputEvent) -> void:
 	if event is InputEventScreenTouch or event is InputEventScreenDrag:

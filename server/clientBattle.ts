@@ -132,13 +132,14 @@ export class ClientBattle {
   }
 
   command(state: GameState, uid: string, input: ClientInput): ClientReply {
-    if (cinemaLocked(state)) throw Error('对局演出尚未结束');
-    if (!this.signature || input?.revision !== this.revision) throw Error(stale);
+    const isSurrender = Array.isArray(input?.ids) && input.ids.length === 1 && input.ids[0] === 9999;
+    if (!isSurrender && cinemaLocked(state)) throw Error('对局演出尚未结束');
+    if (!isSurrender && (!this.signature || input?.revision !== this.revision)) throw Error(stale);
     const turn = this.project(state, uid);
-    if (!turn || turn.view.done || turn.view.revision !== input.revision) throw Error(stale);
+    if (!turn || turn.view.done || (!isSurrender && turn.view.revision !== input.revision)) throw Error(stale);
     const { m, session, other } = turn;
     const ids = input.ids;
-    if (!Array.isArray(ids) || ids.length > Math.max(1, m?.options.length || 0) ||
+    if (!Array.isArray(ids) || (!isSurrender && ids.length > Math.max(1, m?.options.length || 0)) ||
         !ids.every(Number.isSafeInteger)) throw Error('选择无效');
     const first = ids[0];
     const submit = (action: string, payload: any = {}): ClientReply => {
@@ -147,7 +148,7 @@ export class ClientBattle {
       return { action, payload };
     };
     const local = (): ClientReply => ({ view: this.view(state, uid)! });
-    if (ids.length === 1 && first === 9999) return submit('SURRENDER');
+    if (isSurrender) return submit('SURRENDER');
     if (ids.length === 1 && first >= 1013 && first <= 1015) {
       return submit('SET_CONFRONTATION_STRATEGY', { strategy: ['ON', 'AUTO', 'OFF'][first - 1013] });
     }

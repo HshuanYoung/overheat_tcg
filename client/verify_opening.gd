@@ -51,6 +51,8 @@ func _inspected(card: Dictionary) -> void:
 
 func _run() -> void:
 	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--back="):
+			UI.use_back(arg.trim_prefix("--back="))
 		if arg.begins_with("--capture="):
 			shots = arg.trim_prefix("--capture=")
 			DirAccess.make_dir_recursive_absolute(shots)

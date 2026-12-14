@@ -13,6 +13,7 @@ const Slots := preload("res://duel_slots.gd")
 const Lane := preload("res://duel_lane.gd")
 const Cinema := preload("res://duel_cinema.gd")
 const Status := preload("res://duel_status.gd")
+const Icons := preload("res://duel_icons.gd")
 const PAGE := 12
 const STACK_PAGE := 12
 const ZONES := {"hand": "手牌", "unit": "单位区", "erosion": "正面侵蚀", "grave": "墓地", "exile": "放逐区", "stack": "对抗中",
@@ -286,27 +287,32 @@ func _seat_name(owner: int) -> String:
 		return "A 席" if owner == 0 else "B 席"
 	return "我方" if owner == 0 else ("对方" if state.has("remote") else "电脑")
 
+func _draw_glyph(node: Control, kind: String, radius: float, color: Color, secondary := Color.TRANSPARENT) -> void:
+	Icons.draw_icon(node, kind, node.size * 0.5, radius, color, secondary)
+
 func _header() -> void:
 	UI.panel(self,Rect2(-1,378,1602,79),Color("090c15fb"),Color("755339"),0)
-	UI.button(self,"菜单",Rect2(28,390,104,54),page_requested.emit.bind("menu"),Color.TRANSPARENT,21)
+	Icons.icon_button(self,"menu",Rect2(24,391,56,52),page_requested.emit.bind("menu"),"菜单",Color.TRANSPARENT,12.0)
 	if state.players[0].has("timeRemaining"):
 		for i in 2:
-			UI.text(self,_seat_name(i),Rect2(136+i*89,382,88,25),16,UI.GREEN if i == 0 else UI.RED,true,true)
-			timer_labels.append(UI.text(self,"",Rect2(136+i*89,403,88,44),22,UI.ICE,true,true))
+			var bar := UI.panel(self,Rect2(92+i*94,404,5,26),UI.GREEN if i == 0 else UI.RED,Color.TRANSPARENT,3)
+			bar.tooltip_text = _seat_name(i)
+			timer_labels.append(UI.text(self,"",Rect2(99+i*94,395,82,44),22,UI.ICE,true,true))
 	else:
-		UI.button(self,"行动记录",Rect2(145,390,142,54),page_requested.emit.bind("history"),Color.TRANSPARENT,19)
+		Icons.icon_button(self,"history",Rect2(92,391,56,52),page_requested.emit.bind("history"),"行动记录",Color.TRANSPARENT,12.0)
 	var mine := int(state.active) == 0
 	var tint := UI.GREEN if mine else UI.RED
-	var when := "第 %d 回合" % int(state.turn) if state.turn else "对局准备"
-	UI.text(self,when,Rect2(305,390,130,54),22,UI.GOLD,true,true)
-	var timing := str(state.get("timing",""))
-	if not timing:
-		timing = {"main":"自由行动","counter":"对抗时点","attack":"攻击宣言","defense":"防御宣言",
-			"payment":"支付费用","query":"指定目标","waiting":"等待对方"}.get(state.step,"")
-	var side := _seat_name(int(state.active))
-	UI.panel(self,Rect2(445,389,274,56),Color(tint,.1),Color(tint,.52),26)
-	UI.text(self,side+"  "+str(state.phase),Rect2(450,390,264,30),21,tint,true,true)
-	UI.text(self,timing,Rect2(450,418,264,25),16,UI.PALE,true,true)
+	var turn_box := UI.panel(self,Rect2(288,391,116,52),Color("101c2dcc"),Color("34515d"),14)
+	turn_box.tooltip_text = "第 %d 回合" % int(state.turn) if state.turn else "对局准备"
+	var turn_icon := Control.new()
+	turn_icon.mouse_filter = MOUSE_FILTER_IGNORE
+	UI.place(turn_box,turn_icon,Rect2(10,12,28,28))
+	turn_icon.draw.connect(_draw_glyph.bind(turn_icon,"turn",9.5,UI.GOLD))
+	UI.text(turn_box,str(int(state.turn)) if state.turn else "准备",Rect2(40,0,66,52),21,UI.GOLD,true,true)
+	var pill := UI.panel(self,Rect2(416,391,254,52),Color(tint,.12),Color(tint,.56),26)
+	pill.tooltip_text = _seat_name(int(state.active)) + "  " + str(state.phase)
+	UI.panel(pill,Rect2(16,19,14,14),tint,Color.TRANSPARENT,7)
+	UI.text(pill,str(state.phase),Rect2(34,0,206,52),21,tint,true,true)
 	strategy_controls = UI.layer(self)
 	if state.has("strategy") and not state.get("watching"):
 		for i in 3:
@@ -319,8 +325,10 @@ func _header() -> void:
 	elif state.get("watching"):
 		UI.text(self,"观战中",Rect2(1110,390,200,54),22,UI.GOLD,true,true)
 	else:
-		UI.button(strategy_controls, "代打一步", Rect2(1182,390,128,54), page_requested.emit.bind("auto"), Color.TRANSPARENT,19).disabled = state.step == "waiting"
-	UI.button(self,"记录" if timer_labels else "规则",Rect2(1462,390,112,54),page_requested.emit.bind("history" if timer_labels else "rules"),Color.TRANSPARENT,20)
+		var auto_btn := Icons.icon_button(strategy_controls,"auto",Rect2(1240,391,56,52),page_requested.emit.bind("auto"),"代打一步",Color.TRANSPARENT,12.5)
+		auto_btn.disabled = state.step == "waiting"
+	Icons.icon_button(self,"history" if timer_labels else "rules",Rect2(1516,391,56,52),
+		page_requested.emit.bind("history" if timer_labels else "rules"),"行动记录" if timer_labels else "玩法说明",Color.TRANSPARENT,12.5)
 
 func _side(owner: int) -> void:
 	var p: Dictionary = state.players[owner]
@@ -328,10 +336,23 @@ func _side(owner: int) -> void:
 	var accent := UI.GREEN if mine else UI.RED
 	var nickname := str(p.get("displayName",p.get("name","")))
 	var label := nickname if nickname else _seat_name(owner)
-	var tag := "女神化   " if p.goddess else ""
 	var badge := Rect2(22 if mine else 1323,787 if mine else 4,255,36)
 	UI.text(self,label,badge,23,accent,true,true)
-	UI.text(self,tag+"手牌  %d"%int(p.hand_count),Rect2(badge.position+Vector2(0,35),Vector2(255,34)),18,UI.PALE,true,true)
+	var hand_row := Control.new()
+	hand_row.mouse_filter = MOUSE_FILTER_IGNORE
+	UI.place(self,hand_row,Rect2(badge.position+Vector2(0,35),Vector2(255,34)))
+	var hand_icon := Control.new()
+	hand_icon.mouse_filter = MOUSE_FILTER_IGNORE
+	var hand_x := 82.0 if p.goddess else 98.0
+	UI.place(hand_row,hand_icon,Rect2(hand_x,3,28,28))
+	hand_icon.draw.connect(_draw_glyph.bind(hand_icon,"hand",9.5,UI.PALE))
+	UI.text(hand_row,str(int(p.hand_count)),Rect2(hand_x+28,0,40,34),19,UI.ICE,true,true)
+	if p.goddess:
+		var goddess_icon := Control.new()
+		goddess_icon.mouse_filter = MOUSE_FILTER_PASS
+		goddess_icon.tooltip_text = "女神化：受到的战斗伤害翻倍"
+		UI.place(hand_row,goddess_icon,Rect2(hand_x+72,3,28,28))
+		goddess_icon.draw.connect(_draw_glyph.bind(goddess_icon,"goddess",10.5,UI.GOLD))
 	for index in 3:
 		var zone: String = ["deck","grave","exile"][index]
 		var stack := Pile.new()
@@ -397,7 +418,14 @@ func _slot(center: Vector2, area: Vector2, caption: String, strong: bool) -> voi
 func _aux_zone(cards: Array, center: Vector2, caption: String, share_chain := false, reserve_status := false) -> void:
 	if not cards:
 		if caption == "道具":
-			_slot(center,Vector2(94,130),caption,true)
+			var area := Vector2(94,130)
+			var box := Rect2(center-area*.5,area)
+			var slot := UI.panel(self,box,Color("ffffff07"),Color("c7d9f14d"),9)
+			slot.tooltip_text = "道具区"
+			var emblem := Control.new()
+			emblem.mouse_filter = MOUSE_FILTER_IGNORE
+			UI.place(slot,emblem,Rect2(Vector2.ZERO,area))
+			emblem.draw.connect(_draw_glyph.bind(emblem,"item",21.0,Color("b6cbd46e"),Color("79efd67a")))
 		return
 	if share_chain and state.get("chain",[]):
 		center = Vector2(210,289)
@@ -476,8 +504,8 @@ func _show_page(index: int) -> void:
 	var count := mini(row_cards.size() - first, PAGE)
 	var pages := ceili(row_cards.size() / float(PAGE))
 	if pages > 1:
-		UI.button(row,"上页",Rect2(41,845,92,48),_show_page.bind(page-1),Color.TRANSPARENT,18).disabled = page == 0
-		UI.button(row,"下页",Rect2(143,845,92,48),_show_page.bind(page+1),Color.TRANSPARENT,18).disabled = page+1 == pages
+		Icons.icon_button(row,"prev",Rect2(41,845,64,48),_show_page.bind(page-1),"上一页",Color.TRANSPARENT,10.5).disabled = page == 0
+		Icons.icon_button(row,"next",Rect2(151,845,64,48),_show_page.bind(page+1),"下一页",Color.TRANSPARENT,10.5).disabled = page+1 == pages
 	var middle := (count-1)*.5
 	var gap := minf(111.0,953.0/maxi(1,count-1))
 	for n in count:
@@ -543,23 +571,22 @@ func _open_drawer(stack: Pile, only_active: bool, index: int) -> void:
 	cards.reverse()
 	if only_active:
 		cards = cards.filter(func(c):return _can_activate(c))
-	var heading := "%s%s   %d 张" % [_seat_name(stack.seat),ZONES[stack.zone],cards.size()]
+	var heading := "%s%s   %d" % [_seat_name(stack.seat),ZONES[stack.zone],cards.size()]
 	UI.text(drawer,heading,Rect2(205,94,592,54),30,UI.GOLD,true)
-	UI.button(drawer,"显示全部" if only_active else "仅看可发动",Rect2(988,93,230,56),_open_drawer.bind(stack,not only_active,0),UI.GREEN if only_active else Color.TRANSPARENT,21)
-	UI.button(drawer,"关闭",Rect2(1247,93,146,56),_close_drawer)
+	Icons.icon_button(drawer,"filter",Rect2(1224,93,64,56),_open_drawer.bind(stack,not only_active,0),
+		"显示全部" if only_active else "仅看可发动",UI.GREEN if only_active else Color.TRANSPARENT,12.5).set_meta("label","仅看可发动")
+	Icons.icon_button(drawer,"cancel",Rect2(1302,93,64,56),_close_drawer,"关闭",Color.TRANSPARENT,11.5)
 	var first := index*STACK_PAGE
 	for i in mini(STACK_PAGE,cards.size()-first):
 		var card: Dictionary = cards[first+i]
 		var pos := Vector2(216+(i%6)*200,179+floorf(i/6.0)*277)
-		var tile := _spawn(drawer,card,Rect2(pos,Vector2(166,230)))
-		if _can_activate(card):
-			UI.text(drawer,"可发动",Rect2(pos+Vector2(0,230),Vector2(166,34)),18,Piece.TARGET,true,true)
+		_spawn(drawer,card,Rect2(pos,Vector2(166,230)))
 	if cards.is_empty():
-		UI.text(drawer,"当前没有可发动的卡牌",Rect2(399,396,802,72),26,UI.PALE,false,true)
+		UI.text(drawer,"暂无可发动卡牌" if only_active else "暂无卡牌",Rect2(399,396,802,72),26,UI.PALE,false,true)
 	var pages := maxi(1,ceili(cards.size()/float(STACK_PAGE)))
-	UI.button(drawer,"上页",Rect2(487,751,153,58),_open_drawer.bind(stack,only_active,index-1)).disabled = index==0
+	Icons.icon_button(drawer,"prev",Rect2(575,751,68,58),_open_drawer.bind(stack,only_active,index-1),"上一页",Color.TRANSPARENT,11.0).disabled = index==0
 	UI.text(drawer,"%d / %d"%[index+1,pages],Rect2(655,751,290,58),22,UI.PALE,true,true)
-	UI.button(drawer,"下页",Rect2(960,751,153,58),_open_drawer.bind(stack,only_active,index+1)).disabled = index+1>=pages
+	Icons.icon_button(drawer,"next",Rect2(957,751,68,58),_open_drawer.bind(stack,only_active,index+1),"下一页",Color.TRANSPARENT,11.0).disabled = index+1>=pages
 	_mark_cards()
 
 func _can_activate(card: Dictionary) -> bool:

@@ -6,6 +6,7 @@ const Slots := preload("res://duel_slots.gd")
 const Field := preload("res://duel_lightfield.gdshader")
 const IVORY := Color("fffcdf")
 const STAGE := Vector2(800,411)
+const FENGHUA_FILM := "res://art/sfx/104010124.ogv"
 const RARITY := {
 	"C":[Color("afb4bf"),1],"U":[Color("d6e1eb"),2],"R":[Color("3da3ff"),3],
 	"SR":[Color("b579ff"),4],"UR":[Color("ffbf29"),5],"PR":[Color("ff7cb8"),5],
@@ -29,6 +30,8 @@ var progress := 0.0
 var size_full := Vector2.ZERO
 var at := Vector2.ZERO
 var stable := false
+var film := VideoStreamPlayer.new()
+var film_alpha := 0.0
 
 func _ready() -> void:
 	light.shader=Field
@@ -36,10 +39,45 @@ func _ready() -> void:
 	field.mouse_filter=Control.MOUSE_FILTER_IGNORE
 	field.show_behind_parent=true
 	UI.place(self,field,UI.SCREEN)
+	# Decode offscreen. Draw the texture between the card and its caption.
+	film.hide()
+	film.volume=0.0
+	film.mouse_filter=Control.MOUSE_FILTER_IGNORE
+	add_child(film)
 	texture_filter=CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	clear()
 
+func _notification(what: int) -> void:
+	if what in [NOTIFICATION_APPLICATION_PAUSED,NOTIFICATION_PAUSED]:
+		_stop_film()
+		queue_redraw()
+
+func _stop_film() -> void:
+	film_alpha=0.0
+	if film.stream:
+		film.stop()
+		film.stream=null
+
+func _sample_film() -> void:
+	if not film.stream:
+		return
+	# The queue remains authoritative. A resumed or late Theora clip cannot
+	# seek reliably, so let the ordinary card finish this play instead.
+	var t:=elapsed-300.0
+	if reduced or event.get("silent_before",-1.0)>=0 or t>=2400.0:
+		_stop_film()
+		return
+	if t<0:
+		return
+	if not film.is_playing() and t<100.0:
+		film.play()
+	if not film.is_playing() or absf(film.stream_position*1000.0-t)>180.0:
+		_stop_film()
+		return
+	film_alpha=smoothstep(0.,140.,t)*(1.-smoothstep(2200.,2400.,t))
+
 func clear() -> void:
+	_stop_film()
 	event={}
 	texture=null
 	hide()
@@ -47,6 +85,7 @@ func clear() -> void:
 	light.set_shader_parameter("portrait",null)
 
 func start(item: Dictionary) -> void:
+	_stop_film()
 	event=item
 	source=item.source
 	target=item.target
@@ -74,6 +113,12 @@ func start(item: Dictionary) -> void:
 	# Only the named play owns the spotlight. Even an older server's "first"
 	# flag must not start a second showcase as the card reaches its slot.
 	field.visible=item.kind=="play"
+	if field.visible and ohr and item.printing=="104010124:OHR" and not reduced \
+			and item.ms==3000 and item.get("holdMs",2400)==2400 \
+			and item.get("silent_before",-1.0)<0 and ResourceLoader.exists(FENGHUA_FILM):
+		film.stream=load(FENGHUA_FILM) as VideoStream
+		if film.stream and absf(film.get_stream_length()-2.4)>.1:
+			_stop_film()
 	size_full=fit_art(Vector2(1440,616))
 	show()
 
@@ -87,6 +132,7 @@ func sample(ms: float) -> void:
 	elapsed=ms
 	progress=clampf(ms/float(event.ms),0.0,1.0)
 	stable=event.kind=="play" and elapsed>=300 and elapsed<300+float(event.get("holdMs",event.ms-600))
+	_sample_film()
 	if field.visible:
 		var power := smoothstep(0,250,elapsed)*(1.-smoothstep(event.ms-265,event.ms,elapsed))*.87
 		light.set_shader_parameter("phase",progress)
@@ -227,8 +273,13 @@ func _play() -> void:
 	var extent: Vector2=source.size.lerp(size_full,incoming).lerp(target.size,outgoing)
 	var angle:=lerp_angle(source.angle,0,incoming)+lerp_angle(0,target.angle,outgoing)
 	var weight:=smoothstep(.2,.98,incoming)*(1.-smoothstep(.02,.91,outgoing))
-	_sparks(point,weight)
-	_face(point,extent,angle,1.,false,weight>.12)
+	var frame:=film.get_video_texture() if film_alpha>0.0 else null
+	if not frame or film_alpha<1.0:
+		_sparks(point,weight)
+		_face(point,extent,angle,1.,false,weight>.12)
+	if frame:
+		at=point
+		draw_texture_rect(frame,UI.SCREEN,false,Color(Color.WHITE,film_alpha))
 	_caption(Vector2(800,797),weight)
 
 func _flip() -> void:

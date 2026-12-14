@@ -216,7 +216,10 @@ test('reject foreign seats, invalid or stale choices, and protect hidden cards, 
   assert.equal(w.step, 'waiting');
   assert.throws(() => waiting.command(state, guest, { revision: w.revision, ids: [1007] }));
   assert.throws(() => waiting.command(state, host, { revision: w.revision, ids }));
-  assert.deepEqual(play(waiting, state, guest, [9999]), { action: 'SURRENDER', payload: {} });
+  assert.deepEqual(waiting.command(restored(state), guest, { revision: w.revision, ids: [9999] }), {
+    action: 'SURRENDER',
+    payload: {},
+  });
 });
 
 function withUnits() {
@@ -553,4 +556,28 @@ test('青衣断魂 from front erosion and non-top 苍穹的飞狮「奇美拉」
     assert(!resolved.players[0].front.some((card: any) => card.ref === ref));
     if (ref === '103000084') assert.equal(resolved.players[0].units.length, 1);
   }
+});
+
+test('surrender [9999] bypasses stale revision and cinema lock while invalid arrays still fail, and keywords project', () => {
+  const state = withUnits();
+  const unit = state.players[host].unitZone[0]!;
+  unit.isrush = unit.baseIsrush = true;
+  unit.isHeroic = unit.baseHeroic = true;
+  unit.isAnnihilation = unit.baseAnnihilation = true;
+  unit.isShenyi = unit.baseShenyi = true;
+  const client = new ClientBattle();
+  const v = client.view(state, host)!;
+  const projected = v.players[0].units[0];
+  assert.equal(projected.rush, true);
+  assert.equal(projected.heroic, true);
+  assert.equal(projected.annihilation, true);
+  assert.equal(projected.shenyi, true);
+
+  state.cinema = { seq: 5, until: Date.now() + 5000, events: [] } as any;
+  assert.throws(() => client.command(state, host, { revision: v.revision, ids: [1003] }));
+  assert.deepEqual(client.command(state, host, { revision: Math.max(0, v.revision - 1), ids: [9999] }), {
+    action: 'SURRENDER',
+    payload: {},
+  });
+  assert.throws(() => client.command(state, host, { revision: v.revision, ids: [9999, 1] }));
 });

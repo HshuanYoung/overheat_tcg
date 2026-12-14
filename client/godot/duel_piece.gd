@@ -2,11 +2,13 @@ extends Button
 
 const UI := preload("res://duel_theme.gd")
 const Lane := preload("res://duel_lane.gd")
+const Icons := preload("res://duel_icons.gd")
 const TARGET := Color("facc15")
 const CHOSEN := Color("f27d26")
 const TONES := {"BLUE":Color("84c5ff"), "GREEN":Color("7be6b8"), "YELLOW":Color("ffdc7b"),
 	"RED":Color("ff9586"), "WHITE":Color("ecedff")}
 var card: Dictionary
+var printed_info: Dictionary
 var texture: Texture2D
 var legal := false
 var in_hand := false
@@ -53,8 +55,9 @@ static func bonus(info: Dictionary, printed: Dictionary) -> String:
 
 func setup(info: Dictionary, box: Rect2, can_select: bool, combat: String, hand: bool, printed: Dictionary = {}) -> void:
 	card = info
+	printed_info = printed
 	boost = bonus(info, printed)
-	texture = preload("res://art/default_card_bg.jpg") if card.get("faceDown",false) else UI.face(card)
+	texture = UI.sleeve if card.get("faceDown",false) else UI.face(card)
 	legal = can_select
 	in_hand = hand
 	role = combat
@@ -104,6 +107,34 @@ static func draw_orders(canvas: CanvasItem, orders: Array, owner: int, at: Vecto
 		canvas.draw_circle(p,15,tint,true,-1,true)
 		canvas.draw_string(UI.bold,p+Vector2(-16,7),str(int(orders[i])),HORIZONTAL_ALIGNMENT_CENTER,32,19,Color.WHITE)
 
+func _has_keyword(field: String, marker: String) -> bool:
+	if card.has(field):
+		return bool(card.get(field,false))
+	if printed_info.get(field,false):
+		return true
+	if marker in str(card.get("desc","")):
+		return true
+	for effect in card.get("influences",[]):
+		if marker in str(effect.get("description","")):
+			return true
+	return false
+
+func _keywords() -> Array[Dictionary]:
+	var badges: Array[Dictionary] = []
+	if card.get("faceDown",false):
+		return badges
+	if _has_keyword("rush","【速攻】"):
+		badges.append({"text":"速","bg":Color("4a0d4af0"),"edge":Color("e9d5ff")})
+	if _has_keyword("annihilation","【歼灭】"):
+		badges.append({"text":"歼","bg":Color("4a0d4af0"),"edge":Color("e9d5ff")})
+	if _has_keyword("shenyi","【神依】"):
+		badges.append({"text":"神","bg":Color("4a0d4af0"),"edge":Color("e9d5ff")})
+	if _has_keyword("heroic","【英勇】"):
+		badges.append({"text":"勇","bg":Color("4a0d4af0"),"edge":Color("e9d5ff")})
+	if card.get("zone") == "unit" and card.get("blocked",false):
+		badges.append({"text":"禁","bg":Color("7f1d1df2"),"edge":Color("fca5a5")})
+	return badges
+
 func _draw() -> void:
 	if not card:
 		return
@@ -133,33 +164,36 @@ func _draw() -> void:
 			draw_string(UI.bold,Vector2(0,size.y*.5+7),str(marked),HORIZONTAL_ALIGNMENT_CENTER,size.x,20,UI.DEEP)
 		return
 	if unit:
-		var band := Rect2((size.x-120)*.5,size.y-35 if mine else 4,120,32)
-		draw_style_box(UI.style(Color("050c19f2"),Color("8397a584"),5),band)
-		var base := band.position + Vector2(1,23)
-		draw_string(UI.bold,base,str(int(card.damage)),HORIZONTAL_ALIGNMENT_CENTER,40,21,Color("ff9378"))
-		draw_line(band.position+Vector2(40,7),band.position+Vector2(40,25),UI.LINE,1)
-		draw_string(UI.bold,base+Vector2(40,0),str(int(card.power)),HORIZONTAL_ALIGNMENT_CENTER,77,21,UI.GREEN if boost else UI.ICE)
-		var status := role
-		if status.is_empty():
-			if card.get("blocked",false):
-				status = "禁防"
-			elif card.get("rush",false):
-				status = "速攻"
-			elif card.get("fresh",false):
-				status = "入场"
+		var stat_y := size.y-30.0 if mine else 4.0
+		var dmg_box := Rect2(3.0,stat_y,36.0,26.0)
+		draw_style_box(UI.style(Color("050c19eb"),Color("ef4444a8"),6),dmg_box)
+		draw_string(UI.bold,dmg_box.position+Vector2(0,19.0),str(int(card.damage)),HORIZONTAL_ALIGNMENT_CENTER,dmg_box.size.x,18,Color("ff9378"))
+		var pwr_w := 56.0 if size.x >= 145.0 else 48.0
+		var pwr_box := Rect2(size.x-pwr_w-3.0,stat_y,pwr_w,26.0)
+		draw_style_box(UI.style(Color("050c19eb"),Color("7be6b8aa") if boost else Color("60a5faa8"),6),pwr_box)
+		var pwr_text := str(int(card.power))
+		var pwr_pts := 14 if pwr_text.length() >= 5 else 17
+		draw_string(UI.bold,pwr_box.position+Vector2(0,19.0 if pwr_pts >= 16 else 18.0),pwr_text,HORIZONTAL_ALIGNMENT_CENTER,pwr_box.size.x,pwr_pts,UI.GREEN if boost else UI.ICE)
 		if role:
-			Lane.emblem(self,Vector2(15,12 if mine else size.y-12),role=="防守",22)
-		elif status:
-			_tag(status,Vector2(3,5 if mine else size.y-30),UI.ICE)
-		if UI.is_ohr(card):
-			_tag("OHR",Vector2(size.x-58,5 if mine else size.y-30),UI.GOLD)
+			Lane.emblem(self,Vector2(15,14 if mine else size.y-14),role=="防守",20)
 	elif hand and mine and in_hand:
 		var dot := Vector2(13,15)
 		draw_circle(dot,19,Color("fff3d2"),true,-1,true)
 		draw_circle(dot,16,Color("c22920"),true,-1,true)
 		draw_string(UI.bold,dot+Vector2(-16,8),str(int(card.cost)),HORIZONTAL_ALIGNMENT_CENTER,32,21,Color.WHITE)
-	elif (card.zone == "play" and not has_meta("response")) or (hand and not mine):
-		_tag("出牌" if not hand else "手牌",Vector2(3,size.y-30),UI.ICE)
+	if card.get("godMark",false):
+		var mark_r := minf(10.5,size.x*0.13)
+		Icons.draw_god_mark(self,Vector2(size.x*.5,size.y-mark_r-4.5),mark_r)
+	if size.x >= 60.0:
+		var badges := _keywords()
+		var badge_size := 22.0
+		for i in badges.size():
+			var item := badges[i]
+			var bx := size.x - badge_size - 3.0
+			var by := (size.y - badge_size - 4.0 - i * (badge_size + 3.0)) if (unit and not mine) else (4.0 + i * (badge_size + 3.0))
+			var b_rect := Rect2(bx,by,badge_size,badge_size)
+			draw_style_box(UI.style(item.bg,item.edge,5,1),b_rect)
+			draw_string(UI.bold,b_rect.position+Vector2(0,16.5),str(item.text),HORIZONTAL_ALIGNMENT_CENTER,badge_size,14,Color.WHITE)
 	var orders: Array = card.get("chainOrders",[])
 	var offset := Vector2(size.x*.5,44 if hand and mine else size.y*.5)
 	if hand and not mine:
@@ -170,7 +204,3 @@ func _draw() -> void:
 		draw_circle(p,21,UI.DEEP,true,-1,true)
 		draw_circle(p,19,CHOSEN,true,-1,true)
 		draw_string(UI.bold,p+Vector2(-21,8),str(marked),HORIZONTAL_ALIGNMENT_CENTER,42,23,UI.DEEP)
-
-func _tag(words: String, at: Vector2, tone: Color) -> void:
-	draw_style_box(UI.style(Color("091424ef"),Color(tone,.55),6),Rect2(at,Vector2(54,26)))
-	draw_string(UI.bold,at+Vector2(0,19),words,HORIZONTAL_ALIGNMENT_CENTER,54,16,tone)

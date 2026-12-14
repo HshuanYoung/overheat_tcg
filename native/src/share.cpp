@@ -15,7 +15,7 @@ void require(bool ok) {
     if(!ok) throw std::invalid_argument("Invalid deck share code or card list");
 }
 
-// C(654,50) and the intermediate products for the recurrence fit in 288
+// C(657,50) and the intermediate products for the recurrence fit in 288
 // bits. Use unsigned 32-bit limbs so the same code works on MSVC and NDK.
 struct Rank {
     std::array<std::uint32_t,9> w{};
@@ -90,12 +90,22 @@ std::uint64_t ways(int extra,int slots) {
     return extra<0?0:counts[slots][extra];
 }
 
+enum class OhrRelease { Before, First, Current };
+
 struct Index {
     std::vector<const Printing*> entries;
     std::map<string_view,int> ids;
     std::uint32_t signature=0x811c9dc5u;
-    explicit Index(bool originals, bool ohr = true) {
-        for(const auto& c:core::printings) if((!originals || !c.adjusted) && (ohr || string_view(c.ref).find(":OHR")==string_view::npos)) {
+    explicit Index(bool originals, OhrRelease release = OhrRelease::Current) {
+        for(const auto& c:core::printings) {
+            if(originals && c.adjusted) continue;
+            // An adjusted OHR shares the ownership key of its original printing.
+            const string_view key=c.ownership;
+            if(key.find(":OHR")!=string_view::npos) {
+                if(release==OhrRelease::Before) continue;
+                if(release==OhrRelease::First && key!="101100096:OHR" &&
+                   key!="102050090:OHR" && key!="105110115:OHR") continue;
+            }
             require(ids.emplace(c.ref,static_cast<int>(entries.size())).second);
             entries.push_back(&c);
         }
@@ -112,9 +122,20 @@ struct Index {
     }
 };
 const Index& index_for(Catalog catalog=Catalog::Current) {
-    static_assert(std::size(core::printings)==654,"Review catalog signature, ordering and integer bounds");
-    static const Index current(false),legacy(true,false);
+    static_assert(std::size(core::printings)==657,"Review catalog signature, ordering and integer bounds");
+    static const Index current(false),legacy(true,OhrRelease::Before),first(false,OhrRelease::First);
+    if(catalog==Catalog::FirstOhr) return first;
     return catalog==Catalog::Current?current:legacy;
+}
+
+// Resolve the signed directory before interpreting any combination rank.
+const Index& decode_index(int size,std::uint32_t signature) {
+    static const Index originals(true), first_originals(true,OhrRelease::First),
+        before(false,OhrRelease::Before);
+    for(const auto* index:{&index_for(),&originals,&index_for(Catalog::FirstOhr),&first_originals,&before,&index_for(Catalog::Original)}) {
+        if(size==static_cast<int>(index->entries.size()) && signature==index->signature) return *index;
+    }
+    throw std::invalid_argument("Unknown deck share catalog");
 }
 
 struct Bits {
@@ -186,9 +207,7 @@ DeckRefs decode_deck(string_view code) {
     Bits in(code);
     require(in.read(4).w[0]==1);
     const int size=static_cast<int>(in.read(10).w[0]);
-    static const Index adjusted650(false,false), originals652(true);
-    const auto& index=size==650?adjusted650:size==652?originals652:index_for(size==649?Catalog::Original:Catalog::Current);
-    require(size==static_cast<int>(index.entries.size()) && in.read(32).w[0]==index.signature);
+    const auto& index=decode_index(size,in.read(32).w[0]);
     const int k=static_cast<int>(in.read(6).w[0])+minimum;
     require(k<=total);
     const auto sets=choose(size,k);

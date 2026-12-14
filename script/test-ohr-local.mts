@@ -67,7 +67,7 @@ async function register() {
   const { token } = await api('/api/login', '', { username, password });
   await api('/api/user/profile', registered.token, undefined, 401);
   const { collection } = await api('/api/user/collection', token);
-  assert.equal(Object.keys(collection).length, 652);
+  assert.equal(Object.keys(collection).length, 649 + keys.length);
   for (const [key, count] of Object.entries(collection)) assert.equal(count, keys.includes(key) ? 1 : 4);
   const grants = await pool.query('SELECT card_id FROM ohr_grants WHERE user_id=?', [user.id]);
   assert.deepEqual(grants.map((r: any) => r.card_id + ':OHR').sort(), keys);
@@ -79,8 +79,14 @@ async function verifyArtwork() {
   const expected: Record<string, string[]> = {
     '101100096': ['09a444bdd7e85f9d4d7d96b50c2f32f458fd32219af3e5cc9f9858672b243ecd',
       '2b474a9176548ad553666f7b7980bf70e5efbec6b9262a4cef8f458e7f28f58d'],
+    '101140098': ['178ee64a76b290e838d030679e346305bcca2c612ae6ceca20ac1fad4568a487',
+      '48c1669acd20ec2ecb4323914db33c5a85af73cd030b16ebced008ea7fe5477a'],
     '102050090': ['f4da58c56eb6d9d0bcfb661e469dcb98607387c397b03f9f3d40c7e178f3a36c',
       'a5b69a06d1cc54e4eff0a95a100ef99b0f8ec581a14e559b8a9ea4f607318d92'],
+    '103000082': ['97e34f9d0e7a2c960e28d4b85d37b34d71fe231c8af35a3a3bdca9c65a05588d',
+      '7b1069447c3737adb9c3000e1830a6a15166e284fd02f33840b1fd5fcb69d532'],
+    '104010124': ['d8f5ea1fb03940fb6f8200cde6c55d599e51273ae3cc470eebb8fb2662f5b535',
+      '64127287a182491cae4e0ea4bdac4092d06cb75700d760dba3c8450ebe33144a'],
     '105110115': ['c84a530519cc9603f110aa8fb19f54f5f77503ff21ef0cde2704c1b9f6356249',
       'b7b2b37116e2824681de31a5067a5550dc98f75f66650eafb07961655ca6c9f5'],
   };
@@ -131,10 +137,10 @@ async function run() {
   await verifyTarget();
   const catalog = await api('/api/cards/meta?includeEffects=0');
   const refs = catalog.cards.map((c: any) => c.uniqueId) as string[];
-  assert.equal(refs.length, 654);
+  assert.equal(refs.length, 657);
   await verifyArtwork();
   const a = await register(), b = await register();
-  checks.registration = { users: 2, normalPrintings: 649, normalCopies: 4, ohrPrintings: 3, ohrCopies: 1,
+  checks.registration = { users: 2, normalPrintings: 649, normalCopies: 4, ohrPrintings: keys.length, ohrCopies: 1,
     codeConsumed: true, previousTokenRevoked: true };
   const last = OHR_RELEASES.at(-1)!.cardId;
   // This account is owned exclusively by this run. Model an old collector who
@@ -142,7 +148,7 @@ async function run() {
   await pool.query('DELETE FROM ohr_grants WHERE user_id=? AND card_id=?', [b.uid, last]);
   const grantIds = async () => (await pool.query('SELECT card_id FROM ohr_grants WHERE user_id=? ORDER BY card_id', [b.uid])).map((r:any) => r.card_id);
   const active = await grantIds();
-  assert.equal(active.length, 2);
+  assert.equal(active.length, keys.length - 1);
   await initServerCardLibrary();
   const pools = storePools(getLiveCardVariations());
   const purchase = () => purchasePacks(pool, b.uid, {packType:'basic', count:1, requestId:random()}, pools, () => 0);
@@ -162,11 +168,11 @@ async function run() {
   }
   const unchanged = (await api('/api/user/collection', b.token)).collection;
   await Promise.all([grantOnce(b.uid), grantOnce(b.uid)]);
-  assert.equal((await grantIds()).length, 3);
-  checks.pause = { previousGrants: 2, protectedOhr: original.length, pausedPackSize: 5, legacyDeckSize: 50, afterResumeGrants: 3 };
+  assert.equal((await grantIds()).length, keys.length);
+  checks.pause = { previousGrants: active.length, protectedOhr: original.length, pausedPackSize: 5, legacyDeckSize: 50, afterResumeGrants: keys.length };
   const updated = await api('/api/user/collection', b.token);
   assert.deepEqual(updated.collection, { ...unchanged, [last + ':OHR']: 2 });
-  checks.grants = { competingWorkers: 2, addedCopies: 1, unchangedOtherPrintings: 651 };
+  checks.grants = { competingWorkers: 2, addedCopies: 1, unchangedOtherPrintings: Object.keys(unchanged).length - 1 };
 
   const order: StoreOrder = { packType: 'basic', count: 10, requestId: random() };
   const profile = async () => api('/api/user/profile', a.token);

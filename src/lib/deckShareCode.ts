@@ -13,6 +13,12 @@ function normalizeCatalogRefs(catalogRefs: string[]) {
   return [...new Set(catalogRefs.filter(Boolean))].sort((a, b) => a.localeCompare(b));
 }
 
+// Freeze the first OHR directory independently of future release lists.
+const FIRST_OHR_IDS = new Set(['101100096', '102050090', '105110115']);
+export function firstOhrCatalogRefs(refs: string[]) {
+  return refs.filter(ref => !isOhrRef(ref) || FIRST_OHR_IDS.has(ref.slice(0, 9)));
+}
+
 function fnv1a32(input: string) {
   let hash = 0x811c9dc5;
 
@@ -402,11 +408,14 @@ export function decodeDeckShareCode(code: string, catalogRefs: string[]) {
   const encodedSignature = Number(reader.read(32));
   const uniqueCount = Number(reader.read(6)) + MIN_UNIQUE_CARDS;
 
-  // A rank only has meaning in its original ordered directory. Preserve both
-  // pre-OHR catalogs (650 and 649) and the unadjusted-only encoding.
+  // Ranks refer to positions in the original ordered directory. Each release
+  // has two signatures, with or without balance adjustments.
+  const firstOhr = firstOhrCatalogRefs(availableRefs);
   const beforeOhr = availableRefs.filter(ref => !isOhrRef(ref));
   const normalizedCatalogRefs = [
-    availableRefs, getOriginalCatalogRefs(availableRefs), beforeOhr, getOriginalCatalogRefs(beforeOhr)
+    availableRefs, getOriginalCatalogRefs(availableRefs),
+    firstOhr, getOriginalCatalogRefs(firstOhr),
+    beforeOhr, getOriginalCatalogRefs(beforeOhr)
   ].find(refs => refs.length === encodedCatalogSize && catalogSignature(refs) === encodedSignature);
   if (!normalizedCatalogRefs) {
     throw new Error('分享码与当前卡牌库不匹配');

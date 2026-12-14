@@ -2,7 +2,9 @@ extends RefCounted
 
 # Snapshot geometry before the board is rebuilt. Only rectangles, orientation
 # and the number of opaque backs are retained. Never infer a face from a slot.
-const BACK := preload("res://art/default_card_bg.jpg")
+const UI := preload("res://duel_theme.gd")
+static var BACK: Texture2D:
+	get: return UI.sleeve
 const RESPONSE := Rect2(1344,178,86,120)
 var boxes := {}
 var backs := [0,0]

@@ -3,6 +3,7 @@ extends Control
 # The public stack and the queue of completed effects have different lifetimes.
 # Skipping a banner never removes a live link or sends a command to the game.
 const UI := preload("res://duel_theme.gd")
+const Icons := preload("res://duel_icons.gd")
 const STATUS := {
 	"resolved":["结算",Color("8df4d1")],
 	"negated":["无效",Color("ff9072")],
@@ -13,7 +14,6 @@ const DURATION := .42
 const RAIL := Rect2(1330,130,115,637)
 const PER_PAGE := 8
 const ROW := 68
-const BACK := preload("res://art/default_card_bg.jpg")
 signal inspect(card: Dictionary)
 
 var pending: Array = []
@@ -41,7 +41,7 @@ func _ready() -> void:
 	# The application loads its fonts after constructing the board.
 	if not UI.bold:
 		UI.fonts()
-	fast_forward = UI.button(self,"跳过",Rect2(1030,478,97,43),skip,Color.TRANSPARENT,18)
+	fast_forward = Icons.icon_button(self,"fast_forward",Rect2(1058,478,64,44),skip,"跳过",Color.TRANSPARENT,11.0)
 	fast_forward.focus_mode = Control.FOCUS_NONE
 	fast_forward.visible = not pending.is_empty() and not _online
 
@@ -120,7 +120,7 @@ func _page(index: int) -> void:
 		tile.add_theme_stylebox_override("hover",UI.style(Color("ffeab01c"),Color("e3b973"),7))
 		tile.add_theme_stylebox_override("pressed",UI.style(Color("ffeab03c"),UI.GOLD,7))
 		var frame := UI.panel(tile,Rect2(49,0,49,66),Color("241c19"),Color("c89e65"),4)
-		var texture := BACK if link.get("faceDown",false) else UI.face(link)
+		var texture := UI.sleeve if link.get("faceDown",false) else UI.face(link)
 		if texture:
 			UI.picture(frame,texture,Rect2(2,2,45,62)).stretch_mode = TextureRect.STRETCH_SCALE
 		else:

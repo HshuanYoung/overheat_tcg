@@ -83,7 +83,7 @@ func _run() -> void:
 		_check(game.home.visible,"back to home")
 		var preset_view: String = game.session.view()
 		await _click(386,794)
-		_check(game.full.visible and game.full.cards.size()==650,"open full library")
+		_check(game.full.visible and game.full.cards.size()==657,"open full library")
 		await _click(609,833)
 		_check(game.full.page==1,"page through library")
 		await _click(1320,700)

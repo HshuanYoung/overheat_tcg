@@ -26,9 +26,9 @@ async function roundTrip(v: any) {
   return restored;
 }
 const { cards } = await ok({ op: 'catalog' });
-assert.equal(cards.length, 654);
+assert.equal(cards.length, 657);
 const refs: string[] = cards.map((c: any) => c.uniqueId);
-assert.equal(new Set(refs).size, 654);
+assert.equal(new Set(refs).size, 657);
 assert.equal(new Set(cards.map((c: any) => c.ref)).size, 644);
 for (const c of cards) {
   const src = SERVER_CARD_LIBRARY[c.uniqueId];
@@ -52,7 +52,8 @@ function exerciseDeck(ref: string) {
   assert.equal(deck.length, 50);
   return deck;
 }
-const exercise = process.argv.includes('--all') ? refs : [refs[0], refs[refs.length - 1], ...refs.filter(ref => ref.endsWith(':adjusted'))];
+const exercise = process.argv.includes('--all') ? refs : [refs[0], refs[refs.length - 1],
+  ...refs.filter(ref => ref.endsWith(':adjusted') || ref.endsWith(':OHR'))];
 for (const ref of exercise) {
   const v = await ok({ op: 'start', first: true, practice: ref, deck: exerciseDeck(ref), opponent: base });
   assert.equal(v.step, 'mulligan');

@@ -187,7 +187,7 @@ const card: Card = {
   canResetCount: 0,
   effects: cardEffects,
   rarity: 'SR',
-  availableRarities: ['SR'],
+  availableRarities: ['SR', 'OHR'],
   cardPackage: 'BT01',
   uniqueId: null as any,
 };

@@ -1,4 +1,4 @@
-import React, { useLayoutEffect, useRef } from 'react';
+import React, { useLayoutEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import type { GameState } from '../types/game';
 import type { CinemaEvent, CinemaPoint } from '../lib/duelCinema';
@@ -8,6 +8,7 @@ import { CARD_LIBRARY } from '../services/cardLoader';
 import { OHR_RELEASES } from '../lib/ohr';
 import { portraitUrl } from './duelArt';
 import { attackTrail, drawCinemaFrame, type Pair, type Point } from './duelFrames';
+import { DuelMovie } from './duelMovie';
 
 interface LayerProps {
   game: GameState;
@@ -24,7 +25,7 @@ class ArtPool {
   private entries = new Map<string, HTMLImageElement>();
   private portraits = new Map<string, HTMLImageElement>();
   get(url: string, fallback?: string) {
-    // Three portraits stay decoded across turns. Board cards and hover
+    // Released portraits stay decoded across turns. Board cards and hover
     // previews use the same URL, so they can share the browser's cache.
     if (fallback && this.portraits.has(url)) return this.portraits.get(url)!;
     let image = this.entries.get(url);
@@ -146,13 +147,16 @@ function battleLines(game:GameState):Pair[] {
 
 export function DuelCinemaLayer({game,clock,locked,active,reduced,cardBackUrl}:LayerProps) {
   const ref=useRef<HTMLCanvasElement>(null);
+  // Duplicate state packets replace event objects, but keep the same decoder.
+  const movie=useMemo(()=>new DuelMovie(),[clock]);
+  useLayoutEffect(()=>()=>movie.dispose(),[movie]);
   const showCombat=!!game.battleState?.attackers?.length && game.gameStatus!==2;
   useLayoutEffect(()=>{
     const back=images.get(cardBackUrl);
     preloadCinemaCards(clock.queue);
     const canvas=ref.current;
     const ctx=canvas?.getContext('2d');
-    if(!ctx || !canvas)return;
+    if(!ctx || !canvas){movie.pause();return;}
     const face=active?.card ? images.face(active.card.ref,active.card.rarity) : back;
     // The new snapshot may already have removed the waiting tile, while
     // the responder's payment and play still precede its actual departure.
@@ -163,7 +167,8 @@ export function DuelCinemaLayer({game,clock,locked,active,reduced,cardBackUrl}:L
     let rail:Point;
     let raf=0, width=0, height=0;
     let lines:Pair[]=[], pair:Pair;
-    const quiet=reduced||window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const motion=window.matchMedia('(prefers-reduced-motion: reduce)');
+    let quiet=false;
     const frame=()=>{
       ctx.clearRect(0,0,width,height);
       if(!active || active.kind==='destroy'){
@@ -171,7 +176,7 @@ export function DuelCinemaLayer({game,clock,locked,active,reduced,cardBackUrl}:L
         for(const path of lines)attackTrail(ctx,path,1,!!game.battleState?.defender);
         ctx.restore();
       }
-      if(!active)return;
+      if(!active){movie.pause();return;}
       const elapsed=clock.now()-active.startAt!;
       if(elapsed<active.ms && elapsed>=0 && !document.hidden){
         if(rail && waiting?.complete && waiting.naturalWidth) {
@@ -182,15 +187,21 @@ export function DuelCinemaLayer({game,clock,locked,active,reduced,cardBackUrl}:L
         // naturalWidth may become available from the header while the body
         // is still in flight. Drawing that image produces a transparent card.
         const readyBack = back.complete && back.naturalWidth ? back : null;
-        drawCinemaFrame(ctx,width,height,active,elapsed,pair,face.complete && face.naturalWidth ? face : readyBack,readyBack,quiet);
+        const shot=quiet ? undefined : movie.sample(active,elapsed);
+        drawCinemaFrame(ctx,width,height,active,elapsed,pair,face.complete && face.naturalWidth ? face : readyBack,readyBack,quiet,shot);
         raf=requestAnimationFrame(frame);
-      }
+      } else movie.pause();
     };
     const measure=()=>{
       cancelAnimationFrame(raf);
+      quiet=reduced||motion.matches;
+      if(quiet || document.hidden) movie.pause();
+      // The incoming packet can contain a scheduled play before the parent
+      // effect has copied it into the local clock queue.
+      else if(locked) movie.prepare([...(game.cinema?.events ?? []),...clock.queue]);
       width=canvas.clientWidth;
       height=canvas.clientHeight;
-      if(!width || !height)return;
+      if(!width || !height){movie.pause();return;}
       const ratio=Math.min(devicePixelRatio||1,2,Math.sqrt(3500000/(width*height)));
       const dw=Math.round(width*ratio),dh=Math.round(height*ratio);
       if(canvas.width!==dw||canvas.height!==dh){canvas.width=dw;canvas.height=dh;}
@@ -203,12 +214,14 @@ export function DuelCinemaLayer({game,clock,locked,active,reduced,cardBackUrl}:L
     measure();
     window.addEventListener('resize',measure);
     document.addEventListener('visibilitychange',measure);
+    motion.addEventListener('change',measure);
     return ()=>{
       cancelAnimationFrame(raf);
       window.removeEventListener('resize',measure);
       document.removeEventListener('visibilitychange',measure);
+      motion.removeEventListener('change',measure);
     };
-  },[game,clock,locked,active,reduced,cardBackUrl]);
+  },[game,clock,locked,active,reduced,cardBackUrl,movie]);
   if(!locked && !showCombat)return null;
   return createPortal(<canvas className="duel-cinema" ref={ref}
     data-locked={locked || undefined} data-seq={active?.seq} data-kind={active?.kind}

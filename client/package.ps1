@@ -14,14 +14,16 @@ $tools = "$root\build\p1-godot"
 $game = "$PSScriptRoot\godot"
 $editor = "$tools\standalone\Godot_v4.5.1-stable_win64_console.exe"
 $settings = "$tools\standalone\editor_data\editor_settings-4.5.tres"
-$out = "$root\build\p8\export"
-$reports = "$root\build\p8\release"
+$out = "$root\build\p9\export"
+$reports = "$root\build\p9\release"
 $assets = @(
     'sfx/attack.wav', 'sfx/defend.wav', 'sfx/shatter.wav', 'sfx/dissolve.wav',
     'sfx/play.wav', 'sfx/flip.wav', 'sfx/hurt.wav', 'sfx/land.wav',
-    'sfx/sword.png', 'sfx/shield.png',
+    'sfx/sword.png', 'sfx/shield.png', 'sfx/104010124.ogv',
     'OHR/101100096.png', 'OHR/102050090.png', 'OHR/105110115.png',
+    'OHR/101140098.png', 'OHR/103000082.png', 'OHR/104010124.png',
     'site/login.jpg', 'site/basic.jpg', 'site/prize.jpg', 'site/fav_card.jpg',
+    'default_card_bg.jpg', 'site/back_1.jpg', 'site/back_2.jpg', 'site/back_3.jpg', 'site/back_4.jpg',
     'site/fav_card_1.jpg', 'site/fav_card_2.jpg', 'site/fav_card_3.jpg', 'site/fav_card_4.jpg', 'site/fav_card_5.jpg'
 )
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -120,14 +122,19 @@ function Test-BundledArt([string]$archivePath, [string[]]$assets) {
             }
         } finally { $reader.Dispose() }
     }
-    foreach ($asset in $assets) {
-        $file = "art/$asset.import"
+    foreach ($asset in @($assets) + 'truth.png') {
+        # Theora streams are packed directly, without an import remap.
+        if ($asset.EndsWith('.ogv')) {
+            if (!$entries.Contains("art/$asset")) { throw "Missing video $asset in $archivePath" }
+            continue
+        }
+        $file = if ($asset -eq 'truth.png') { 'truth.png.import' } else { "art/$asset.import" }
         $remap = Select-String -LiteralPath "$game/$file" -Pattern '^path="res://(.+)"$'
         if (!$remap -or !$entries.Contains($file) -or !$entries.Contains($remap.Matches[0].Groups[1].Value)) {
             throw "Missing resource or import for $asset in $archivePath"
         }
     }
-    "$([IO.Path]::GetFileName($archivePath)) includes $($assets.Count) images and sounds with their imported resources."
+    "$([IO.Path]::GetFileName($archivePath)) includes the application icon plus $($assets.Count) images, sounds and videos."
 }
 
 function Get-SignerDigest([string]$apkPath) {
@@ -142,16 +149,19 @@ function Test-AndroidRelease([string]$apkPath) {
         Where-Object { $_.Name -match '^\d+\.\d+\.\d+$' } |
         Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1 -ExpandProperty FullName
     $badging = & "$androidTools\aapt.exe" dump badging $apkPath
-    if ($LASTEXITCODE -or !($badging -match "^package: name='org\.overheat\.offline\.p3' versionCode='15' versionName='0\.8\.1'")) {
+    if ($LASTEXITCODE -or !($badging -match "^package: name='org\.overheat\.offline\.p3' versionCode='16' versionName='0\.9\.0'")) {
         throw 'Android package identifier or version is not upgrade compatible'
     }
-    $signer = Get-SignerDigest $apkPath
-    $previousApk = "$root\build\p6\release\Overheat-0.6.0-Android-debug.apk"
-    if (Test-Path -LiteralPath $previousApk) {
-        if ($signer -ne (Get-SignerDigest $previousApk)) { throw 'Debug signing certificate differs from P6' }
-        'Android signing certificate matched the previous P6 debug package.'
+    if (!($badging -cmatch "^application-label:'overheat'") -or !($badging -match "^application-icon-")) {
+        throw 'Android application name or launcher icon missing'
     }
-    "org.overheat.offline.p3 0.8.1 (15), signer SHA256 $signer"
+    $signer = Get-SignerDigest $apkPath
+    $previousApk = "$root\build\p8\release\Overheat-0.8.1-Android-debug.apk"
+    if (Test-Path -LiteralPath $previousApk) {
+        if ($signer -ne (Get-SignerDigest $previousApk)) { throw 'Debug signing certificate differs from 0.8.1' }
+        'Android signing certificate matched the previous 0.8.1 debug package.'
+    }
+    "org.overheat.offline.p3 0.9.0 (16), signer SHA256 $signer"
 }
 
 function Invoke-TrainingEditor([string]$stage, [string[]]$editorArgs) {
@@ -213,16 +223,19 @@ try {
         'battle_flow' = '^BATTLE FLOW .*"done"'
         'site_sandbox' = '^SANDBOX failures 0$'
         'deck_share' = '^DECK SHARE failures 0$'
+        'navigation' = '^NAVIGATION failures 0$'
+        'custom' = '^CUSTOM failures 0$'
+        'store' = '^STORE failures 0$'
     }
     foreach ($check in $checksByScript.Keys) {
         $scriptPath = [IO.Path]::GetFullPath("$PSScriptRoot\verify_$check.gd")
-        $logName = "p8-verify-$check"
+        $logName = "p9-verify-$check"
         Invoke-TrainingEditor $logName @('--script', $scriptPath, '--quit-after', '3000')
         if (!(Select-String -Path "$tools\$logName.log" -Pattern $checksByScript[$check] -Quiet)) {
             throw "Incomplete checks. See $tools\$logName.log"
         }
         Copy-Item -LiteralPath "$tools\$logName.log" -Destination "$reports\verification\$logName.log"
-        if ($Capture -and $check -in 'battle_ui','site_sandbox') {
+        if ($Capture -and $check -in 'battle_ui','site_sandbox','navigation','deck_share','custom','store') {
             $shots = "$reports\verification"
             $editorArgs = @('--path', ('"' + $game + '"'), '--windowed', '--resolution', '1600x900',
                 '--position', '-5000,-5000', '--script', ('"' + $scriptPath + '"'), '--quit-after', '3000',
@@ -234,23 +247,27 @@ try {
             }
         }
     }
-    Invoke-TrainingEditor 'export-windows' @('--export-release', 'Windows', "$out\Windows\Overheat.exe")
-    $test = Start-Process -FilePath "$out\Windows\Overheat.exe" -WindowStyle Hidden -WorkingDirectory "$out\Windows" -ArgumentList '--headless --quit-after 360' -Wait -PassThru -RedirectStandardOutput "$tools\win-run.log" -RedirectStandardError "$tools\win-run.err"
+    Invoke-TrainingEditor 'export-windows' @('--export-release', 'Windows', "$out\Windows\overheat.exe")
+    $identity = (Get-Item -LiteralPath "$out\Windows\overheat.exe").VersionInfo
+    if ($identity.ProductName -cne 'overheat' -or $identity.FileDescription -cne 'overheat') {
+        throw 'Windows resource metadata missing'
+    }
+    $test = Start-Process -FilePath "$out\Windows\overheat.exe" -WindowStyle Hidden -WorkingDirectory "$out\Windows" -ArgumentList '--headless --quit-after 360' -Wait -PassThru -RedirectStandardOutput "$tools\win-run.log" -RedirectStandardError "$tools\win-run.err"
     if ($test.ExitCode -or (Select-String -Path "$tools\win-run.err" -Pattern 'ERROR:|FAIL:' -Quiet)) {
         throw "Windows release runtime failed ($($test.ExitCode)). See $tools\win-run.err"
     }
     Copy-Item -LiteralPath "$game\NOTICES.txt" -Destination "$out\Windows\NOTICES.txt"
-    $files = 'Overheat.exe', 'liboverheat.dll', 'NOTICES.txt' | ForEach-Object { "$out\Windows\$_" }
-    $win = "$reports\Overheat-0.8.1-Windows.zip"
-    $apk = "$reports\Overheat-0.8.1-Android-debug.apk"
+    $files = 'overheat.exe', 'liboverheat.dll', 'NOTICES.txt' | ForEach-Object { "$out\Windows\$_" }
+    $win = "$reports\overheat-0.9.0-Windows.zip"
+    $apk = "$reports\overheat-0.9.0-Android-debug.apk"
     Compress-Archive -LiteralPath $files -DestinationPath $win -Force
     $checks = @("Rule pack $(@($hashes)[0])", "Lua backend $backend")
     $checks += Test-PackagedLibrary $win 'win64' 'liboverheat.dll'
-    $checks += Test-BundledArt "$out\Windows\Overheat.exe" $assets
+    $checks += Test-BundledArt "$out\Windows\overheat.exe" $assets
     $archives = @($win)
     if (-not $WindowsOnly) {
-        Invoke-TrainingEditor 'export-android' @('--export-debug', 'Android', "$out\Overheat.apk")
-        Copy-Item -LiteralPath "$out\Overheat.apk" -Destination $apk
+        Invoke-TrainingEditor 'export-android' @('--export-debug', 'Android', "$out\overheat.apk")
+        Copy-Item -LiteralPath "$out\overheat.apk" -Destination $apk
         foreach ($abi in 'arm64-v8a','x86_64') {
             $checks += Test-PackagedLibrary $apk $abi "lib/$abi/liboverheat.so"
         }

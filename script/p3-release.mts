@@ -18,8 +18,8 @@ const faces = new Map(catalog.faces.map(f => [f.path, f.sha256]));
 const available = new Set<string>();
 const printings = new Set<string>();
 const refs = [...index.keys()];
-assert.equal(index.size, 654);
-assert.equal(faces.size, 652);
+assert.equal(index.size, 657);
+assert.equal(faces.size, 655);
 assert.equal(catalog.baseCards.length, 644);
 
 function preset(scenario: string, title: string, source: string) {

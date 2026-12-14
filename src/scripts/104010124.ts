@@ -214,7 +214,7 @@ const card: Card = {
     }
   ],
   rarity: 'SR',
-  availableRarities: ['SR'],
+  availableRarities: ['SR', 'OHR'],
   cardPackage: 'BT02',
   uniqueId: null,
   faction: '百濑之水城',

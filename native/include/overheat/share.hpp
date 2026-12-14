@@ -7,7 +7,7 @@
 
 namespace overheat {
 using DeckRefs = std::vector<std::string>;
-enum class Catalog { Current, Original };
+enum class Catalog { Current, Original, FirstOhr };
 enum class DeckIssue { None, Size, Unknown, GodMarkLimit, MixedVersions, GroupLimit };
 
 // The codec preserves exact printings, including adjusted versions. Importing

@@ -3,7 +3,7 @@ extends Control
 # Hand selection is by command id. Artwork, inspection and the reveal are
 # keyed by physical cards, including when two printings have the same name.
 const UI := preload("res://duel_theme.gd")
-const BACK := preload("res://art/default_card_bg.jpg")
+const Icons := preload("res://duel_icons.gd")
 const ORANGE := Color("f68a36")
 const SKY := Color("85cafa")
 const PAPER := Color("fff8ed")
@@ -248,10 +248,10 @@ func _hand(row: Array, options: Array, animate: bool) -> void:
 		tiles.append(tile)
 		_faces.append(UI.face(card))
 		if choose:
-			var mark := UI.button(self,"保留",Rect2(x+2,638,width-84,48),_pick.bind(i),Color.TRANSPARENT,19)
+			var mark := UI.button(self,"保留",Rect2(x+2,638,width-58,48),_pick.bind(i),Color.TRANSPARENT,19)
 			mark.disabled = id<0
 			tile.set_meta("mark",mark)
-			UI.button(self,"详情",Rect2(x+width-75,638,74,48),_show_card.bind(i),Color.TRANSPARENT,18)
+			Icons.icon_button(self,"info",Rect2(x+width-48,638,48,48),_show_card.bind(i),"详情",Color.TRANSPARENT,10.5)
 	if choose:
 		if selected.is_empty():
 			for id in _memory:
@@ -261,7 +261,7 @@ func _hand(row: Array, options: Array, animate: bool) -> void:
 		_marks()
 	if animate and not cards.is_empty():
 		duration = FLIP+STAGGER*(cards.size()-1)+(0.0 if choose else HOLD)
-		_skip_button = UI.button(self,"跳过演出",Rect2(716,736,168,60) if not choose else Rect2(42,34,142,50),skip,Color.TRANSPARENT,20)
+		_skip_button = Icons.icon_button(self,"fast_forward",Rect2(764,736,72,60) if not choose else Rect2(42,34,64,50),skip,"跳过演出",Color.TRANSPARENT,12.5)
 
 func _show_card(index: int) -> void:
 	if is_active() and index>=0 and index<cards.size():
@@ -412,12 +412,12 @@ func _draw() -> void:
 		var box := Rect2(-tile.size*.5,tile.size)
 		if phase == "reveal" and not _quiet:
 			draw_set_transform(center+Vector2(-17,3),-.13)
-			draw_texture_rect(BACK,box,false,Color(Color.WHITE,.48*smoothstep(.04,.52,t)))
+			draw_texture_rect(UI.sleeve,box,false,Color(Color.WHITE,.48*smoothstep(.04,.52,t)))
 		var scale_up := 1.03 if checked else 1.0
 		var zoom := lerpf(.82,scale_up,slide)+.035*sin(t*PI)
 		draw_set_transform(center,0,Vector2(maxf(.016,absf(side))*zoom,zoom))
 		var opacity := smoothstep(0,.18,t)
-		var art := BACK if side>0 else _faces[i]
+		var art := UI.sleeve if side>0 else _faces[i]
 		if art:
 			draw_texture_rect(art,box,false,Color(Color.WHITE,opacity))
 		else:

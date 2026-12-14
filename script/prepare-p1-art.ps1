@@ -19,7 +19,7 @@ $ids = foreach ($group in $printings | Where-Object { !$_.Adjusted -and $_.Rarit
         "PR/$($group.Name)"
     }
 }
-if ($printings.Count -ne 654 -or $ids.Count -ne 649) { throw 'Check the P5 printing list and image mapping' }
+if ($printings.Count -ne 657 -or $ids.Count -ne 649) { throw 'Check the P5 printing list and image mapping' }
 $destination = Join-Path $PSScriptRoot '../client/godot/art'
 $files = $ids | ForEach-Object { "pics/$_.jpg" }
 if ((Get-FileHash -LiteralPath $Archive -Algorithm SHA256).Hash -ne '392e451b6dfabe21babd5aaba63d733229c3002e22f75d9aea01c0cb127c498b') {

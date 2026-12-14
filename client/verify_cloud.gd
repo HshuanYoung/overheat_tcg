@@ -95,7 +95,7 @@ func _until(ready: Callable, label: String) -> void:
 
 func _press(node, label: String) -> void:
 	for child in node.get_children():
-		if child is Button and child.visible and not child.disabled and child.text==label:
+		if child is Button and child.visible and not child.disabled and (child.text==label or child.get_meta("label","")==label or child.tooltip_text==label):
 			child.pressed.emit()
 			return
 	check(false,"missing button "+label)
@@ -292,7 +292,7 @@ func _editor_mock(game, stock: Dictionary) -> void:
 	if not edit:
 		check(false,"new deck button through the viewport")
 		return
-	check(edit.matches.size()==650 and not edit.cards and edit.save_button.disabled,"empty editor")
+	check(edit.matches.size()==657 and not edit.cards and edit.save_button.disabled,"empty editor")
 	_fill(edit.name_field,"我的调整版")
 	if capture:
 		await _tap(182,474)
@@ -329,7 +329,7 @@ func _editor_mock(game, stock: Dictionary) -> void:
 	_fill(edit.search_field,"102050090")
 	var adjusted:="102050090:SR:adjusted"
 	var base:="102050090:SR"
-	check(edit.matches.size()==2 and edit._stock(adjusted)==edit._stock(base),"adjusted shares inventory")
+	check(edit.matches.size()==4 and edit._stock(adjusted)==edit._stock(base),"adjusted shares inventory")
 	_tile(edit.browse,"add",adjusted)
 	_tile(edit.browse,"add",base)
 	check(edit.cards==[{"id":adjusted}] and "混用" in edit.status.text,"version conflict")
@@ -380,8 +380,8 @@ func _library_mock(game) -> void:
 	await _shot("lobby")
 	_press(lobby,"网页卡组 / 库存")
 	await _until(func():return not lib.loading,"read library")
-	check(lib.visible and lib.decks.size()==6 and lib.owned.size()==649 and auth.secure,"library size and headers")
-	check(lib.counts[""].copies==1621 and lib.counts[""].kinds==649,"shared inventory and totals")
+	check(lib.visible and lib.decks.size()==6 and lib.owned.size()==655 and auth.secure,"library size and headers")
+	check(lib.counts[""].copies==1636 and lib.counts[""].kinds==655,"shared inventory and totals")
 	for t in ["UNIT","ITEM","STORY"]:
 		check(lib.counts[t].copies>0,"category "+t)
 	await _shot("decks")
@@ -401,7 +401,7 @@ func _library_mock(game) -> void:
 	lib._filter("")
 	lib.field.text="102050090"
 	lib.field.text_changed.emit(lib.field.text)
-	check(lib.filtered.size()==1,"adjusted printing counted once")
+	check(lib.filtered.size()==2,"adjusted SR and OHR each share their original stock")
 	await _shot("search")
 	for tile in lib.results.get_children():
 		if tile.has_meta("printing"):
@@ -459,7 +459,7 @@ func _library_mock(game) -> void:
 	auth.respond=200
 	_login(game,{"username":"sample","password":"offline-fixture"})
 	await _until(func():return net.stage=="lobby","restore mock")
-	print("CLOUD library passed: ownership, 649 inventory printings, filters, independent paging, deck selection, lock, errors and expiry")
+	print("CLOUD library passed: ownership, 655 inventory printings, filters, independent paging, deck selection, lock, errors and expiry")
 
 func _mock() -> void:
 	_check_views()

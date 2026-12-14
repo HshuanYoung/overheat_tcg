@@ -12,7 +12,11 @@ const PRINTS := {
 	"UR":["101060059","四方剑仙【南宫】"],"PR":["102050085","追击部队"],
 	"SER":["101100342","虔诚少女「柯莉尔」"],"OHR":["102050090","第二王女「赛利亚」"]
 }
-const NAMES := {"101100096":"女神的微笑「柯莉尔」","102050090":"第二王女「赛利亚」","105110115":"阿卡迪亚圣女「真理」"}
+const NAMES := {
+	"101100096":"女神的微笑「柯莉尔」","101140098":"天翼的审判官「丝梅特」",
+	"102050090":"第二王女「赛利亚」","103000082":"孤寂天涯「萨拉拉」",
+	"104010124":"歌月丽人武者 「风花」","105110115":"阿卡迪亚圣女「真理」"
+}
 
 class Offline extends "res://site_session.gd":
 	var queued: Array = []
@@ -285,9 +289,12 @@ func _ohr() -> void:
 			v.players[0].units.append(_card(44,0,"unit",2,base,"OHR"))
 			starts.clear()
 			_show([play,enter],v)
+			if base!="104010124":
+				_check(not cinema.cut.film.stream,"only Fenghua has a cutscene "+base)
 			_check(cinema.pending[0].score==[[0,"play"]] and cinema.pending[1].score==[[640,"land"]],"play and land audio only "+base)
 			cinema.advance(1500)
 			_check(cinema.cut.stable and cinema.cut.field.visible and cinema.cut.ohr and cinema.cut.title==NAMES[base],"single named rainbow play "+base)
+			_check(not cinema.cut.film.stream,"jumping to the middle keeps the card "+base)
 			for bounds in [Vector2(135,191),Vector2(192,300),Vector2(1440,616)]:
 				var fitted:Vector2=cinema.cut.fit_art(bounds)
 				_check(is_equal_approx(fitted.aspect(),cinema.cut.texture.get_size().aspect()) and fitted.x<=bounds.x+.01 and fitted.y<=bounds.y+.01,"OHR natural ratio "+base)
@@ -312,6 +319,63 @@ func _ohr() -> void:
 	normal.first=true
 	_show([normal])
 	_check(not cinema.cut.field.visible and not cinema.cut.ohr,"a substituted SR uses a normal landing")
+	cinema.skip()
+
+func _fenghua() -> void:
+	var cut=cinema.cut
+	var film: VideoStreamPlayer=cut.film
+	var play:=func(): return _ev("play",3000,_p("hand",1),_p("center"),"104010124","OHR")
+	var enter:=_ev("enter",800,_p("center"),_p("unit",2),"104010124","OHR")
+	_show([enter])
+	_check(not film.stream,"direct landing never starts the cutscene")
+	cinema.skip()
+	_show([_ev("play",2400,_p("hand",1),_p("center"),"104010124","SR")])
+	_check(not film.stream,"ordinary Fenghua stays 2D")
+	cinema.skip()
+	app.quiet=true
+	_show([play.call()])
+	cinema.advance(300)
+	_check(not film.stream and cut.stable,"reduced motion retains the illustrated hold")
+	cinema.skip()
+	app.quiet=false
+	_show([play.call()])
+	_check(not film.is_playing() and cut.film_alpha==0,"normal incoming flight")
+	cinema.advance(300)
+	if not ResourceLoader.exists(cut.FENGHUA_FILM):
+		_check(not film.stream and cut.stable and cut.texture,"missing video retains the portrait")
+		cinema.skip()
+		return
+	_check(film.is_playing() and cut.film_alpha==0,"start at 300 ms")
+	cinema.advance(70)
+	_check(is_equal_approx(cut.film_alpha,.5),"140 ms fade in")
+	var limit:=Time.get_ticks_msec()+3500
+	while film.is_playing() and film.stream_position<1.2 and Time.get_ticks_msec()<limit:
+		await process_frame
+	cinema.advance(1130)
+	_check(cut.film_alpha==1 and film.get_video_texture() and cut.title==NAMES["104010124"],"opaque video with name")
+	await _shot("fenghua-film")
+	while film.is_playing() and film.stream_position<2.28 and Time.get_ticks_msec()<limit:
+		await process_frame
+	cinema.advance(1100)
+	_check(is_equal_approx(cut.film_alpha,.5),"200 ms fade out")
+	cinema.advance(100)
+	_check(not film.stream and cut.film_alpha==0 and not cut.stable,"outgoing flight at 2700 ms")
+	cinema.advance(300)
+	_check(not cinema.active,"video adds no time")
+	_show([play.call()])
+	cinema.advance(300)
+	cinema.skip()
+	_check(not film.stream and not cinema.active,"local skip stops decoding")
+	_show([play.call()])
+	cinema.advance(300)
+	cut.notification(NOTIFICATION_APPLICATION_PAUSED)
+	cinema.advance(100)
+	_check(not film.stream and cut.stable,"resume without replaying the movie")
+	cinema.skip()
+	_show([play.call()])
+	cinema.advance(300)
+	cinema.advance(1000)
+	_check(not film.stream and cut.stable,"out-of-sync decoder falls back to 2D")
 	cinema.skip()
 
 func _combat() -> void:
@@ -399,7 +463,8 @@ func _online() -> void:
 	app._present(v)
 	_check(not cinema.active and cues.size()<=n+1,"expired batch never repeats")
 	v.revision+=1
-	e=_ev("play",3000,_p("hand",1),_p("center"),"101100096","OHR")
+	app.quiet=false
+	e=_ev("play",3000,_p("hand",1),_p("center"),"104010124","OHR")
 	e.startAt=start+5000
 	v.cinema={"events":[e],"now":start+7000,"until":start+8000}
 	app._resync=true
@@ -407,6 +472,7 @@ func _online() -> void:
 	app._present(v)
 	cinema.set_process(false)
 	_check(cues.size()==n and cinema.cut.elapsed==2000,"new device joins 2s into next original cue")
+	_check(not cinema.cut.film.stream and cinema.cut.stable,"restored device shows only the illustrated hold")
 	v.cinema.now=start+8000
 	app._present(v)
 	_check(cinema.active and cinema.current==int(e.seq),"same revision cannot cut the remaining second")
@@ -485,6 +551,7 @@ func _run() -> void:
 		await _local_choice()
 		await _response()
 		await _ohr()
+		await _fenghua()
 		await _combat()
 		await _online()
 	_check(not commands,"no animation issues gameplay commands")

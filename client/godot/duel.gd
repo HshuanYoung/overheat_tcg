@@ -314,7 +314,8 @@ func _new_game(seed_value := 0) -> void:
 	_resume()
 
 func _resume(previous: Dictionary = {}) -> void:
-	panels.dismiss()
+	if previous.is_empty() or state.get("done", false) or not panels.is_persistent_overlay():
+		panels.dismiss()
 	home.hide()
 	$Arena.set_lobby(false)
 	board.show()

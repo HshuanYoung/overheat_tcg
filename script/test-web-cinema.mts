@@ -1,5 +1,6 @@
 // Local-only Chromium regression. No API, account, .env or release output.
 // node --import tsx script/test-web-cinema.mts  (Playwright Core via P7_PLAYWRIGHT or build/p5/ui-test)
+// Add --quick --fenghua for a recorded play and recovery checks. Add --missing-video to exercise fallback.
 import assert from 'node:assert/strict';
 import { mkdir, writeFile, readFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
@@ -13,12 +14,16 @@ import { createSandboxGameState } from '../server/ai/sandboxGame';
 import { gameViewForViewer } from '../server/gameView';
 import { createFixture } from './p0-battle-scenario.mts';
 import type { CinemaEvent } from '../src/lib/duelCinema';
+import { OHR_RELEASES } from '../src/lib/ohr';
 
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.P7_PLAYWRIGHT ||
   (existsSync('node_modules/playwright-core') ? 'playwright-core' : '../build/p5/ui-test/node_modules/playwright-core'));
 const p8 = process.argv.includes('--p8');
-const folder = path.resolve(process.argv.includes('--single')?'build/p8/single':p8?'build/p8/cinema/web':'build/p7/web');
+const fenghua = process.argv.includes('--fenghua');
+const missingVideo = process.argv.includes('--missing-video');
+const folder = path.resolve(fenghua ? 'build/p9/fenghua-web'+(missingVideo?'-fallback':'') :
+  process.argv.includes('--single')?'build/p8/single':p8?'build/p8/cinema/web':'build/p7/web');
 await mkdir(folder,{recursive:true});
 const origin = 'http://127.0.0.1:33483';
 const result = await build({
@@ -90,6 +95,7 @@ const errors:string[]=[];
 const record=process.argv.includes('--record');
 const timeline=record || process.argv.includes('--timeline');
 const simulateMissingWebp=process.argv.includes('--fallback');
+let videoRequests=0;
 const artRequests:string[]=[];
 const samples:Record<string,string>={};
 for(const sound of ['play','flip','hurt','land','attack','defend','shatter','dissolve']){
@@ -144,13 +150,37 @@ try {
     };
     browser.shown=new Set();
     browser.portraits=[];
+    browser.movies=[];
+    browser.movieStarts=[];
+    const play=HTMLVideoElement.prototype.play;
+    HTMLVideoElement.prototype.play=function(){
+      const canvas=document.querySelector<HTMLCanvasElement>('.duel-cinema');
+      browser.movieStarts.push([Number(canvas?.dataset.seq),this.currentTime]);
+      if(browser.denyPlayback)return Promise.reject(new DOMException('Test autoplay restriction','NotAllowedError'));
+      return play.call(this);
+    };
+    const clear=CanvasRenderingContext2D.prototype.clearRect;
+    let movieFrame:any,portraitPainted=false;
+    CanvasRenderingContext2D.prototype.clearRect=function(...args){
+      if(this.canvas.dataset.kind){movieFrame=undefined;portraitPainted=false;}
+      return clear.apply(this,args);
+    };
     const drawImage=CanvasRenderingContext2D.prototype.drawImage;
     CanvasRenderingContext2D.prototype.drawImage=function(...args:any[]){
+      if(this.canvas.dataset.kind && args[0] instanceof HTMLVideoElement){
+        const [video,x,y,w,h]=args;
+        browser.lastMovie=video;
+        movieFrame={kind:this.canvas.dataset.kind,seq:Number(this.canvas.dataset.seq),x,y,w,h,
+          vw:this.canvas.clientWidth,vh:this.canvas.clientHeight,alpha:this.globalAlpha,at:performance.now(),
+          src:new URL(video.src).pathname,muted:video.muted,time:video.currentTime,portraitPainted,labels:[]};
+        browser.movies.push(movieFrame);
+      }
       if(this.canvas.dataset.kind && args[0] instanceof HTMLImageElement) {
         const kind=this.canvas.dataset.kind;
         const path=decodeURIComponent(new URL(args[0].src).pathname);
         browser.shown.add(kind+' '+path);
-        if((kind==='enter'||kind==='play') && path.endsWith('.webp')){
+        if((kind==='enter'||kind==='play') && (path.endsWith('.webp') || path.startsWith('/pics/ohr/'))){
+          portraitPainted=true;
           const [img,x,y,w,h]=args;
           browser.portraits.push({kind,seq:Number(this.canvas.dataset.seq),w,h,y,ratio:img.naturalWidth/img.naturalHeight,
             vw:this.canvas.clientWidth,vh:this.canvas.clientHeight});
@@ -159,6 +189,7 @@ try {
       return drawImage.apply(this,args);
     } as any;
     CanvasRenderingContext2D.prototype.fillText=function(...args){
+      if(movieFrame && this.canvas.dataset.kind==='play')movieFrame.labels.push(args[0]);
       if(this.canvas.dataset.kind==='enter')browser.captions.push(args[0]);
       if(this.canvas.dataset.kind==='play' && args.length===4)
         browser.playNames.set(Number(this.canvas.dataset.seq),args[0]);
@@ -174,6 +205,17 @@ try {
       ? route.fulfill({body:'',contentType:'text/css'}) : route.abort();
     const key=decodeURIComponent(u.pathname);
     if(key==='/sfx/ohr.wav')errors.push('obsolete OHR sound requested');
+    if(key==='/sfx/104010124.mp4'){
+      videoRequests++;
+      const file=process.env.FENGHUA_TEST_VIDEO || 'public'+key;
+      if(missingVideo || !existsSync(file))return route.fulfill({status:404,body:''});
+      const bytes=await readFile(file);
+      const range=/^bytes=(\d+)-(\d*)$/.exec(route.request().headers().range || '');
+      if(!range)return route.fulfill({contentType:'video/mp4',body:bytes});
+      const first=Number(range[1]),last=Math.min(Number(range[2] || bytes.length-1),bytes.length-1);
+      return route.fulfill({status:206,contentType:'video/mp4',body:bytes.subarray(first,last+1),
+        headers:{'Accept-Ranges':'bytes','Content-Range':`bytes ${first}-${last}/${bytes.length}`}});
+    }
     if(key.startsWith('/pics/ohr/') || key.endsWith('.webp')){
       artRequests.push(key);
       if(simulateMissingWebp && key.endsWith('.webp'))return route.fulfill({status:404,body:''});
@@ -214,16 +256,18 @@ try {
   await page.waitForSelector('.battle-field',{timeout:10000});
   await page.mouse.click(4,5);
   await page.waitForTimeout(350);
-  assert.equal(new Set(artRequests.filter(url=>url.endsWith('.webp'))).size,3);
-  if(simulateMissingWebp)assert.equal(new Set(artRequests.filter(url=>url.endsWith('.png'))).size,3);
+  assert.deepEqual(new Set(artRequests.filter(url=>url.endsWith('.webp'))),
+    new Set(OHR_RELEASES.map(r=>'/sfx/'+r.cardId+'.webp')));
+  if(simulateMissingWebp)assert.deepEqual(new Set(artRequests.filter(url=>url.endsWith('.png'))),
+    new Set(OHR_RELEASES.map(r=>'/pics/ohr/'+r.fileName)));
   else assert(!artRequests.some(url=>url.endsWith('.png')));
-  if(process.argv.includes('--preview')) {
+  if(process.argv.includes('--preview') || fenghua) {
     // One public card moving from hand through the named play to the board.
     // A duplicate packet arrives during the hold. The actual field tile must
     // remain hidden until the 800 ms landing finishes.
     await page.waitForFunction(()=>(window as any).decoded.size===8);
     const source=structuredClone(setup);
-    source.players.player.hand[1]={cardRef:'102050090:OHR'};
+    source.players.player.hand[1]={cardRef:fenghua?'104010124:OHR':'102050090:OHR'};
     const state=createSandboxGameState({sandbox:source,playerUid:'731',opponentUid:'954',
       playerName:'甲',opponentName:'乙',gameId:'sandbox_cinema'});
     const start=JSON.parse(JSON.stringify(gameViewForViewer(state,'731')));
@@ -236,13 +280,16 @@ try {
     start.cinema={events:[],now:originTime,until:0};
     await page.evaluate((v:any)=>(window as any).publish(v),start);
     await page.waitForTimeout(600);
-    const capture=await startCapture(page,'single.webm');
+    assert.equal(videoRequests,0,'no unrevealed hand can trigger video preloading');
+    const capture=await startCapture(page,fenghua?'fenghua.webm':'single.webm');
     originTime+=1000;
     const play=event('play',card.uniqueId,3000,{holdMs:2400,from:point('hand',0,1),to:point('center'),startAt:originTime+400});
     const enter=event('enter',card.uniqueId,800,{from:point('center'),to:unit(0,3),startAt:originTime+3400});
     end.cinema={events:[play,enter],now:originTime,until:originTime+4200};
     end.phaseTimerStart=end.cinema.until;
-    await page.evaluate((v:any)=>(window as any).publish(v),end);
+    const playAt=await page.evaluate((v:any)=>{
+      const at=performance.now();(window as any).publish(v);return at+400;
+    },end);
     await page.waitForSelector('canvas[data-kind="play"]');
     await page.waitForTimeout(800);
     end.cinema.now+=1200;
@@ -260,14 +307,92 @@ try {
     const observations=await page.evaluate(()=>{
       const w=window as any;
       return {names:[...w.playNames.entries()],notes:w.notes.map((n:any[])=>n.slice(0,2)),
+        frames:w.movies,starts:w.movieStarts,paused:w.lastMovie?.paused,
         colors:w.rainbow.size,landings:w.portraits.filter((p:any)=>p.kind==='enter')};
     });
     assert.deepEqual(observations.names,[[play.seq,card.fullName]]);
     assert.equal(observations.colors,7);
     assert.deepEqual(observations.notes,[[play.seq,'play'],[enter.seq,'land']]);
     assert(observations.landings.length&&observations.landings.every((p:any)=>p.h<=p.vh*.4));
+    if(fenghua && !missingVideo){
+      const {frames,starts,paused}=observations;
+      await writeFile(path.join(folder,'draws.json'),JSON.stringify({playAt,frames,starts},null,2));
+      assert(frames.length>10,'missing Fenghua footage');
+      assert.deepEqual(starts.map((s:number[])=>s[0]),[play.seq],'duplicate packet restarted the video');
+      assert(paused,'decoder paused by exit');
+      assert(frames.every((f:any)=>f.seq===play.seq && f.kind==='play' && f.src==='/sfx/104010124.mp4' && f.muted));
+      assert(frames.every((f:any)=>f.at-playAt>=296 && f.at-playAt<2750));
+      assert(frames.some((f:any)=>f.time<.8 && f.alpha<1) && frames.some((f:any)=>f.time>2 && f.alpha<1));
+      assert(frames.some((f:any)=>f.alpha===1) && frames.at(-1).time>2.1);
+      assert(frames.every((f:any)=>f.alpha<1 || !f.portraitPainted),'no card underneath a full movie frame');
+      assert(frames.every((f:any)=>f.labels.join('|')==='OHR|'+card.fullName),'one caption above the movie');
+      assert(frames.every((f:any)=>Math.abs(f.time*1000-(f.at-playAt-300))<165));
+      console.log('PASS Fenghua play, silent movie, two fades, no restart, exit and landing',frames.length,'draws');
+    } else {
+      assert.equal(observations.frames.length,0);
+      if(fenghua)assert(videoRequests>0,'missing clip was not requested');
+    }
     assert.deepEqual(errors,[]);
     console.log('PASS single named play, duplicate snapshot, one sound per beat and actual visible field card');
+  }
+  if(fenghua && !missingVideo) {
+    const play=()=>event('play','104010124:OHR',3000,{holdMs:2400,to:point('waiting')});
+    // A second occurrence arriving mid-hold must seek, even on a tall screen.
+    const repeat=play();
+    await page.setViewportSize({width:390,height:844});
+    await frame(repeat,880);
+    await page.waitForFunction((seq:number)=>{
+      const last=(window as any).movies.at(-1);
+      return last?.seq===seq && last.alpha===1;
+    },repeat.seq);
+    await snap('portrait');
+    const previous=await page.evaluate(()=>{
+      const w=window as any;
+      Object.defineProperty(document,'hidden',{configurable:true,value:true});
+      document.dispatchEvent(new Event('visibilitychange'));
+      return {paused:w.lastMovie.paused,time:w.lastMovie.currentTime};
+    });
+    assert(previous.paused && previous.time>.55);
+    await page.waitForTimeout(260);
+    await page.evaluate(()=>{
+      delete (document as any).hidden;
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await page.waitForFunction((time:number)=>(window as any).movies.at(-1)?.time>time+.25,previous.time);
+    await page.setViewportSize({width:844,height:390});
+    await page.waitForFunction(()=>(window as any).movies.at(-1)?.vw===844);
+    await snap('landscape');
+    const frames=await page.evaluate((seq:number)=>(window as any).movies.filter((f:any)=>f.seq===seq),repeat.seq);
+    assert(frames[0].time>.5 && frames[0].time<1.1,'repeat starts at the current clock position');
+    assert(frames.every((f:any)=>Math.abs(f.w/f.h-16/9)<.001 && Math.abs(f.x*2+f.w-f.vw)<.01 &&
+      Math.abs(f.y*2+f.h-f.vh)<.01 && Math.min(f.x,f.y)>-.01 && Math.min(f.x,f.y)<.01));
+    await page.emulateMedia({reducedMotion:'reduce'});
+    await page.waitForFunction(()=>(window as any).lastMovie.paused);
+    const before=await page.evaluate(()=>(window as any).movieStarts.length);
+    await frame(play(),810);
+    await page.waitForTimeout(130);
+    await frame(event('play','104010124:SR',2400,{holdMs:1800}),790);
+    await page.emulateMedia({reducedMotion:'no-preference'});
+    await page.waitForTimeout(130);
+    await frame(event('play','102050090:OHR',3000,{holdMs:2400}),810);
+    await page.waitForTimeout(130);
+    await frame(event('enter','104010124:OHR',800,{from:point('center'),to:unit(0,3)}),110);
+    await page.waitForTimeout(130);
+    assert.equal(await page.evaluate(()=>(window as any).movieStarts.length),before);
+    await page.evaluate(()=>{(window as any).denyPlayback=true;});
+    const denied=play();
+    await frame(denied,650);
+    await page.waitForTimeout(260);
+    const fallback=await page.evaluate((seq:number)=>{
+      const w=window as any;
+      return [w.movieStarts.filter(([id]:any)=>id===seq).length,w.movies.some((f:any)=>f.seq===seq),
+        w.portraits.some((p:any)=>p.seq===seq)];
+    },denied.seq);
+    assert.deepEqual(fallback,[1,false,true],'autoplay denial falls back to the portrait without retrying');
+    await page.evaluate(()=>{(window as any).denyPlayback=false;});
+    await page.setViewportSize({width:1440,height:810});
+    assert.deepEqual(errors,[]);
+    console.log('PASS repeat, rejoin, visibility pause, aspect ratios, reduced motion and exclusive OHR play');
   }
   if(p8) {
     await page.waitForFunction(()=>(window as any).decoded.size===8);
@@ -378,7 +503,7 @@ try {
   if(simulateMissingWebp){
     await frame(event('play','102050090:OHR',3000,{holdMs:2400,to:point('center')}),340);
     await page.waitForFunction(()=>(window as any).shown.has('play /pics/ohr/赛利亚.png'));
-    console.log('PASS three unavailable WebP portraits fall back to PNG, actual PNG drawn on canvas');
+    console.log('PASS unavailable WebP portraits fall back to PNG, actual PNG drawn on canvas');
   }
   if(!process.argv.includes('--quick')){
   await snap('board');
@@ -391,7 +516,7 @@ try {
   for(const e of plays){
     await frame(e,360);await page.waitForTimeout(115);await snap('play-'+e.card!.rarity);
   }
-  for(const id of ['101100096','102050090','105110115']){
+  for(const {cardId:id} of OHR_RELEASES){
     const named=event('play',id+':OHR',3000,{holdMs:2400,to:point('center')});
     await frame(named,500);await page.waitForTimeout(85);await snap('named-'+id);
     assert.equal(await page.evaluate((seq:number)=>(window as any).playNames.get(seq),named.seq),named.card!.name);
@@ -423,12 +548,12 @@ try {
   assert.equal(await page.evaluate(()=>(window as any).rainbow.size),7);
   if(!simulateMissingWebp) {
     const shown=await page.evaluate(()=>[...(window as any).shown]);
-    for(const id of ['101100096','102050090','105110115']){
+    for(const {cardId:id} of OHR_RELEASES){
+      assert(shown.includes('play /sfx/'+id+'.webp'));
       assert(shown.includes('enter /sfx/'+id+'.webp'));
     }
-    assert(shown.includes('play /sfx/102050090.webp'));
     assert(!artRequests.some(url=>url.endsWith('.png')));
-    console.log('PASS all three WebP portraits actually drawn, no large originals downloaded');
+    console.log('PASS all WebP portraits actually drawn, no large originals downloaded');
     const draws=await page.evaluate(()=>(window as any).portraits);
     assert(draws.every((d:any)=>Math.abs(d.w/d.h-d.ratio)<.00001));
     for(const width of [1440,844,390]){
@@ -436,10 +561,10 @@ try {
       assert(landings.length>0,'missing landing at '+width);
       assert(landings.every((d:any)=>d.h<=d.vh*.4),'unexpected second enlarged card at '+width);
     }
-    console.log('PASS three named rainbow plays at original ratio, only ordinary landings at 1440, 844 and 390px');
+    console.log('PASS named rainbow plays at original ratio, only ordinary landings at 1440, 844 and 390px');
   }
   assert.deepEqual(errors,[]);
-  console.log('PASS Chromium board, eight rarities, three OHR, two destruction effects, alliance and mobile');
+  console.log('PASS Chromium board, eight rarities, all OHR, two destruction effects, alliance and mobile');
   }
   if(timeline || process.argv.includes('--handoff')) {
     originTime+=7500;

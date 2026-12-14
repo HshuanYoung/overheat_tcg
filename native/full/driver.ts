@@ -97,7 +97,8 @@ function face(s: any, card: any, side: number, zone: string, slot = -1): any {
     concealed: physical === 'exile' && card.displayState === 'FRONT_FACEDOWN',
     chainOrders: [] as number[],
     color: card.color || 'NONE', colors, colorReq: { ...(card.colorReq || {}) }, faction: card.faction || '',
-    rarity: card.rarity || '', pack: card.cardPackage || '', godMark: !!card.godMark, rush: !!card.isrush,
+    rarity: card.rarity || '', pack: card.cardPackage || '', godMark: !!card.godMark,
+    rush: !!card.isrush, annihilation: !!card.isAnnihilation, shenyi: !!card.isShenyi, heroic: !!card.isHeroic,
     feijing: !!card.feijingMark, exhausted: !!card.isExhausted, fresh: !!s && card.playedTurn === s.game.turnCount,
     blocked: !!s && card.data?.cannotDefendTurn === s.game.turnCount, usable: false
   };

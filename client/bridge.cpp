@@ -87,7 +87,7 @@ protected:
         ClassDB::bind_method(D_METHOD("dispatch", "request"), &OverheatFullSession::dispatch);
         ClassDB::bind_method(D_METHOD("pack_version"), &OverheatFullSession::pack_version);
         ClassDB::bind_method(D_METHOD("decode_code", "code"), &OverheatFullSession::decode_code);
-        ClassDB::bind_method(D_METHOD("encode_code", "refs"), &OverheatFullSession::encode_code);
+        ClassDB::bind_method(D_METHOD("encode_code", "refs", "first_ohr"), &OverheatFullSession::encode_code, DEFVAL(false));
         ClassDB::bind_method(D_METHOD("last_error"), &OverheatFullSession::last_error);
     }
 
@@ -119,12 +119,13 @@ public:
         } catch (const std::exception &) { error = "invalid"; }
         return out;
     }
-    String encode_code(const PackedStringArray &refs) {
+    String encode_code(const PackedStringArray &refs, bool first_ohr) {
         error = String();
         try {
             overheat::DeckRefs deck;
             for (int64_t i = 0; i < refs.size(); ++i) deck.push_back(utf8(refs[i]));
-            if (valid(deck)) return String::utf8(overheat::encode_deck(deck).c_str());
+            const auto catalog = first_ohr ? overheat::Catalog::FirstOhr : overheat::Catalog::Current;
+            if (valid(deck)) return String::utf8(overheat::encode_deck(deck, catalog).c_str());
         } catch (const std::exception &) { error = "invalid"; }
         return {};
     }

@@ -215,7 +215,7 @@ func _chain_and_piles() -> void:
 	_check(board.drawer_tiles.size()==2 and board.drawer_tiles[0].card.id==52 and board.drawer_tiles[1].legal,"newest first with non-top active")
 	await _capture("field-grave")
 	for b in board.drawer.find_children("*","Button",true,false):
-		if b.text=="仅看可发动":
+		if b.text=="仅看可发动" or b.get_meta("label","")=="仅看可发动":
 			await _click(b.get_global_rect().get_center())
 			break
 	_check(board.drawer_filter and board.drawer_tiles.size()==1 and board.drawer_tiles[0].card.id==51,"filter by action")
@@ -330,8 +330,49 @@ func _motion_outcome() -> void:
 		print("MOTION ",mode," revision=",board.state.revision," results=",board.state.resolutions.size()," next=",sent)
 	sent.clear()
 
+func _card_face_and_menu_persistence() -> void:
+	var v := _view()
+	var u0: Dictionary = v.players[0].units[0]
+	u0.uniqueId = "102050090:OHR"
+	u0.rarity = "OHR"
+	u0.rush = true
+	u0.heroic = true
+	u0.annihilation = true
+	u0.shenyi = true
+	u0.fresh = true
+	u0.godMark = true
+	v.players[0].goddess = true
+	v.players[1].units[0].blocked = true
+	v.players[1].units[0].godMark = true
+	board.present(v, {}, true)
+	await process_frame
+	var tiles := board._visible_cards()
+	var t0 = tiles[int(u0.id)]
+	var labels: Array = t0._keywords().map(func(item): return item.text)
+	_check(labels == ["速", "歼", "神", "勇"], "multi keyword icons " + str(labels))
+	var opp_labels: Array = tiles[int(v.players[1].units[0].id)]._keywords().map(func(item): return item.text)
+	_check(opp_labels == ["禁"], "blocked keyword icon " + str(opp_labels))
+	await _capture("keywords-godmark")
+	panels.online_menu({"room":"2043","seat":0,"mode":"match","players":[{"user":"A"},{"user":"B"}]}, "A", true)
+	await process_frame
+	_check(panels.visible and panels.is_persistent_overlay(), "online menu stays persistent")
+	panels.confirm()
+	await process_frame
+	_check(panels.visible and panels.page_kind == "confirm" and panels.is_persistent_overlay(), "surrender confirm stays persistent")
+	var next := v.duplicate(true)
+	next.revision = 8
+	next.players[1].hand_count = 4
+	if not panels.is_persistent_overlay():
+		panels.dismiss()
+	board.present(next, v, true)
+	await process_frame
+	_check(panels.visible and panels.page_kind == "confirm", "opponent action does not dismiss surrender confirm")
+	panels.dismiss()
+
 func _run() -> void:
 	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--back="):
+			UI.use_back(arg.trim_prefix("--back="))
 		if arg.begins_with("--capture="):
 			shots = arg.trim_prefix("--capture=")
 			DirAccess.make_dir_recursive_absolute(shots)
@@ -467,16 +508,14 @@ func _run() -> void:
 	board.present(next,{},false)
 	_check(board.chain_fx.pending.is_empty(),"no replay on resume")
 	for base in UI.OHR_ART:
-		var rare := _view()
+		var before := _view()
+		before.players[0].hand[0] = _card(1,base+":SR",base)
+		var rare := before.duplicate(true)
 		rare.revision=8
-		var sr: Dictionary
-		for candidate in rare.players[0].hand:
-			if candidate.ref==base:
-				sr=candidate
-		rare.players[0].hand.erase(sr)
+		var sr: Dictionary = rare.players[0].hand.pop_front()
 		sr.zone="unit"
 		rare.players[0].units.append(sr)
-		board.present(rare,old,false)
+		board.present(rare,before,false)
 		_check(board.flights.size()==1 and not board.flights[0].hero,"SR never gets portrait "+base)
 		if not ResourceLoader.exists("res://art/OHR/"+base+".png"):
 			printerr("Missing OHR fixture "+base)
@@ -485,18 +524,19 @@ func _run() -> void:
 		sr.uniqueId = base+":OHR"+(":adjusted" if base=="102050090" else "")
 		sr.rarity = "OHR"
 		_check(UI.face(sr)!=UI.art(base+":SR"),"printing-specific art "+base)
-		board.present(rare,old,false)
+		board.present(rare,before,false)
 		_check(board.flights.size()==1 and not board.flights[0].hero and not board.flights[0].portrait,"legacy snapshot lands once "+base)
 		if board.flights:
 			board.flights[0].set_process(false)
 			board.flights[0]._process(.52)
 			await _capture("ohr-"+base)
-		board.present(rare,old,true)
+		board.present(rare,before,true)
 		_check(board.flights.is_empty(),"reduced motion "+base)
 	await _full_board()
 	await _public_erosion()
 	await _chain_and_piles()
 	await _motion_outcome()
+	await _card_face_and_menu_persistence()
 	print("BATTLE UI failures ",failures)
 	board.stop_motion()
 	await process_frame

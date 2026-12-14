@@ -23,6 +23,10 @@ import { decodeDeckShareCode, encodeDeckShareCode } from '../src/lib/deckShareCo
 await initServerCardLibrary();
 const pools = storePools(getLiveCardVariations());
 const keys = OHR_RELEASES.map(r => r.cardId + ':OHR');
+assert.deepEqual(OHR_RELEASES.map(({cardId, fileName}) => [cardId, fileName]), [
+  ['101100096', '柯莉尔.png'], ['101140098', '丝梅特.png'], ['102050090', '赛利亚.png'],
+  ['103000082', '萨拉拉.png'], ['104010124', '风花.png'], ['105110115', '真理.png'],
+]);
 for (const { cardId } of OHR_RELEASES) assert.equal(legacyRarity(getLiveCardVariations(), cardId), 'SR');
 assert.equal(legacyRarity(getLiveCardVariations(), '102050085'), undefined);
 assert.equal(legacyRarity(getLiveCardVariations(), 'unknown'), undefined);
@@ -31,6 +35,8 @@ for (const key of [...keys, adjusted]) {
   const sr = library[key.replace(':OHR', ':SR')];
   assert.equal(library[key].id, sr.id);
   assert.equal(library[key].rarity, 'OHR');
+  assert.equal(library[key].fullName, sr.fullName);
+  assert.deepEqual([library[key].acValue, library[key].power, library[key].damage], [sr.acValue, sr.power, sr.damage]);
   assert.deepEqual(library[key].effects.map(e => e.id), sr.effects.map(e => e.id));
   assert.equal(getCardOwnershipKey(library[key]), key.replace(':adjusted', ''));
   assert.equal(library[sr.id].rarity, 'SR');
@@ -48,7 +54,7 @@ assert.deepEqual(fromPost, mixed);
 assert.deepEqual(decodeDeckShareCode(encodeDeckShareCode(fromPost, refs), refs), [...mixed].sort());
 assert.ok(clientDeck({ id: 'square', name: 'copy', cards: fromPost }, 0, {}).usable);
 assert.equal(clientDeck({ id: 'square', name: 'copy', cards: [...fromPost.slice(0, 49), adjusted] }, 0, {}).usable, false);
-assert.equal(clientDeck({ id: 'square', name: 'copy', cards: [keys[1], ...fromPost.slice(1)] }, 0, {}).usable, false);
+assert.equal(clientDeck({ id: 'square', name: 'copy', cards: ['102050090:OHR', ...fromPost.slice(1)] }, 0, {}).usable, false);
 assert.equal(sandboxCardRef({ id: '102050090', rarity: 'ohr', adjustmentVersion: 'adjusted' }), adjusted);
 assert.equal(sandboxCardRef({ cardRef: '102050090:ohr:adjusted' }), adjusted);
 assert.equal(sandboxCardRef({ id: '102050090', skinEnabled: true }), '102050090');
@@ -69,7 +75,8 @@ for(const c of illustrated) {
   }
 }
 assert.deepEqual(pools.bonus.map(c => c.uniqueId).sort(), keys);
-assert.deepEqual(substituteUnownedOhr([keys[0], adjusted, adjusted, '105110115:SR'], { [keys[1]]: 1 }),
+assert.deepEqual(substituteUnownedOhr(keys, {}), keys.map(key => key.replace(':OHR', ':SR')));
+assert.deepEqual(substituteUnownedOhr([keys[0], adjusted, adjusted, '105110115:SR'], { '102050090:OHR': 1 }),
   ['101100096:SR', adjusted, '102050090:SR:adjusted', '105110115:SR']);
 const list = clientDeck({ id: '1', name: 'OHR', cards: [adjusted, adjusted, '102050090:SR:adjusted'] }, 0,
   clientInventory([{ card_id: '102050090', rarity: 'OHR', quantity: 1 }]));
@@ -92,7 +99,7 @@ assert.deepEqual(full.packs.map(p => p.slice(0, 5)), none.packs);
 assert.equal(full.packsSinceSR, 9);
 assert.equal(full.packsSinceUR, 9);
 assert.equal(full.totalPacks, 59);
-assert.equal(new Set(full.packs.slice(0, 3).map(p => p[5].uniqueId)).size, 3);
+assert.deepEqual(full.packs.slice(0, keys.length).map(p => p[5].uniqueId).sort(), keys);
 assert.ok(full.packs.every(p => p.length === 6 && p[5].rarity === 'OHR'));
 assert.deepEqual(drawPacks(pools, order, pity, {}, sample(0), false), none);
 const prize = drawPacks(pools, { ...order, packType: 'prize' }, pity, {}, max => {
@@ -158,9 +165,13 @@ for (let i = 0; i < 2; i++) {
 for (const { cardId } of OHR_RELEASES) {
   assert.equal(quantity(cardId, 'new'), 1);
   assert.equal(quantity(cardId, 'new', 'SR'), 4);
-  assert.equal(quantity(cardId), cardId === '101100096' ? 1 : 2);
+  assert.equal(quantity(cardId), ['102050090', '105110115'].includes(cardId) ? 2 : 1);
 }
 assert.equal(quantity('101100096', 'old', 'SR'), 7);
+const pairs = keys.flatMap(key => [library[key], library[key]]);
+const afterStockCheck = await onlineDeck(pool, 'new', pairs);
+assert.deepEqual(afterStockCheck.map(c => c.uniqueId), keys.flatMap(key => [key, key.replace(':OHR', ':SR')]));
+assert.ok(pairs.every(c => c.rarity === 'OHR'));
 const saved = Array(4).fill(library[adjusted]);
 const playable = await onlineDeck(pool, 'old', saved);
 assert.deepEqual(playable.map(c => c.rarity), ['OHR', 'OHR', 'SR', 'SR']);

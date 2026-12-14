@@ -13,7 +13,7 @@ import {
 } from '../src/lib/cardAdjustments';
 import { getDeckCardIds } from '../src/lib/deckEntries';
 import { isOhrRef } from '../src/lib/ohr';
-import { decodeDeckShareCode as decode, encodeDeckShareCode as encode } from '../src/lib/deckShareCode';
+import { decodeDeckShareCode as decode, encodeDeckShareCode as encode, firstOhrCatalogRefs } from '../src/lib/deckShareCode';
 import { validateDeckForBattle } from '../src/lib/deckValidation';
 import type { Deck } from '../src/types/game';
 
@@ -53,8 +53,12 @@ function catalog(orderedRefs: string[], expectedSignature: string, expectedHash:
     count: orderedRefs.length, signatureHex, refsSha256, orderedRefs };
 }
 
-catalog(allRefs, '249641f5', '39ce7fc655b67ab4afdce7252cfc4a18443e23bc4935d521cc0e5e7185763aac');
-catalog(originals, 'e46ba43f', '790b8c1dcf1840934eae2b16283a6ffa4c6b4f30fd6dadeada573c422bbcdbd9');
+const firstOhr = firstOhrCatalogRefs(allRefs);
+const firstOhrOriginals = getOriginalCatalogRefs(firstOhr);
+catalog(allRefs, '4b442d67', 'fa0cae4cb97310c151e2a84609f390fc848318ae08d6cb625c62242aedfa6bef');
+catalog(originals, '8d49e657', 'd03cb94ed35f4f146d5ae39f6a4f6b3f67110c33c34d9cf185a9a957855e6d2c');
+catalog(firstOhr, '249641f5', '39ce7fc655b67ab4afdce7252cfc4a18443e23bc4935d521cc0e5e7185763aac');
+catalog(firstOhrOriginals, 'e46ba43f', '790b8c1dcf1840934eae2b16283a6ffa4c6b4f30fd6dadeada573c422bbcdbd9');
 const current = catalog(refs, '12232236', '0e68767abfd2a93558323d9703f31062e7f67530499603173b57713beebb6799');
 const originalOnly = catalog(legacy, '91b27b01', 'ca1ed63dca5e4bf7b76b3f40146e86791c0ccc53c0c2c4d2c2570f81d9bfc163');
 
@@ -137,6 +141,18 @@ const guildCore: Counts = {
   '304020009:R': 2, '304030039:C': 2, '304030075:R': 4,
 };
 const guildCode = 'GihIjIjYOVY1kX2fdZtTRgFcWXj6dQw';
+
+// First-release codes keep their exact OHR and balance version after import.
+for (const [directory, ref, code] of [
+  [firstOhr, '102050090:OHR:adjusted', 'GjiSWQfUNSxN0QZ7Cirhn3Ugjzh9OoY'],
+  [firstOhrOriginals, '102050090:OHR', 'GjORrpD8NOomgLJ0jseQ9AmrSHx9OoY'],
+] as const) {
+  const expected = sort([ref, ref, ...Object.entries(guildCore).flatMap(([id, n]) => Array<string>(n).fill(id))]);
+  assert.equal(encode(expected, directory), code);
+  assert.deepEqual(decode(code, allRefs), expected);
+  assert.deepEqual(decode(encode(expected, allRefs), allRefs), expected);
+  assert.throws(() => decode(code, refs), /卡牌库不匹配/);
+}
 
 // Span the full index range to exercise combinatorial ranks larger than 64 bits.
 function spread(distinct: number) {
@@ -238,6 +254,6 @@ const snapshot = await readFile(path, 'utf8').catch((error: NodeJS.ErrnoExceptio
   throw error;
 });
 if (snapshot !== null) assert.ok(snapshot.replace(/\r\n/g, '\n') === json, path + ' drifted; inspect pins before using --write');
-console.log('PASS Web compatibility: 644 base cards, 652 inventory keys, 654 playable refs, ' +
+console.log('PASS Web compatibility: 644 base cards, 655 inventory keys, 657 playable refs, ' +
   stockCases.length + ' stock cases, ' + vectors.length + ' share vectors, ' +
   Object.keys(rejectDecode).length + ' malformed codes. ' + (snapshot === null ? 'Use --write to export vectors.' : path));

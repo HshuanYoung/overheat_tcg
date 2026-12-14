@@ -2,7 +2,9 @@ extends Button
 
 const UI := preload("res://duel_theme.gd")
 const Piece := preload("res://duel_piece.gd")
-const SLEEVE := preload("res://art/default_card_bg.jpg")
+const Icons := preload("res://duel_icons.gd")
+static var SLEEVE: Texture2D:
+	get: return UI.sleeve
 const TITLE := {"deck":"牌库","grave":"墓地","exile":"放逐"}
 
 var zone: String
@@ -30,6 +32,8 @@ func setup(side: int, key: String, stack: Array, amount: int, pos: Vector2, acti
 	actionable = active
 	position = pos
 	size = Vector2(83,111)
+	tooltip_text = "%s · %d" % [TITLE[zone], count]
+	set_meta("label", "%s %d" % [TITLE[zone], count])
 	flat = true
 	disabled = not cards
 	focus_mode = FOCUS_NONE
@@ -59,10 +63,14 @@ func _draw() -> void:
 	if not disabled and is_hovered():
 		edge = edge.lightened(.35)
 	draw_style_box(UI.style(Color("070e19a8"),edge if count else Color("90a5c232"),6,3 if actionable else 1),box)
+	var zone_tone := UI.GOLD if zone == "deck" else (Color("a5b4fc") if zone == "exile" else Color("c4b5fd"))
 	if face and count and not covered:
 		draw_texture_rect(face,box.grow(-3),false)
-	var strip := Rect2(3,size.y-33,size.x-6,30)
+	else:
+		Icons.draw_icon(self,zone,Vector2(size.x*.5,size.y*.39),20.0,Color(zone_tone,.68 if count else .48))
+	var strip := Rect2(3,size.y-31,size.x-6,28)
 	draw_style_box(UI.style(Color("050914ea"),Color.TRANSPARENT,4),strip)
-	draw_string(UI.bold,strip.position+Vector2(0,22),"%s %d" % [TITLE[zone],count],
-		HORIZONTAL_ALIGNMENT_CENTER,strip.size.x,18,UI.ICE if count else UI.PALE)
+	Icons.draw_icon(self,zone,strip.position+Vector2(18,14),9.2,zone_tone if count else Color(zone_tone,.45))
+	draw_string(UI.bold,strip.position+Vector2(30,20),str(count),
+		HORIZONTAL_ALIGNMENT_CENTER,strip.size.x-32,18,UI.ICE if count else UI.PALE)
 	Piece.draw_orders(self,orders,seat,Vector2(size.x*.5,14),3)

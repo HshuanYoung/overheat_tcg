@@ -1,7 +1,16 @@
 extends Node
 const UI := preload("res://duel_theme.gd")
 const Front := preload("res://site_front.gd")
+const Offers := preload("res://pack_offers.gd")
+const Stage := preload("res://pack_stage.gd")
+const Receipt := preload("res://pack_receipt.gd")
+const AREA := Rect2(0,0,1600,740)
+const POSTS_PER_PAGE := 6
+const CARDS_PER_PAGE := 8
 signal inspect(card: Dictionary)
+var offers: Offers
+var stage: Stage
+var generation := 0
 var net: Node
 var front: Front
 var cards := {}
@@ -22,6 +31,11 @@ func setup(session: Node, screen: Front, catalog: Dictionary) -> void:
 	cards = catalog
 
 func reset() -> void:
+	generation += 1
+	offers = null
+	stage = null
+	pack_type = "basic"
+	index = 0
 	pending = {}
 	packs = []
 	posts = []
@@ -31,74 +45,63 @@ func reset() -> void:
 	busy = false
 
 func store(kind := "basic") -> void:
-	if busy:
+	if busy or not net.authenticated:
 		return
 	pack_type = kind if not pending else pending.packType
 	front.lobby("store")
 	packs = []
-	var p := front.panel
-	var basic := pack_type=="basic"
-	var price := 10 if basic else 20
-	UI.picture(p,load("res://art/site/"+pack_type+".jpg"),Rect2(56,135,322,454))
-	for i in 2:
-		UI.button(p,["基础卡包","奖品卡包"][i],Rect2(426+i*240,141,224,65),store.bind(["basic","prize"][i]),UI.GOLD if (i==0)==basic else Color.TRANSPARENT).disabled = not pending.is_empty()
-	var tip := "每包 5 张，另有 0.1% 概率额外获得 1 张 OHR。" if front.profile.get("ohrDropsEnabled",true) else "每包 5 张。额外 OHR 掉落暂未开启。"
-	UI.text(p,tip if basic else "奖品卡包不含额外 OHR。",Rect2(431,229,442,86),23,UI.PALE)
-	if pending:
-		UI.text(p,"上次开包结果尚未确认。",Rect2(432,341,400,64),22,UI.RED)
-		UI.button(p,"重新查询并完成开包",Rect2(425,425,457,73),_buy.bind(pending.count),UI.GOLD)
+	stage = null
+	index = 0
+	offers = Offers.new()
+	UI.place(front.panel,offers,AREA)
+	offers.present(front.profile,pending)
+	offers.purchase.connect(_purchase)
+
+func _purchase(kind: String, count: int) -> void:
+	if busy or packs or (pending and pending.packType!=kind):
 		return
-	for i in 3:
-		var count: int = [1,10,50][i]
-		UI.button(p,"开启 %d 包       %d 金币"%[count,price*count],Rect2(426,337+88*i,462,73),_buy.bind(count),UI.GOLD if i==0 else Color.TRANSPARENT,25)
+	pack_type = kind
+	await _buy(count)
 
 func _buy(count: int) -> void:
-	if busy:
+	if busy or packs or not net.authenticated or front.active!="store":
 		return
 	if not pending:
 		pending = {"packType":pack_type,"count":count,"requestId":Crypto.new().generate_random_bytes(16).hex_encode()}
+	var ticket := generation
 	busy = true
+	offers.lock()
 	front.notice.text = "正在开包…"
 	var result: Dictionary = await net.api("/api/store/buy-pack",pending)
+	if ticket!=generation:
+		return
 	busy = false
 	if not net.authenticated:
 		return
-	if result.get("packs") is Array and result.packs.size()==count:
-		pending = {}
-		packs = result.packs
-		front.profile.coins = result.get("newCoins",front.profile.coins)
-		_show_pack(0)
-	else:
-		if int(result.get("statusCode",0)) in [400,403,409,422]:
+	if not Receipt.valid(result,pending,cards):
+		# Only a definitive rejection releases the order number. An incomplete
+		# receipt may represent a committed purchase whose response was lost.
+		if int(result.get("statusCode",0)) in [400,403,404,409,422]:
 			pending = {}
 		store(pack_type)
-		front.notice.text = result.get("error","开包未确认，请重试。")
-
-func _show_pack(n: int) -> void:
-	index = n
-	front.lobby("store")
-	var p := front.panel
-	var group: Array = packs[n]
-	var total := 0
-	for pack in packs:
-		total += pack.size()
-	UI.text(p,"第 %d / %d 包      共 %d 张"%[n+1,packs.size(),total],Rect2(41,116,627,65),27,UI.GOLD,true)
-	if group.size()>5:
-		UI.text(p,"额外获得 OHR",Rect2(624,116,270,65),26,UI.GOLD,true,true)
-	var width := 865.0/group.size()
-	for i in group.size():
-		var item: Dictionary = group[i]
-		var ref := str(item.get("uniqueId",str(item.id)+":"+str(item.rarity)))
-		if not cards.has(ref):
-			continue
-		var card: Dictionary = cards[ref]
-		var tile := UI.button(p,"",Rect2(39+i*width,200,width-8,310),inspect.emit.bind(card))
-		UI.picture(tile,UI.face(card),Rect2(4,4,width-16,211))
-		UI.text(tile,card.name,Rect2(4,214,width-16,57),18,UI.ICE,true,true)
-		UI.text(tile,card.rarity,Rect2(4,269,width-16,36),21,UI.GOLD,true,true)
-	UI.button(p,"上一包",Rect2(40,548,227,65),_show_pack.bind(n-1)).disabled=n==0
-	UI.button(p,"继续选购",Rect2(291,548,353,65),store.bind(pack_type),UI.GOLD)
-	UI.button(p,"下一包",Rect2(665,548,227,65),_show_pack.bind(n+1)).disabled=n+1==packs.size()
+		front.notice.text = result.get("error","开包结果未确认，请重试原订单。")
+		return
+	pending = {}
+	packs = result.packs
+	for field in ["coins","cardCrystals","totalPacks","packsSinceSR","packsSinceUR"]:
+		var source: String = {"coins":"newCoins","cardCrystals":"newCardCrystals"}.get(field,field)
+		if result.has(source):
+			front.profile[field] = result[source]
+	front.notice.text = ""
+	offers.hide()
+	offers.queue_free()
+	offers = null
+	stage = Stage.new()
+	UI.place(front.panel,stage,AREA)
+	stage.inspect.connect(inspect.emit)
+	stage.page_changed.connect(func(n: int): index=n)
+	stage.closed.connect(store.bind(pack_type))
+	stage.start(packs,cards)
 
 func square() -> void:
 	if busy:
@@ -125,31 +128,33 @@ func _list(n: int) -> void:
 	page = n
 	front.lobby("square")
 	var p := front.panel
-	var field := Front.field(p,Rect2(39,121,659,61),"搜索套牌、标签或作者")
+	var field := Front.field(p,Rect2(76,28,1196,65),"搜索套牌、标签或作者")
 	field.text = search
 	field.text_submitted.connect(_filter)
-	UI.button(p,"搜索",Rect2(720,121,170,61),func(): _filter(field.text),UI.GOLD)
+	Front.button(p,"search","搜索",Rect2(1294,28,228,65),func(): _filter(field.text),true)
 	if not results:
-		UI.text(p,"暂无符合条件的套牌",Rect2(40,218,850,280),26,UI.PALE,false,true)
-	for i in mini(4,results.size()-n*4):
-		var post: Dictionary = results[n*4+i]
-		var tile := UI.button(p,"",Rect2(39,204+i*86,851,76),_preview.bind(post,0))
-		UI.text(tile,post.name,Rect2(18,3,550,40),23,UI.ICE,true)
-		UI.text(tile,post.authorName+"   ·   "+str(post.description).replace("\n"," "),Rect2(18,40,704,31),18,UI.PALE)
-		UI.text(tile,"查看  ›",Rect2(714,6,125,62),21,UI.GOLD,true,true)
-	_pages(p,n,results.size(),4,_list)
+		UI.text(p,"暂无符合条件的套牌",Rect2(40,218,1520,280),26,UI.PALE,false,true)
+	for i in mini(POSTS_PER_PAGE,results.size()-n*POSTS_PER_PAGE):
+		var post: Dictionary = results[n*POSTS_PER_PAGE+i]
+		var box := Rect2(76+i%2*735,125+floori(i/2.0)*163,710,142)
+		var tile := Front.button(p,"post_%d"%i,"",box,_preview.bind(post,0))
+		Front.icon(tile,"square",Rect2(26,41,54,54),Color("56d9c5"))
+		UI.text(tile,post.name,Rect2(106,17,520,54),27,UI.ICE,true)
+		UI.text(tile,post.authorName+"   ·   "+str(post.description).replace("\n"," "),Rect2(106,71,539,50),20,UI.PALE)
+		Front.icon(tile,"right",Rect2(650,52,36,36),UI.PALE)
+	_pages(p,n,results.size(),POSTS_PER_PAGE,_list)
 
 func _pages(p: Control,n: int,total: int,limit: int,fn: Callable) -> void:
-	UI.button(p,"上一页",Rect2(40,564,187,62),fn.bind(n-1)).disabled=n==0
-	UI.text(p,"%d / %d"%[n+1,maxi(1,ceili(float(total)/limit))],Rect2(262,564,411,62),22,UI.PALE,false,true)
-	UI.button(p,"下一页",Rect2(703,564,187,62),fn.bind(n+1)).disabled=(n+1)*limit>=total
+	Front.button(p,"prev","上一页",Rect2(416,638,200,66),fn.bind(n-1)).disabled=n==0
+	UI.text(p,"%d / %d"%[n+1,maxi(1,ceili(float(total)/limit))],Rect2(645,638,310,66),22,UI.PALE,false,true)
+	Front.button(p,"next","下一页",Rect2(984,638,200,66),fn.bind(n+1)).disabled=(n+1)*limit>=total
 
 func _preview(post: Dictionary,n: int) -> void:
 	selected = post
 	front.lobby("square")
 	var p := front.panel
-	UI.text(p,post.name,Rect2(38,119,504,67),25,UI.ICE,true)
-	UI.button(p,"复制到我的卡组",Rect2(588,119,303,67),_copy.bind(post.id),UI.GOLD)
+	UI.text(p,post.name,Rect2(76,28,1095,64),30,UI.ICE,true)
+	Front.button(p,"copy","复制到我的卡组",Rect2(1190,28,332,67),_copy.bind(post.id),true)
 	var groups := {}
 	for entry in post.cards:
 		var key: String = str(entry.get("id","")) if entry is Dictionary else str(entry)
@@ -159,16 +164,16 @@ func _preview(post: Dictionary,n: int) -> void:
 					key=ref
 					break
 		groups[key]=groups.get(key,0)+1
-	for i in mini(6,groups.size()-n*6):
-		var key: String = groups.keys()[n*6+i]
+	for i in mini(CARDS_PER_PAGE,groups.size()-n*CARDS_PER_PAGE):
+		var key: String = groups.keys()[n*CARDS_PER_PAGE+i]
 		if not cards.has(key):
 			continue
 		var card: Dictionary = cards[key]
-		var tile := UI.button(p,"",Rect2(39+143*i,208,136,308),inspect.emit.bind(card))
-		UI.picture(tile,UI.face(card),Rect2(4,5,128,198))
-		UI.text(tile,card.name,Rect2(4,204,128,58),18,UI.ICE,true,true)
-		UI.text(tile,"%s  × %d"%[card.rarity,groups[key]],Rect2(4,263,128,40),20,UI.GOLD,true,true)
-	_pages(p,n,groups.size(),6,func(num):_preview(post,num))
+		var tile := Front.button(p,"card_%d"%i,"",Rect2(62+185*i,153,177,405),inspect.emit.bind(card))
+		UI.picture(tile,UI.face(card),Rect2(4,5,169,240))
+		UI.text(tile,card.name,Rect2(5,248,167,90),20,UI.ICE,true,true)
+		UI.text(tile,"%s  × %d"%[card.rarity,groups[key]],Rect2(4,342,169,39),22,UI.GOLD,true,true)
+	_pages(p,n,groups.size(),CARDS_PER_PAGE,func(num):_preview(post,num))
 
 func _copy(id: String) -> void:
 	if busy:

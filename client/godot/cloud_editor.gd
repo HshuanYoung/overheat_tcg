@@ -363,7 +363,7 @@ func _share() -> void:
 	if not source or saving or violation or dialog.visible:
 		return
 	var refs := PackedStringArray(cards.map(func(entry): return entry.id))
-	var code := str(source.engine.encode_code(refs))
+	var code := source.encode_code(refs)
 	if not code:
 		_message(Catalog.ERRORS.get(source.engine.last_error(),"请核对卡组后重试。"),UI.RED)
 		return

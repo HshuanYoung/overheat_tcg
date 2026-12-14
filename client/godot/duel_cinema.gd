@@ -3,6 +3,7 @@ extends Control
 # A presentation clock, never a rules clock. The server owns the start and
 # end instants. A local engine instead emits an ordered batch per command.
 const UI := preload("res://duel_theme.gd")
+const Icons := preload("res://duel_icons.gd")
 const Slots := preload("res://duel_slots.gd")
 const Cut := preload("res://duel_cut.gd")
 const Cue := preload("res://duel_cue.gd")
@@ -37,7 +38,7 @@ func _ready() -> void:
 	mouse_filter=MOUSE_FILTER_STOP
 	add_child(audio)
 	add_child(cut)
-	skip_button=UI.button(self,"跳过",Rect2(1290,811,154,62),skip,Color.TRANSPARENT,22)
+	skip_button=Icons.icon_button(self,"fast_forward",Rect2(1372,811,72,62),skip,"跳过",Color.TRANSPARENT,13.5)
 	skip_button.focus_mode=FOCUS_NONE
 	skip_button.add_theme_stylebox_override("normal",UI.style(Color("090f1be8"),Color("e3bd78"),16))
 	reset()

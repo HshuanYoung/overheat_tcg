@@ -1,4 +1,5 @@
 import type { CinemaEvent } from '../lib/duelCinema';
+import type { MovieFrame } from './duelMovie';
 
 type Ctx = CanvasRenderingContext2D;
 export type Point = { x: number; y: number; w: number; h: number };
@@ -193,7 +194,7 @@ function trail(ctx:Ctx,a:Point,b:Point,t:number,tone:string,lift:number) {
   }
 }
 
-function play(ctx:Ctx,w:number,h:number,e:CinemaEvent,img:HTMLImageElement,pair:Pair,ms:number,quiet:boolean) {
+function play(ctx:Ctx,w:number,h:number,e:CinemaEvent,img:HTMLImageElement,pair:Pair,ms:number,quiet:boolean,shot?:MovieFrame) {
   const rank=e.card?.rarity||'C';
   const tone=hues[rank]||hues.C;
   const ratio=img?.naturalWidth ? img.naturalWidth/img.naturalHeight : .728;
@@ -205,15 +206,35 @@ function play(ctx:Ctx,w:number,h:number,e:CinemaEvent,img:HTMLImageElement,pair:
   const progress=leaving>0 ? leaving : arriving;
   const path=blend(a,b,progress,quiet?0:38);
   const pos=rank==='OHR' ? contain(path,ratio) : path;
-  shade(ctx,w,h,amount*.78);
-  if(!quiet)trail(ctx,a,b,progress,tone,38);
-  const r=rim(ctx,pos,quiet?0:ms/3500,tone,rank,quiet);
-  card(ctx,img,pos,quiet?0:Math.sin(progress*Math.PI)*.11,1,r);
+  const mix=shot ? smooth(0,140,shot.fadeInMs)*smooth(0,200,shot.remainingMs) : 0;
+  if(mix<1){
+    shade(ctx,w,h,amount*.78);
+    if(!quiet)trail(ctx,a,b,progress,tone,38);
+    const r=rim(ctx,pos,quiet?0:ms/3500,tone,rank,quiet);
+    card(ctx,img,pos,quiet?0:Math.sin(progress*Math.PI)*.11,1,r);
+  }
+  let movieBottom=h;
+  if(shot && mix>0) {
+    const video=shot.video;
+    const box=contain({x:w*.5,y:h*.5,w,h},video.videoWidth/video.videoHeight);
+    const x=(w-box.w)*.5, y=(h-box.h)*.5;
+    movieBottom=y+box.h;
+    // Fill only the letterbox bars so the image gets a single crossfade.
+    ctx.save();
+    ctx.globalAlpha=mix;
+    ctx.fillStyle='#060818';
+    if(x>0){ctx.fillRect(0,0,x,h);ctx.fillRect(w-x,0,x,h);}
+    if(y>0){ctx.fillRect(0,0,w,y);ctx.fillRect(0,h-y,w,y);}
+    ctx.drawImage(video,x,y,box.w,box.h);
+    ctx.restore();
+  }
   if(e.card && amount>0) {
     ctx.save();
     ctx.globalAlpha=amount;
     const size=Math.max(15,Math.min(w*.048,h*.037));
-    caption(ctx,e.card.name,rank,w*.5,Math.min(h-size*1.45,stage.y+stage.h*.5+size*1.72),
+    const labelY=Math.min(h-size*1.45,stage.y+stage.h*.5+size*1.72);
+    const movieY=Math.min(h-size*1.9,movieBottom+size*1.8);
+    caption(ctx,e.card.name,rank,w*.5,lerp(labelY,movieY,mix),
       Math.min(w*.96,Math.max(width*1.76,size*13)),size,tone);
     ctx.restore();
   }
@@ -300,10 +321,10 @@ function destroy(ctx:Ctx,e:CinemaEvent,img:HTMLImageElement,[a,b]:Pair,t:number,
 }
 
 export function drawCinemaFrame(ctx:Ctx,w:number,h:number,e:CinemaEvent,ms:number,
-    pair:Pair,img:HTMLImageElement,back:HTMLImageElement,quiet:boolean) {
+    pair:Pair,img:HTMLImageElement,back:HTMLImageElement,quiet:boolean,shot?:MovieFrame) {
   const t=clamp(ms/e.ms);
   const [a,b]=pair;
-  if(e.kind==='play')return play(ctx,w,h,e,img,pair,ms,quiet);
+  if(e.kind==='play')return play(ctx,w,h,e,img,pair,ms,quiet,shot);
   if(e.kind==='destroy')return destroy(ctx,e,img,pair,t,quiet);
   if(e.kind==='attack'||e.kind==='defend'){
     const guard=e.kind==='defend';

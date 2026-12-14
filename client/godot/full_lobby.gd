@@ -18,6 +18,8 @@ var checkpoint: String
 var starter: Array
 var current: Dictionary
 var cards := {}
+const SECOND_OHR := ["101140098:OHR","103000082:OHR","104010124:OHR"]
+var _later_printings := {}
 var decklist: Array
 var filtered: Array
 var imported: Array
@@ -53,6 +55,27 @@ func open(path: String, default_code: String) -> void:
 	if prepare(default_code):
 		_screen()
 
+func select_site_catalog(count: int) -> bool:
+	# Store, collection and sandbox hold this dictionary by reference.
+	# Restrict only the known earlier release, never truncate by position.
+	if count not in [654,657]:
+		return false
+	if count==654 and cards.size()==657:
+		if not cards.has_all(SECOND_OHR):
+			return false
+		for ref in SECOND_OHR:
+			_later_printings[ref]=cards[ref]
+			cards.erase(ref)
+	elif count==657 and _later_printings:
+		cards.merge(_later_printings)
+		_later_printings.clear()
+	return cards.size()==count
+
+func encode_code(refs: PackedStringArray) -> String:
+	if _later_printings:
+		return engine.encode_code(refs,true)
+	return engine.encode_code(refs)
+
 func prepare(default_code: String) -> bool:
 	if not engine:
 		if not ClassDB.class_exists("OverheatFullSession"):
@@ -67,7 +90,7 @@ func prepare(default_code: String) -> bool:
 		for card in result.get("cards",[]):
 			card.zone = "library"
 			cards[card.uniqueId] = card
-		if cards.size() != 654:
+		if cards.size() != 657:
 			cards.clear()
 			problem.emit("卡库数据不完整，请检查安装内容。")
 			return false
@@ -172,7 +195,7 @@ func _import_grid(error := "") -> void:
 		UI.text(grid,error,Rect2(59,510,910,76),24,UI.RED,true)
 		UI.button(grid,"载入示例牌组",Rect2(59,629,308,75),_example,UI.GOLD)
 		UI.text(grid,"可用示例熟悉导入流程",Rect2(387,630,484,74),21,UI.PALE)
-		UI.picture(detail,load("res://art/default_card_bg.jpg"),Rect2(1101,184,421,566))
+		UI.picture(detail,UI.sleeve,Rect2(1101,184,421,566))
 		return
 	filtered = _group(imported)
 	_grid()

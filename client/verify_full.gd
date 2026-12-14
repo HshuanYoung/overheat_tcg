@@ -32,7 +32,7 @@ func _shot(label: String) -> void:
 
 func _press(node: Node, label: String) -> void:
 	for child in node.get_children():
-		if child is Button and child.text == label and child.is_visible_in_tree() and not child.disabled:
+		if child is Button and (child.text == label or child.get_meta("label","") == label or child.tooltip_text == label) and child.is_visible_in_tree() and not child.disabled:
 			child.pressed.emit()
 			return
 	check(false,"button "+label)
@@ -95,7 +95,7 @@ func _open() -> void:
 	full = game.full
 	full.problem.connect(func(msg): check(false,"unexpected problem "+msg))
 	game._open_full()
-	check(full.visible and full.cards.size() == 650,"catalog")
+	check(full.visible and full.cards.size() == 657,"catalog")
 	await process_frame
 
 func _restore() -> void:
@@ -123,7 +123,7 @@ func _catalog() -> void:
 	_press(full,"全部颜色")
 	_press(full,"全部")
 	_type("102050090")
-	check(full.filtered.size()==2,"adjusted entries")
+	check(full.filtered.size()==4,"SR and OHR with adjusted entries")
 	full._choose(full.filtered[1])
 	check(full.preview.uniqueId.ends_with(":adjusted"),"adjusted face")
 	await _shot("adjusted")
@@ -140,12 +140,12 @@ func _catalog() -> void:
 		check(face!=null,"missing art "+ref)
 		if face:
 			seen[face.resource_path]=true
-	check(seen.size()==649 and UI.cache.size()<=32,"649 distinct images and bounded cache")
+	check(seen.size()==655 and UI.cache.size()<=32,"655 distinct images and bounded cache")
 	var mixed: Array = full.starter.duplicate()
 	mixed[0]="102050090:SR"
 	mixed[1]="102050090:SR:adjusted"
 	check(full.engine.encode_code(PackedStringArray(mixed))=="" and full.engine.last_error()=="versions","mixed versions rejected")
-	print("CATALOG 650 legal practice decks, 649 images, alternate printings, filters and versions")
+	print("CATALOG 657 legal practice decks, 655 images, alternate printings, filters and versions")
 
 func _retire() -> void:
 	if failed:

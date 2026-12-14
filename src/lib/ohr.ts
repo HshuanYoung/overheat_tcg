@@ -4,7 +4,10 @@ import type { Rarity } from '../types/game';
 // A rules adjustment shares its art and stock with the corresponding OHR.
 export const OHR_RELEASES = [
   { cardId: '101100096', fileName: '柯莉尔.png', baseRarity: 'SR' },
+  { cardId: '101140098', fileName: '丝梅特.png', baseRarity: 'SR' },
   { cardId: '102050090', fileName: '赛利亚.png', baseRarity: 'SR' },
+  { cardId: '103000082', fileName: '萨拉拉.png', baseRarity: 'SR' },
+  { cardId: '104010124', fileName: '风花.png', baseRarity: 'SR' },
   { cardId: '105110115', fileName: '真理.png', baseRarity: 'SR' },
 ] as const satisfies readonly { cardId: string; fileName: string; baseRarity: Exclude<Rarity, 'OHR'> }[];
 

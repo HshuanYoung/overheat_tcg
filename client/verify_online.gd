@@ -45,7 +45,7 @@ func _press(node, label: String) -> void:
 	if failed:
 		return
 	for child in node.get_children():
-		if child is Button and child.text == label and child.visible and not child.disabled:
+		if child is Button and (child.text == label or child.get_meta("label","") == label or child.tooltip_text == label) and child.visible and not child.disabled:
 			child.pressed.emit()
 			return
 	check(false,"button "+label)

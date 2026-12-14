@@ -42,7 +42,7 @@ func _shot(label: String) -> void:
 
 func _press(parent: Node, words: String) -> void:
 	for item in parent.get_children():
-		if item is Button and item.is_visible_in_tree() and item.text == words and not item.disabled:
+		if item is Button and item.is_visible_in_tree() and (item.text == words or item.get_meta("label","") == words or item.tooltip_text == words) and not item.disabled:
 			item.pressed.emit()
 			button_count += 1
 			return

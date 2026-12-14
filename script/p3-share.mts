@@ -11,7 +11,7 @@ import { initServerCardLibrary, SERVER_CARD_LIBRARY as library } from '../server
 import { getLiveCardInventoryVariations } from '../server/card_inventory';
 import { ServerGameService } from '../server/ServerGameService';
 import { getCardOwnershipKey, getOriginalCatalogRefs, isAdjustedCard } from '../src/lib/cardAdjustments';
-import { decodeDeckShareCode as decode, encodeDeckShareCode as encode } from '../src/lib/deckShareCode';
+import { decodeDeckShareCode as decode, encodeDeckShareCode as encode, firstOhrCatalogRefs } from '../src/lib/deckShareCode';
 import { isOhrRef } from '../src/lib/ohr';
 
 const args = process.argv.slice(2);
@@ -21,11 +21,15 @@ await initServerCardLibrary();
 const sorted = (refs: string[]) => [...refs].sort((a, b) => a.localeCompare(b));
 const current = sorted([...new Set(Object.values(library).map(c => c.uniqueId))]);
 const originals = getOriginalCatalogRefs(current);
+const firstOhr = firstOhrCatalogRefs(current);
+const firstOhrOriginals = getOriginalCatalogRefs(firstOhr);
 const preOhr = current.filter(ref => !isOhrRef(ref));
 const legacy = getOriginalCatalogRefs(preOhr);
 const digest = (refs: string[]) => createHash('sha256').update(refs.join('\n')).digest('hex');
-assert.equal(digest(current), '39ce7fc655b67ab4afdce7252cfc4a18443e23bc4935d521cc0e5e7185763aac');
-assert.equal(digest(originals), '790b8c1dcf1840934eae2b16283a6ffa4c6b4f30fd6dadeada573c422bbcdbd9');
+assert.equal(digest(current), 'fa0cae4cb97310c151e2a84609f390fc848318ae08d6cb625c62242aedfa6bef');
+assert.equal(digest(originals), 'd03cb94ed35f4f146d5ae39f6a4f6b3f67110c33c34d9cf185a9a957855e6d2c');
+assert.equal(digest(firstOhr), '39ce7fc655b67ab4afdce7252cfc4a18443e23bc4935d521cc0e5e7185763aac');
+assert.equal(digest(firstOhrOriginals), '790b8c1dcf1840934eae2b16283a6ffa4c6b4f30fd6dadeada573c422bbcdbd9');
 assert.equal(digest(preOhr), '0e68767abfd2a93558323d9703f31062e7f67530499603173b57713beebb6799');
 assert.equal(digest(legacy), 'ca1ed63dca5e4bf7b76b3f40146e86791c0ccc53c0c2c4d2c2570f81d9bfc163');
 assert.deepEqual(sorted(getLiveCardInventoryVariations().map(c => c.uniqueId)), originals);
@@ -105,6 +109,7 @@ function verify(executable: string) {
   assert.deepEqual(catalogs.get(snapshot.legacyCatalogVersion), legacy);
   const tasks: { label: string; input: string; expected: string }[] = [];
   const add = (label: string, input: string, expected: string) => tasks.push({ label, input, expected });
+  const firstOhrSet = new Set(firstOhr);
   let random = 0, roundTrips = 0;
 
   function positive(label: string, input: string[], old: boolean, pin?: string, expectedVerdict?: string) {
@@ -117,10 +122,16 @@ function verify(executable: string) {
       assert.deepEqual(decode(pin, current), exact, label);
       add(label + ' historical', pin, 'OK ' + status + ' ' + exact.join(' '));
     }
-    if (input.every(ref => !ref.endsWith(':adjusted'))) {
-      const code652 = encode(input, originals);
-      assert.deepEqual(decode(code652, current), exact, label);
-      add(label + ' unadjusted', code652, 'OK ' + status + ' ' + exact.join(' '));
+    const unadjusted = input.every(ref => !ref.endsWith(':adjusted'));
+    const directories = unadjusted ? [originals] : [];
+    if (input.every(ref => firstOhrSet.has(ref))) {
+      directories.push(firstOhr);
+      if (unadjusted) directories.push(firstOhrOriginals);
+    }
+    for (const directory of directories) {
+      const compatCode = encode(input, directory);
+      assert.deepEqual(decode(compatCode, current), exact, label);
+      add(label + ' catalog ' + directory.length, compatCode, 'OK ' + status + ' ' + exact.join(' '));
     }
     if (expectedVerdict) assert.equal(status, expectedVerdict, label);
     add(label + ' encode', (old ? 'legacy ' : 'encode ') + input.join(' '), 'OK ' + code);

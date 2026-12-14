@@ -8,6 +8,7 @@ import express from 'express';
 import { registerWebRoutes } from '../server/webRoutes.ts';
 import { webPages } from '../src/lib/webPages.ts';
 import { webFetch } from '../src/auth.ts';
+import { checkWebSession, managementDestination } from '../src/webSession.ts';
 import { applyCardQuantity } from '../src/lib/webInventory.ts';
 
 const oldCollection = { rare: 3, common: 4 };
@@ -23,6 +24,18 @@ const oldLinks = ['/battle', '/battle/test', '/practice', '/sandbox', '/friend-m
 assert.match(home, /id="hero-btn-download"/);
 assert.equal(home.match(/href="\/web\/"/g)?.length, 3);
 assert.doesNotMatch(home, /hsyoung\.icu|id="root"/);
+assert.match(home, /id="nav-rulebook"[^]*id="nav-login"[^]*id="nav-register"/);
+assert.match(home, /data-mobile-action="rulebook"[^]*id="mobile-nav-login"[^]*id="mobile-nav-register"/);
+assert.match(home, /<dialog id="account-dialog"/);
+assert.match(home, /src="\/assets\/account-[^"]+\.js"/);
+assert.doesNotMatch(home, /showcase\/account\.ts|vendor-react/);
+assert.doesNotMatch(management, /<form|type="password"|登录网页管理|vendor-react/);
+for (const path of ['/store', '/deck-builder?id=42', '/collection/index.html?tab=DECKS#card', '/ai-pair/']) {
+  assert.equal(managementDestination(path), path);
+}
+for (const path of [null, '', '/battle', '/web/../api', '//example.invalid/store', 'https://example.invalid/store', '/store\\foo']) {
+  assert.equal(managementDestination(path), '/web/');
+}
 assert.match(management, /id="root"/);
 assert.match(management, /src="\/assets\/index-/);
 const data = read('showcase/data.js');
@@ -53,6 +66,11 @@ registerWebRoutes(app, dist);
 app.use(express.static(dist));
 app.get('/expired', (_req, res) => res.status(401).end());
 app.get('/forbidden', (_req, res) => res.status(403).end());
+app.get('/api/user/profile', (req, res) => {
+  if (req.headers.authorization === 'Bearer current') return res.json({ uid: 'test' });
+  if (req.headers.authorization === 'Bearer offline') return res.status(503).end();
+  return res.status(401).end();
+});
 const server = app.listen(0, '127.0.0.1');
 try {
   await once(server, 'listening');
@@ -80,6 +98,15 @@ try {
     removeItem: (key: string) => storage.delete(key)
   }, configurable: true });
   const current = { headers: { Authorization: 'Bearer current' } };
+  assert.equal((await checkWebSession(site)).state, 'active');
+  storage.set('token', 'offline');
+  assert.equal((await checkWebSession(site)).state, 'unavailable');
+  assert.equal(storage.get('token'), 'offline');
+  storage.set('token', 'previous');
+  const pending = checkWebSession(site);
+  storage.set('token', 'current');
+  assert.equal((await pending).state, 'changed');
+  assert.equal(storage.get('token'), 'current');
   await webFetch(site + '/expired', { headers: { Authorization: 'Bearer previous' } });
   await webFetch(site + '/forbidden', current);
   assert.equal(expired, 0);
@@ -87,7 +114,14 @@ try {
   await webFetch(site + '/expired', current);
   assert.equal(expired, 1);
   assert.equal(storage.size, 0);
-  console.log('PASS: showcase, links, management deep links, SPA fallback, management-only bundle and HTTP session expiry');
+  assert.equal((await checkWebSession(site)).state, 'guest');
+  for (const [token, user] of [['previous', '{"uid":"test"}'], ['current', '{"uid":"other"}'], ['current', 'invalid']]) {
+    storage.set('token', token);
+    storage.set('user', user);
+    assert.equal((await checkWebSession(site)).state, 'expired');
+    assert.equal(storage.size, 0);
+  }
+  console.log('PASS: public sign-in, management entry, return URLs, SPA fallback, battle exclusion and session checks');
 } finally {
   server.close();
   server.closeAllConnections();

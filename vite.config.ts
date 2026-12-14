@@ -3,14 +3,12 @@ import react from '@vitejs/plugin-react';
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'path';
 import { defineConfig, loadEnv, type Connect } from 'vite';
-import { webPages } from './src/lib/webPages';
-
-const managementPages = [...webPages, '/ai-pair'];
+import { managementPages } from './src/lib/webPages';
 
 function routePages(development: boolean): Connect.NextHandleFunction {
   return (req, _res, next) => {
     const pathname = req.url?.split('?')[0] || '/';
-    if (managementPages.includes(pathname.replace(/\/$/, ''))) {
+    if (managementPages.includes(pathname.replace(/\/index\.html$/, '').replace(/\/$/, ''))) {
       req.url = development ? '/index.html' : '/web/index.html';
     } else if (development && (pathname === '/' || pathname === '/index.html')) {
       req.url = '/showcase/index.html';
@@ -32,9 +30,11 @@ export default defineConfig(({ mode }) => {
         server.middlewares.use(routePages(false));
       },
       generateBundle(_, bundle) {
-        // Keep the public site free of the React app and login bootstrap.
+        // The public site shares session checks but never loads the management UI.
         const page = bundle['index.html'];
         if (page?.type !== 'asset') this.error('Missing management entry');
+        const account = Object.values(bundle).find(chunk => chunk.type === 'chunk' && chunk.name === 'account' && chunk.isEntry);
+        if (!account) this.error('Missing showcase account entry');
         for (const route of managementPages) {
           this.emitFile({ type: 'asset', fileName: route.slice(1) + '/index.html', source: page.source });
         }
@@ -46,7 +46,9 @@ export default defineConfig(({ mode }) => {
       location.replace(route + '/index.html' + location.search + location.hash);
     }
   </script>`;
-        page.source = readFileSync('showcase/index.html', 'utf8').replace('</title>', '</title>\n  ' + fallback);
+        page.source = readFileSync('showcase/index.html', 'utf8')
+          .replace('</title>', '</title>\n  ' + fallback)
+          .replace('/showcase/account.ts', '/' + account.fileName);
         const files = ['styles.css', 'data.js', 'app.js',
           ...readdirSync('showcase/media').filter(name => /\.(?:webp|png|jpe?g)$/i.test(name)).map(name => 'media/' + name)];
         for (const file of files) {
@@ -71,6 +73,7 @@ export default defineConfig(({ mode }) => {
     },
     build: {
       rollupOptions: {
+        input: { index: path.resolve('index.html'), account: path.resolve('showcase/account.ts') },
         output: {
           manualChunks(id) {
             if (!id.includes('node_modules')) {

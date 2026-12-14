@@ -5,14 +5,15 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>神蚀创痕 · OVERHEAT TCG</title>
   <meta name="description" content="《神蚀创痕》（OVERHEAT TCG）：在神蚀的创痕中，寻找最后的希望。" />
-  <link rel="stylesheet" href="/showcase/styles.css" />
+  <link rel="stylesheet" href="/showcase/styles.css?v=2" />
   <script defer src="/showcase/data.js"></script>
   <script defer src="/showcase/app.js"></script>
+  <script type="module" src="/showcase/account.ts"></script>
 </head>
 <body>
   <div class="tactical-grid-bg" aria-hidden="true"></div>
 
-  <!-- 顶部导航栏：主页 / 下载 / 网页端 / 简易规则书 -->
+  <!-- 顶部导航栏 -->
   <header class="navbar" id="navbar">
     <div class="container nav-inner">
       <a href="#top" class="brand" aria-label="神蚀创痕主页">
@@ -36,6 +37,12 @@
           <span class="nav-ico" data-icon="book"></span>
           <span>简易规则书</span>
         </button>
+        <div class="account-links">
+          <button type="button" class="nav-link" id="nav-login" data-account="login" aria-haspopup="dialog">登录</button>
+          <button type="button" class="nav-link nav-register" id="nav-register" data-account="register" aria-haspopup="dialog">注册</button>
+          <a class="nav-link account-name" href="/profile/" hidden></a>
+          <button type="button" class="nav-link" id="nav-logout" data-account="logout" hidden>退出登录</button>
+        </div>
       </nav>
 
       <button type="button" class="nav-menu-btn" id="mobile-menu-toggle" aria-label="打开导航菜单" aria-expanded="false">
@@ -64,6 +71,12 @@
         <span class="nav-ico" data-icon="book"></span>
         <span>简易规则书</span>
       </button>
+      <div class="account-links">
+        <button type="button" class="nav-link" id="mobile-nav-login" data-account="login" aria-haspopup="dialog">登录</button>
+        <button type="button" class="nav-link nav-register" id="mobile-nav-register" data-account="register" aria-haspopup="dialog">注册</button>
+        <a class="nav-link account-name" href="/profile/" hidden></a>
+        <button type="button" class="nav-link" id="mobile-nav-logout" data-account="logout" hidden>退出登录</button>
+      </div>
     </div>
   </header>
 
@@ -144,6 +157,47 @@
       </div>
     </div>
   </main>
+
+  <dialog id="account-dialog" aria-labelledby="account-title">
+    <button type="button" class="modal-close" id="account-close" aria-label="关闭">✕</button>
+    <h2 id="account-title">登录</h2>
+    <form id="account-form" method="post">
+      <label id="account-user">
+        <span>用户名或邮箱</span>
+        <input name="username" placeholder="用户名或邮箱" autocomplete="username" required />
+      </label>
+      <label id="account-email" hidden>
+        <span>邮箱</span>
+        <input type="email" name="email" placeholder="邮箱" autocomplete="email" required disabled />
+      </label>
+      <div>
+        <label for="account-password" id="password-label">密码</label>
+        <small id="password-strength"></small>
+        <span class="account-control">
+          <input id="account-password" type="password" name="password" placeholder="密码" autocomplete="current-password" required />
+          <button type="button" id="password-toggle" aria-label="显示密码" aria-pressed="false">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+              <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>
+            </svg>
+          </button>
+        </span>
+      </div>
+      <div id="account-code" hidden>
+        <label for="verification-code">邮箱验证码</label>
+        <div class="account-control">
+          <input id="verification-code" name="verificationCode" placeholder="6位验证码" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required disabled />
+          <button type="button" id="send-code">发送验证码</button>
+        </div>
+      </div>
+      <p id="account-message" role="status" aria-live="polite"></p>
+      <button type="submit" class="btn btn-primary" id="account-submit">登录</button>
+      <div class="account-options">
+        <button type="button" data-mode="forgot">忘记密码</button>
+        <button type="button" data-mode="register">立即注册</button>
+        <button type="button" data-mode="login" hidden>返回登录</button>
+      </div>
+    </form>
+  </dialog>
 
   <footer class="footer">
     <div class="container footer-inner">

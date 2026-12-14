@@ -182,7 +182,99 @@ a {
 
 .mobile-drawer.is-open {
   display: flex;
+  max-height: calc(100dvh - 70px);
+  overflow-y: auto;
 }
+
+.account-links {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-left: 16px;
+  margin-left: 6px;
+  border-left: 1px solid var(--border-strong);
+  white-space: nowrap;
+}
+
+.account-links [hidden], #account-form [hidden] { display: none; }
+.account-links .nav-register {
+  background: linear-gradient(115deg, #e83a32, #f57622);
+  padding-inline: 21px;
+  color: white;
+}
+.account-links .nav-register:hover { filter: brightness(1.12); }
+.account-name {
+  display: block;
+  max-width: 136px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: #fed7aa;
+}
+
+.mobile-drawer .account-links {
+  padding: 14px 0 0;
+  margin: 0;
+  border-left: 0;
+  border-top: 1px solid var(--border-subtle);
+}
+.mobile-drawer .account-links > * { flex: 1; justify-content: center; text-align: center; }
+
+body:has(#account-dialog[open]) { overflow: hidden; }
+#account-dialog {
+  width: min(404px, calc(100% - 32px));
+  padding: clamp(20px, 5vw, 32px);
+  color: var(--text-primary);
+  background: radial-gradient(ellipse at top left, #302021, transparent 60%), #14141b;
+  border: 1px solid rgba(242, 125, 38, .35);
+  border-radius: 22px;
+  box-shadow: 0 24px 80px rgba(0, 0, 0, .6);
+  color-scheme: dark;
+}
+#account-dialog::backdrop { background: rgba(0,0,0,.72); backdrop-filter: blur(9px); }
+#account-title { margin: 0 0 20px; font-size: 24px; line-height: 1.3; }
+#account-form {
+  display: grid;
+  gap: 16px;
+  font-size: 14px;
+  color: #d4d4d8;
+}
+#account-form input {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  margin-top: 5px;
+  font: inherit;
+  font-size: 16px;
+  color: #fff;
+  padding: 10px 13px;
+  background: #0b0b10;
+  border: 1px solid var(--border-strong);
+  border-radius: 11px;
+}
+#account-form input:focus { outline: 2px solid var(--accent-ember); outline-offset: 1px; }
+#account-form input::placeholder { color: #888895; }
+.account-control, .account-options { display: flex; position: relative; align-items: center; gap: 10px; }
+.account-options { justify-content: space-between; }
+.account-control button, .account-options button {
+  padding: 0;
+  background: none;
+  border: 0;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.account-options [data-mode="register"], #send-code { color: #ffad75; }
+#send-code { margin-top: 5px; min-height: 44px; }
+#account-form button:hover { color: white; }
+#account-form button:disabled { opacity: .55; cursor: default; }
+#account-form #account-password { padding-right: 49px; }
+#password-strength { float: right; color: #ffbd88; line-height: 23px; }
+#password-toggle { position: absolute; right: 0; top: 5px; bottom: 0; padding: 0 14px; }
+#password-toggle[aria-pressed="true"] { color: var(--accent-ember); }
+#account-message { margin: 0; color: #fed7aa; font-size: 13px; }
+#account-message:empty { display: none; }
+#account-message.error { color: #fda4a4; }
+#account-submit { width: 100%; margin-top: 4px; }
 
 /* 按钮体系 */
 .btn {
@@ -846,7 +938,7 @@ a {
   }
 }
 
-@media (max-width: 767px) {
+@media (max-width: 959px) {
   .nav-links {
     display: none;
   }
@@ -854,7 +946,9 @@ a {
   .nav-menu-btn {
     display: inline-flex;
   }
+}
 
+@media (max-width: 767px) {
   .hero {
     padding-top: 94px;
     padding-bottom: 36px;

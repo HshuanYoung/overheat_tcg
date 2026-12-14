@@ -8,8 +8,7 @@ import { readJsonResponse } from '../lib/http';
 
 export const TopBar: React.FC<{
   onOpenRulebook: () => void;
-  onUserChanged: (user: { uid: string }) => void;
-}> = ({ onOpenRulebook, onUserChanged }) => {
+}> = ({ onOpenRulebook }) => {
   const [user, setUser] = useState<any | null>(() => getAuthUser());
   const location = useLocation();
   const [isMenuOpen, setIsMenuOpen] = useState(false);
@@ -92,7 +91,6 @@ export const TopBar: React.FC<{
       if (data?.user) {
         setAuthUser(data.user);
         setUser(data.user);
-        onUserChanged(data.user);
         setUsernameDraft(data.user.username || data.user.displayName || nextUsername);
       }
       setEditingName(false);
@@ -105,7 +103,7 @@ export const TopBar: React.FC<{
 
   const handleLogout = () => {
     clearAuthSession();
-    window.location.replace('/web');
+    window.location.replace('/');
   };
 
   if (isDeckBuilder) return null;

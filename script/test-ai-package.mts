@@ -30,13 +30,16 @@ assert.notEqual(readFileSync(join(dist, 'index.html'), 'utf8'), html);
 assert.equal(readFileSync(join(dist, 'ai-pair/index.html'), 'utf8'), html);
 const assets = readdirSync(join(dist, 'assets'));
 const pair = assets.find(file => /^AiPair-.*\.js$/.test(file));
+const management = assets.find(file => /^App-.*\.js$/.test(file));
 const main = /src="\/assets\/(index-[^"]+\.js)"/.exec(html)?.[1];
-assert(pair && main);
-const js = readFileSync(join(dist, 'assets', main), 'utf8');
-assert(js.includes('/ai-pair') && js.includes(pair), 'Main entry does not load the pairing page');
+assert(pair && main && management);
+const gate = readFileSync(join(dist, 'assets', main), 'utf8');
+assert(gate.includes(management) && !gate.includes(pair), 'Pairing should load through the authenticated app');
+const js = readFileSync(join(dist, 'assets', management), 'utf8');
+assert(js.includes('/ai-pair') && js.includes(pair), 'Management app does not load the pairing page');
 const pairCode = readFileSync(join(dist, 'assets', pair));
 assert(pairCode.includes('/api/ai/pair'));
-for (const file of ['ai-pair/index.html', 'assets/' + main, 'assets/' + pair]) {
+for (const file of ['ai-pair/index.html', 'assets/' + main, 'assets/' + management, 'assets/' + pair]) {
   const path = join(dist, file), bytes = readFileSync(path);
   assert.deepEqual(brotliDecompressSync(readFileSync(path + '.br')), bytes);
   assert.deepEqual(gunzipSync(readFileSync(path + '.gz')), bytes);

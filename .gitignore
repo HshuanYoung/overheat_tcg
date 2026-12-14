@@ -1,7 +1,8 @@
 assets/
+/assets.tar.gz
+/pics.tar.gz
 node_modules/
 build/
-native/ai/__pycache__/
 dist/
 reports/
 *.log

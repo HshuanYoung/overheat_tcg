@@ -1,3 +1,1 @@
 script/p0-isolated-link.sh text eol=lf
-deploy/p4/ai-control text eol=lf
-native/ai/*.py text eol=lf

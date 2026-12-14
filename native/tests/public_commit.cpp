@@ -51,8 +51,8 @@ Views compare(FullSession& reference, FullSession& server, int first, bool snaps
 
 void hidden_choice(FullSession& reference, FullSession& server, Json fixture) {
     // Set up a private query via the standard trusted resume path only.
-    // An ordinary raw view carries the source and the private event. Neither
-    // may appear in either public seat, even when the actor must choose it.
+    // Both seats can inspect face-down erosion. Face-down exile stays
+    // private to its owner, even when the opponent must choose a card.
     fixture["op"] = "resume";
     fixture.erase("error");
     auto& state = fixture.at("save");
@@ -64,12 +64,22 @@ void hidden_choice(FullSession& reference, FullSession& server, Json fixture) {
     deck.erase(deck.end()-1);
     source["gamecardId"] = "PRIVATE_BACK";
     source["cardlocation"] = "EROSION_BACK";
+    source["displayState"] = "BACK_UPRIGHT";
     b.at("erosionBack").at(0) = source;
-    game["counterStack"] = Json::array({{{"ownerUid","B"},{"type","EFFECT"},{"card",source}}});
+    auto exile = deck.back();
+    deck.erase(deck.end()-1);
+    exile["gamecardId"] = "PRIVATE_EXILE";
+    exile["cardlocation"] = "EXILE";
+    exile["displayState"] = "FRONT_FACEDOWN";
+    b.at("exile").push_back(exile);
+    game["counterStack"] = Json::array({{{"ownerUid","B"},{"type","EFFECT"},{"card",source}},
+                                        {{"ownerUid","B"},{"type","EFFECT"},{"card",exile}}});
     game["pendingQuery"] = {
         {"id","PRIVATE_QUERY"},{"type","SELECT_CARD"},{"playerUid","A"},{"callbackKey","TEST"},
         {"minSelections",1},{"maxSelections",1},
-        {"options",Json::array({{{"card",source},{"id","PRIVATE_BACK"},{"isMine",false},
+        {"options",Json::array({{{"card",exile},{"id","PRIVATE_EXILE"},{"isMine",false},
+                                 {"label","PRIVATE_LABEL"},{"detail","PRIVATE_DETAIL"}},
+                                {{"card",source},{"id","PRIVATE_BACK"},{"isMine",false},
                                  {"label","PRIVATE_LABEL"},{"detail","PRIVATE_DETAIL"}}})}
     };
     const auto command = fixture.dump();
@@ -78,13 +88,23 @@ void hidden_choice(FullSession& reference, FullSession& server, Json fixture) {
           "hidden source fixture failed");
     check(parse(server.dispatch(command)) == raw, "ordinary resume differs after public commits");
     const auto views = compare(reference, server, 1, true);
-    for (const auto& view : views) {
+    for (int seat : {0, 1}) {
+        const auto& view = views[seat];
         check(view.at("chain").empty() && view.dump().find("PRIVATE_") == std::string::npos,
               "hidden source or history leaked");
+        const auto& back = view.at("players").at(1-seat).at("back").at(0);
+        check(back.at("faceDown") == true && back.at("ref") == source.at("id"),
+              "face-down erosion cannot be inspected");
     }
     const auto& choices = views[0].at("options");
-    check(choices.size() == 1 && choices[0].at("cardId") == 0 && choices[0].at("ref") == "" &&
+    check(choices.size() == 2 && choices[0].at("cardId") == 0 && choices[0].at("ref") == "" &&
+          choices[0].at("uniqueId") == "" && choices[0].at("type") == "CHOICE" &&
           choices[0].at("id") == raw.at("options")[0].at("id"), "hidden choice lost its command");
+    const auto& opponent = views[0].at("players").at(1);
+    check(opponent.at("exile").at(0).at("ref") == "", "face-down exile revealed");
+    check(choices[1].at("id") == raw.at("options")[1].at("id") && choices[1].at("faceDown") == true &&
+          choices[1].at("cardId") == opponent.at("back").at(0).at("id") &&
+          choices[1].at("ref") == source.at("id"), "erosion choice lost its card or command");
 }
 
 void test() {

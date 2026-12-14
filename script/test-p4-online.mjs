@@ -134,7 +134,12 @@ async function getView(c,room,seat,open = false) {
   const v = packet.view;
   assert(!('deck' in v || 'save' in v || 'seed' in v || 'game' in v));
   for (const [i,p] of v.players.entries()) {
-    assert(!('deck' in p || 'back' in p));
+    assert(!('deck' in p || 'erosionBack' in p));
+    assert.equal(p.back.length,p.back_count);
+    for (const card of p.back) {
+      assert.equal(card.owner,i);
+      assert(card.faceDown && card.ref && !('gamecardId' in card));
+    }
     assert.equal(p.hand.length,(seat === 2 ? open : !i) ? p.hand_count : 0);
   }
   if (v.rawActor !== seat || v.done) {
@@ -173,6 +178,15 @@ async function friends() {
   bad[1].players[1].hand = bad[0].players[0].hand;
   await refused(b,{op:'publish',room,base:0,views:firstViews},'HOST');
   await refused(a,{op:'publish',room,base:0,views:bad},'BAD_REQUEST');
+  // Public back faces are projected cards. Never relay the raw engine zone.
+  const raw = structuredClone(firstViews);
+  raw[2].players[0].erosionBack = [];
+  await refused(a,{op:'publish',room,base:0,views:raw},'BAD_REQUEST');
+  const leaked = structuredClone(firstViews);
+  const player = leaked[2].players[0];
+  player.back_count = 1;
+  player.back = [{zone:'back',faceDown:true,owner:0,ref:'101000106',gamecardId:'private'}];
+  await refused(a,{op:'publish',room,base:0,views:leaked},'BAD_REQUEST');
   a.send({op:'publish',room,base:0,views:firstViews});
   for (const [seat,c] of [a,b,owner].entries()) assert.deepEqual(await getView(c,room,seat,true),firstViews[seat]);
   await refused(owner,{op:'surrender',room},'SPECTATOR');

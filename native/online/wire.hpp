@@ -88,7 +88,17 @@ inline void check_publication(const Json& views, bool open) {
         require(players.is_array() && players.size() == 2);
         for (int i = 0; i < 2; ++i) {
             const auto& p = players.at(i);
-            require(!p.contains("deck") && !p.contains("back") && !p.contains("erosionBack"));
+            require(!p.contains("deck") && !p.contains("erosionBack"));
+            // Older hosts only send the count. New hosts also project the
+            // inspectable faces of erosion cards while keeping them face down.
+            if (p.contains("back")) {
+                const auto& back = p.at("back");
+                require(back.is_array() && back.size() == static_cast<std::size_t>(integer(p.at("back_count"), 0, 10)));
+                for (const auto& card : back) {
+                    require(card.at("zone") == "back" && card.at("faceDown") == true &&
+                            card.at("owner") == i && card.at("ref").is_string() && !card.contains("gamecardId"));
+                }
+            }
             const auto& hand = p.at("hand");
             require(hand.is_array());
             if (seat == 2 ? !open : i == 1) require(hand.empty());

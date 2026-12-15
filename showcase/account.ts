@@ -19,7 +19,8 @@ const headings = { login: '登录', register: '创建账户', forgot: '重置密
 const actions = { login: '登录', register: '注册', forgot: '重置密码' };
 const endpoints = { login: '/api/login', register: '/api/register', forgot: '/api/password-reset' };
 let mode: Mode = 'login';
-let next = '/web/';
+// An explicit destination survives mode changes within the same dialog.
+let next: string | null = null;
 let registrationEnabled = true;
 let signedIn = false;
 let request: AbortController | undefined;
@@ -33,6 +34,9 @@ function notice(text: string, error = false) {
 
 function renderNavigation(name = '') {
   signedIn = Boolean(name);
+  document.querySelectorAll<HTMLAnchorElement>('a[href="/issues/"]').forEach(link => {
+    link.hidden = !signedIn;
+  });
   document.querySelectorAll<HTMLElement>('[data-account]').forEach(button => {
     const action = button.dataset.account;
     button.hidden = action === 'logout' ? !signedIn : signedIn || (action === 'register' && !registrationEnabled);
@@ -152,7 +156,14 @@ async function post(sendCode: boolean) {
       setAuthUser(data.user);
       setAuthToken(data.token);
       form.reset();
-      location.assign(next);
+      if (next || mode === 'register') {
+        location.assign(next ?? '/web/');
+      } else {
+        const session = await refreshSession();
+        if (request === controller && (session.state === 'expired' || session.state === 'unavailable')) {
+          notice(sessionHint(session.state), true);
+        }
+      }
     }
   } catch {
     if (request === controller) notice('暂时无法完成请求，请检查网络及浏览器存储设置后重试。', true);
@@ -167,7 +178,7 @@ async function post(sendCode: boolean) {
 
 dialog.addEventListener('close', () => {
   resetForm();
-  next = '/web/';
+  next = null;
 });
 document.getElementById('account-close')!.addEventListener('click', () => dialog.close());
 toggle.addEventListener('click', () => showPassword(password.type === 'password'));
@@ -200,6 +211,7 @@ function refreshSession() {
     renderNavigation(session.state === 'active' ? session.username : '');
     if (session.state === 'active' && dialog.open) dialog.close();
   });
+  return pending;
 }
 
 document.querySelectorAll<HTMLElement>('[data-account]').forEach(button => {
@@ -208,8 +220,10 @@ document.querySelectorAll<HTMLElement>('[data-account]').forEach(button => {
     const action = button.dataset.account;
     if (action === 'logout') {
       clearAuthSession();
+      renderNavigation();
       refreshSession();
     } else {
+      next = null;
       openAccount(action === 'register' ? 'register' : 'login');
     }
   });
@@ -221,18 +235,29 @@ document.querySelectorAll<HTMLAnchorElement>('a[href="/web/"]').forEach(link => 
     closeDrawer();
     const session = await checking;
     if (session.state === 'active' && getAuthToken()) location.assign('/web/');
-    else openAccount('login', sessionHint(session.state));
+    else {
+      next = '/web/';
+      openAccount('login', sessionHint(session.state));
+    }
   });
 });
 window.addEventListener('storage', event => {
-  if (event.storageArea === localStorage && (event.key === 'token' || event.key === null)) refreshSession();
+  if (event.storageArea === localStorage && (event.key === 'token' || event.key === null)) {
+    renderNavigation();
+    refreshSession();
+  }
 });
+window.addEventListener('pagehide', () => renderNavigation());
 window.addEventListener('pageshow', event => { if (event.persisted) refreshSession(); });
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && signedIn) refreshSession();
+});
 
 refreshSession();
-const [action, query] = location.hash.slice(1).split('?');
+const hash = location.hash.slice(1);
+const action = hash.split('?', 1)[0];
 if (action === 'login' || action === 'register') {
-  const options = new URLSearchParams(query);
+  const options = new URLSearchParams(hash.slice(action.length + 1));
   next = managementDestination(options.get('next'));
   history.replaceState(null, '', '/');
   void checking.then(session => {

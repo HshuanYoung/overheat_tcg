@@ -196,7 +196,7 @@ a {
   white-space: nowrap;
 }
 
-.account-links [hidden], #account-form [hidden] { display: none; }
+.navbar [hidden], #account-form [hidden] { display: none; }
 .account-links .nav-register {
   background: linear-gradient(115deg, #e83a32, #f57622);
   padding-inline: 21px;
@@ -936,6 +936,11 @@ body:has(#account-dialog[open]) { overflow: hidden; }
   .hero-actions {
     justify-content: center;
   }
+}
+
+@media (min-width: 960px) and (max-width: 1079px) {
+  .nav-links { gap: 4px; }
+  .nav-links .nav-link { padding-inline: 10px; }
 }
 
 @media (max-width: 959px) {

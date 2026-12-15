@@ -23,6 +23,9 @@ const management = read('web/index.html');
 const oldLinks = ['/battle', '/battle/test', '/practice', '/sandbox', '/friend-match', '/history', '/bug-cup'];
 assert.match(home, /id="hero-btn-download"/);
 assert.equal(home.match(/href="\/web\/"/g)?.length, 3);
+assert.equal(home.match(/href="\/issues\/"/g)?.length, 2);
+assert.match(home, /id="nav-issues" href="\/issues\/"[^>]*\bhidden\b/);
+assert.match(home, /id="mobile-nav-issues" href="\/issues\/"[^>]*\bhidden\b/);
 assert.doesNotMatch(home, /hsyoung\.icu|id="root"/);
 assert.match(home, /id="nav-rulebook"[^]*id="nav-login"[^]*id="nav-register"/);
 assert.match(home, /data-mobile-action="rulebook"[^]*id="mobile-nav-login"[^]*id="mobile-nav-register"/);
@@ -30,7 +33,8 @@ assert.match(home, /<dialog id="account-dialog"/);
 assert.match(home, /src="\/assets\/account-[^"]+\.js"/);
 assert.doesNotMatch(home, /showcase\/account\.ts|vendor-react/);
 assert.doesNotMatch(management, /<form|type="password"|登录网页管理|vendor-react/);
-for (const path of ['/store', '/deck-builder?id=42', '/collection/index.html?tab=DECKS#card', '/ai-pair/']) {
+for (const path of ['/store', '/deck-builder?id=42', '/collection/index.html?tab=DECKS#card', '/ai-pair/',
+  '/issues/', '/issues/?id=42', '/issues/index.html?id=42#reply']) {
   assert.equal(managementDestination(path), path);
 }
 for (const path of [null, '', '/battle', '/web/../api', '//example.invalid/store', 'https://example.invalid/store', '/store\\foo']) {
@@ -77,7 +81,7 @@ try {
   const address = server.address();
   assert(address && typeof address !== 'string');
   const site = 'http://127.0.0.1:' + address.port;
-  for (const page of ['/', '/index.html', ...webPages, '/web/', '/collection?tab=DECKS', '/deck-builder?id=42', '/ai-pair/']) {
+  for (const page of ['/', '/index.html', ...webPages, '/web/', '/collection?tab=DECKS', '/deck-builder?id=42', '/ai-pair/', '/issues/?id=42']) {
     const response = await fetch(site + page);
     assert.equal(response.status, 200, page);
     assert.equal(await response.text(), page === '/' || page === '/index.html' ? home : management);

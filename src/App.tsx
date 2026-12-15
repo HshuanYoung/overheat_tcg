@@ -14,6 +14,7 @@ const Profile = lazyPage(() => import('./components/Profile').then(module => ({ 
 const Store = lazyPage(() => import('./components/Store').then(module => ({ default: module.Store })));
 const Collection = lazyPage(() => import('./components/Collection').then(module => ({ default: module.Collection })));
 const AiPair = lazyPage(() => import('./components/AiPair'));
+const Issues = lazyPage(() => import('./components/Issues'));
 const DeckSquare = lazyPage(() => import('./components/DeckSquare').then(module => ({ default: module.DeckSquare })));
 
 export function mountManagement(root: HTMLElement) {
@@ -55,6 +56,7 @@ export default function App() {
           <Suspense fallback={<PageFallback />}>
             <Routes>
               <Route path="/web" element={<Home />} />
+              <Route path="/issues" element={<Issues />} />
               <Route path="/deck-builder" element={<DeckBuilder />} />
               <Route path="/profile" element={<Profile />} />
               <Route path="/store" element={<Store />} />

@@ -1,4 +1,5 @@
 import * as mariadb from 'mariadb';
+import { initIssueTables } from './issues';
 import dotenv from 'dotenv';
 import path from 'path';
 
@@ -390,6 +391,7 @@ export const dbInit = async () => {
             )
         `);
 
+        await initIssueTables(conn);
         console.log("Database tables initialized.");
     } finally {
         if (conn) conn.release();

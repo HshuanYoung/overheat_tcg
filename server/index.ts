@@ -13,6 +13,7 @@ import bcrypt from 'bcryptjs';
 import { pool, dbInit } from './db';
 import { deckRevision, registerWebDeckRoutes } from './deck_revision';
 import { registerWebRoutes } from './webRoutes';
+import { registerIssueRoutes } from './issues';
 import { registerDownloads } from './downloads';
 import { generateToken, verifyToken, type SessionKind } from './auth';
 import { initServerCardLibrary, SERVER_CARD_LIBRARY } from './card_loader';
@@ -1669,6 +1670,7 @@ async function advancePhase(gameState: any, gameId: string, playerId?: string, s
 }
 
 app.use(cors());
+registerIssueRoutes(app, pool, getAuthenticatedUserFromHeader);
 registerAiRoutes(app, {
     store: models,
     authenticate: getAuthenticatedUserFromHeader,

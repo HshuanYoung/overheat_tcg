@@ -1,0 +1,147 @@
+.issue-compose {
+  --compose-space: clamp(16px, 3vw, 24px);
+  width: min(640px, 96vw);
+  max-width: none;
+  max-height: none;
+  margin: auto;
+  border: 1px solid #ffffff20;
+  border-radius: 16px;
+  background: #121216;
+  color: #fafafa;
+  color-scheme: dark;
+  box-shadow: 0 24px 120px #000a;
+}
+
+.issue-compose::backdrop { background: #030305bd; backdrop-filter: blur(6px); }
+.issue-compose form {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  max-height: calc(100vh - 32px);
+  max-height: calc(100dvh - 32px);
+}
+
+.issue-compose__head,
+.issue-compose__foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px var(--compose-space);
+}
+.issue-compose__head { border-bottom: 1px solid #ffffff1c; }
+.issue-compose__head h2 { font-size: 20px; font-weight: 800; }
+.issue-compose__close {
+  display: grid;
+  place-items: center;
+  margin-left: auto;
+  margin-right: -8px;
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  color: #b4b4c0;
+}
+
+.issue-compose fieldset {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 18px var(--compose-space);
+  font-size: 14px;
+  font-weight: 600;
+}
+.issue-compose__pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.issue-compose label > span,
+.issue-compose__screens > div:first-child span {
+  margin-left: 8px;
+  color: #a1a1aa;
+  font-weight: 400;
+  font-size: 12px;
+}
+.issue-compose :is(input:not([hidden]), select, textarea) {
+  display: block;
+  width: 100%;
+  margin-top: 6px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid #ffffff20;
+  background: #09090b;
+  color: #fafafa;
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 1.5;
+}
+.issue-compose select { cursor: pointer; }
+.issue-compose :is(input, textarea)::placeholder,
+.issue-compose select:invalid { color: #92929f; }
+.issue-compose select option { color: #fafafa; }
+.issue-compose textarea { min-height: 92px; resize: vertical; }
+.issue-compose :is(input, select, textarea):focus {
+  outline: none;
+  border-color: #f3583d;
+  box-shadow: 0 0 0 3px #ef44441f;
+}
+
+.issue-compose__screens { display: grid; gap: 8px; }
+.issue-compose__add,
+.issue-compose__foot button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 10px 16px;
+  min-height: 42px;
+  border-radius: 10px;
+  font-size: 14px;
+  font-weight: 700;
+}
+.issue-compose__add {
+  padding: 14px;
+  color: #e4e4e7;
+  background: #ffffff04;
+  border: 1px dashed #ffffff40;
+}
+.issue-compose__add small { font-weight: 400; color: #a1a1aa; }
+.issue-compose__notice {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  overflow-wrap: anywhere;
+  color: #b4b4c0;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.6;
+}
+.issue-compose__notice svg { flex: none; margin-top: 2px; color: #fb923c; }
+.issue-compose__notice b { color: #fff; }
+.issue-compose__foot { flex-wrap: wrap; justify-content: flex-end; border-top: 1px solid #ffffff1c; }
+.issue-compose__foot [role="alert"] {
+  flex: 1 1 180px;
+  font-size: 13px;
+  color: #fda4af;
+  overflow-wrap: anywhere;
+}
+.issue-compose__foot button[type="button"] { border: 1px solid #ffffff20; }
+.issue-compose__foot button[type="submit"] { background: linear-gradient(110deg, #dc2626, #f04427); }
+.issue-compose button { cursor: pointer; }
+.issue-compose button:disabled { cursor: not-allowed; opacity: .55; }
+.issue-compose button:focus-visible { outline: 2px solid #fb923c; outline-offset: 2px; }
+.issue-compose__add:hover:enabled { background: #f044270d; border-color: #f3583d; }
+.issue-compose__close:hover:enabled,
+.issue-compose__foot button[type="button"]:hover:enabled { background: #ffffff0f; }
+.issue-compose__foot button[type="submit"]:hover:enabled { filter: brightness(1.1); }
+
+@media (max-width: 520px) {
+  .issue-compose { width: 100vw; border: 0; border-radius: 0; }
+  .issue-compose form { height: 100vh; max-height: 100vh; height: 100dvh; max-height: 100dvh; }
+  .issue-compose__head { padding-top: max(8px, env(safe-area-inset-top)); padding-bottom: 8px; }
+  .issue-compose__foot { padding-bottom: max(12px, env(safe-area-inset-bottom)); }
+  .issue-compose :is(input:not([hidden]), select, textarea) { padding-inline: 9px; font-size: 16px; }
+  .issue-compose__foot [role="alert"] { flex-basis: 100%; }
+  .issue-compose__pair { gap: 10px; }
+}
